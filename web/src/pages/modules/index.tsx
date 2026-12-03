@@ -1,30 +1,26 @@
 import { PageContainer } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useAccess, useIntl, useModel } from '@umijs/max';
+import { Link, useAccess, useAppData, useIntl, useModel } from '@umijs/max';
 import { AgGridReact } from 'ag-grid-react';
 import { Alert, App, Button, Modal, Space, Tag } from 'antd';
 import { useRef, useState } from 'react';
+import { resolveModuleEntry } from '@/abp/moduleEntry';
 import {
   getModuleManagement,
   type ManagedModule,
   type ModuleChange,
   type ModuleChangePreview,
-  type ModuleId,
   previewModuleChange,
   updateModuleManagement,
 } from '@/abp/moduleManagement';
 import { toGridColumns, useSearchableLocalGrid } from '@/components/remoteGrid';
 import english from '@/locales/en-US/modules';
-import { isSafeMenuPath } from '@/utils/redirect';
 
 const managementKey = ['module-management'] as const;
 
-const builtInIds: readonly ModuleId[] = [
-  'Orders',
-  'Collection',
-  'Chain',
-  'Finance',
-];
+function hasModuleMessage(id: string): id is keyof typeof english {
+  return Object.hasOwn(english, id);
+}
 
 type PreviewDialog = {
   module: ManagedModule;
@@ -34,6 +30,7 @@ type PreviewDialog = {
 
 export default function ModulesPage() {
   const access = useAccess();
+  const { clientRoutes } = useAppData();
   const intl = useIntl();
   const { setInitialState } = useModel('@@initialState');
   const { message } = App.useApp();
@@ -51,9 +48,9 @@ export default function ModulesPage() {
   const t = (id: keyof typeof english, values?: Record<string, string>) =>
     intl.formatMessage({ id, defaultMessage: english[id] }, values);
   const moduleName = (id: string) => {
-    const builtInId = builtInIds.find((knownId) => knownId === id);
-    return builtInId
-      ? t(`pages.modules.name.${builtInId}`)
+    const key = `pages.modules.name.${id}`;
+    return hasModuleMessage(key)
+      ? t(key)
       : (modules.find((module) => module.id === id)?.displayName ?? id);
   };
   const moduleList = (ids: string[]) =>
@@ -64,67 +61,11 @@ export default function ModulesPage() {
     t(enabled ? 'pages.modules.enableTitle' : 'pages.modules.disableTitle', {
       module: moduleName(id),
     });
-  const suspendedModule = builtInIds.find(
-    (id) => id === dialog?.module.id && !dialog?.change.isEnabled,
-  );
+  const suspensionKey =
+    dialog && !dialog.change.isEnabled
+      ? `pages.modules.suspension.${dialog.module.id}`
+      : undefined;
   const pageTitle = t('pages.modules.title');
-
-  const canConfigure = (id: string) => {
-    switch (id) {
-      case 'Orders':
-      case 'Collection':
-      case 'Finance':
-        return access.canManagePaymentSettings;
-      case 'Chain':
-        return access.canManageWeb3Configuration;
-      default:
-        return false;
-    }
-  };
-  const canViewHistory = (id: string) => {
-    switch (id) {
-      case 'Orders':
-        return access.canViewOrders;
-      case 'Collection':
-        return access.canViewCollectionPayments;
-      case 'Chain':
-        return access.canViewWeb3Operations;
-      case 'Finance':
-        return access.canOpenFinanceVouchersWorkspace;
-      default:
-        return false;
-    }
-  };
-  const configurationLink = (module: ManagedModule) => {
-    const path = module.configurationPath;
-    if (!path || !isSafeMenuPath(path) || !canConfigure(module.id))
-      return undefined;
-    if (
-      module.id === 'Chain' &&
-      (path === '/web3/operations?settings=deposit' ||
-        path === '/web3/operations?settings=network') &&
-      !access.canConfigureCollectionNetwork &&
-      access.canAdminWithdrawals &&
-      access.canManageCollectionWallets
-    ) {
-      return '/collection/withdrawals?settings=withdraw';
-    }
-    return path;
-  };
-  const historyLink = (module: ManagedModule) => {
-    if (
-      !module.historyPath ||
-      !isSafeMenuPath(module.historyPath) ||
-      !canViewHistory(module.id)
-    )
-      return undefined;
-    if (module.id === 'Chain' && module.historyPath === '/web3/operations') {
-      if (access.canViewDepositRecords)
-        return '/operations/payments?view=deposits';
-      if (access.canAdminWithdrawals) return '/collection/withdrawals';
-    }
-    return module.historyPath;
-  };
 
   async function showPreview(module: ManagedModule) {
     if (
@@ -221,8 +162,16 @@ export default function ModulesPage() {
         {
           title: t('pages.modules.column.actions'),
           render: (_, module) => {
-            const configurationPath = configurationLink(module);
-            const historyPath = historyLink(module);
+            const configurationPath = resolveModuleEntry(
+              module.configurationPath,
+              clientRoutes,
+              access,
+            );
+            const historyPath = resolveModuleEntry(
+              module.historyPath,
+              clientRoutes,
+              access,
+            );
             return (
               <Space wrap>
                 {configurationPath && (
@@ -351,8 +300,8 @@ export default function ModulesPage() {
         {dialog &&
           (dialog.preview.canApply ? (
             <>
-              {suspendedModule && (
-                <p>{t(`pages.modules.suspension.${suspendedModule}`)}</p>
+              {suspensionKey && hasModuleMessage(suspensionKey) && (
+                <p>{t(suspensionKey)}</p>
               )}
               <ul>
                 {dialog.preview.changes.map((change) => (

@@ -1,3 +1,5 @@
+import type { ModulePageEntries } from '../src/abp/moduleEntry';
+
 /** 页面路由、访问权限和历史地址跳转。运行时侧栏分组由 /api/app/my-menu 提供。 */
 export default [
   // 根路径先匹配工作台跳转，避免落到空路径的权限分组。
@@ -90,7 +92,7 @@ export default [
             path: '/administration/identity/roles',
             name: 'roles',
             access: 'canManageRoles',
-            component: './identity/roles',
+            component: './workspace/identity-roles',
           },
           {
             path: '/administration/identity/organization-units',
@@ -304,6 +306,13 @@ export default [
         path: '/finance/overview',
         name: 'finance-overview',
         access: 'canOpenFinanceOverview',
+        moduleEntries: {
+          '': 'canViewFinanceOverviewStats',
+          '?settings=accounts': 'canViewFinanceAccounts',
+          '?settings=rules': 'canViewFinanceRules',
+          '?settings=period': 'canViewFinancePeriod',
+          '?settings=ledger': 'canManagePaymentSettings',
+        } satisfies ModulePageEntries,
         component: './finance/overview',
       },
       {
@@ -390,6 +399,10 @@ export default [
         path: '/collection/orders',
         name: 'collection-orders',
         access: 'canOpenOrderWorkspace',
+        moduleEntries: {
+          '': 'canViewOrders',
+          '?settings=rules': 'canManagePaymentSettings',
+        } satisfies ModulePageEntries,
         component: './ordering',
       },
       {
@@ -400,6 +413,12 @@ export default [
         path: '/operations/payments',
         name: 'operations-payments',
         access: 'canOpenPaymentWorkspace',
+        moduleEntries: {
+          '': 'canViewCollectionPayments',
+          '?settings=channels': 'canManagePaymentSettings',
+          '?settings=deposit': 'canConfigureCollectionNetwork',
+          '?view=deposits': 'canViewDepositRecords',
+        } satisfies ModulePageEntries,
         component: './payments',
       },
       { path: '/administration/payments', component: './workspace/legacy-route', hideInMenu: true },
@@ -413,6 +432,13 @@ export default [
         path: '/collection/withdrawals',
         name: 'collection-withdrawals',
         access: 'canOpenWithdrawalWorkspace',
+        moduleEntries: {
+          '': 'canAdminWithdrawals',
+          '?settings=withdraw': [
+            { access: 'canConfigureCollectionNetwork' },
+            { access: 'canAdminWithdrawals' },
+          ],
+        } satisfies ModulePageEntries,
         component: './collection/withdrawals',
       },
       {
@@ -432,6 +458,23 @@ export default [
         name: 'web3-operations',
         access: 'canViewWeb3',
         component: './collection/operations',
+        moduleEntries: {
+          '': [
+            { access: 'canViewDepositRecords', to: '/operations/payments?view=deposits' },
+            { access: 'canAdminWithdrawals', to: '/collection/withdrawals' },
+            { access: 'canViewWeb3Operations' },
+          ],
+          '?settings=network': [
+            { access: 'canAdminNetwork' },
+            { access: 'canConfigureCollectionNetwork', to: '/web3/operations?settings=chain-rules' },
+            { access: 'canAdminWithdrawals', to: '/collection/withdrawals?settings=withdraw' },
+          ],
+          '?settings=chain-rules': 'canConfigureCollectionNetwork',
+          '?settings=deposit': [
+            { access: 'canConfigureCollectionNetwork' },
+            { access: 'canAdminWithdrawals', to: '/collection/withdrawals?settings=withdraw' },
+          ],
+        } satisfies ModulePageEntries,
       },
       {
         path: '/web3/config',

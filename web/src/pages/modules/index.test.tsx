@@ -10,7 +10,9 @@ import {
 } from '@testing-library/react';
 import { App } from 'antd';
 import { describe, expect, it, vi } from 'vitest';
+import routes from '@/../config/routes';
 import type { ManagedModule } from '@/abp/moduleManagement';
+import getAccess from '@/access';
 import english from '@/locales/en-US';
 import chinese from '@/locales/zh-CN';
 import traditionalChinese from '@/locales/zh-TW';
@@ -20,16 +22,30 @@ const mocks = vi.hoisted(() => ({
   locale: 'zh-CN' as 'zh-CN' | 'zh-TW' | 'en-US',
   getModules: vi.fn(),
   preview: vi.fn(),
-  permissions: {} as Record<string, boolean>,
+  policies: undefined as Record<string, boolean> | undefined,
 }));
 
-vi.mock('@umijs/max', () => ({
-  useAccess: () => ({
-    canViewModuleManagement: true,
-    canUpdateModuleManagement: true,
-    canManagePaymentSettings: true,
-    ...mocks.permissions,
-  }),
+type ConfigRoute = { path?: string; routes?: ConfigRoute[] };
+function withChildren(items: ConfigRoute[]): ConfigRoute[] {
+  return items.map(({ routes: children, ...route }) => ({
+    ...route,
+    ...(children && { children: withChildren(children) }),
+  }));
+}
+
+vi.mock('@umijs/max', async () => ({
+  matchRoutes: (await import('react-router-dom')).matchRoutes,
+  useAppData: () => ({ clientRoutes: withChildren(routes) }),
+  useAccess: () =>
+    getAccess({
+      grantedPolicies: {
+        'AbpAdmin.ModuleManagement': true,
+        ...(mocks.policies ?? {
+          'AbpAdmin.ModuleManagement.Update': true,
+          'SettingUi.ShowSettingPage': true,
+        }),
+      },
+    }),
   useModel: () => ({ setInitialState: vi.fn() }),
   Link: ({ to, ...props }: React.ComponentProps<'a'> & { to: string }) => (
     <a href={to} {...props} />
@@ -105,17 +121,48 @@ const modules: ManagedModule[] = [
   },
 ];
 
+function renderModules() {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <App>
+        <ModulesPage />
+      </App>
+    </QueryClientProvider>,
+  );
+}
+
+async function moduleLinks(
+  module: ManagedModule,
+  label: string,
+  policies: Record<string, boolean>,
+) {
+  mocks.locale = 'en-US';
+  mocks.policies = policies;
+  mocks.getModules.mockResolvedValue({
+    version: 1,
+    initialized: true,
+    modules: [module],
+  });
+  try {
+    renderModules();
+    const row = (await screen.findByRole('cell', { name: label })).closest(
+      'tr',
+    );
+    if (!row) throw new Error('Module grid cell has no row');
+    return within(row)
+      .queryAllByRole('link')
+      .map((link) => link.getAttribute('href'));
+  } finally {
+    mocks.policies = undefined;
+  }
+}
+
 describe('module management localization', () => {
   it('独立提现管理和账簿审批可进入自己的配置与历史', async () => {
     mocks.locale = 'zh-CN';
-    mocks.permissions = {
-      canUpdateModuleManagement: false,
-      canManagePaymentSettings: false,
-      canManageWeb3Configuration: true,
-      canManageCollectionWallets: true,
-      canAdminWithdrawals: true,
-      canViewWeb3Operations: true,
-      canOpenFinanceVouchersWorkspace: true,
+    mocks.policies = {
+      'AbpAdmin.Collection.WithdrawAdmin': true,
+      'Finance.Adjust.Approve': true,
     };
     mocks.getModules.mockResolvedValue({
       version: 1,
@@ -135,13 +182,7 @@ describe('module management localization', () => {
       }),
     });
     try {
-      render(
-        <QueryClientProvider client={new QueryClient()}>
-          <App>
-            <ModulesPage />
-          </App>
-        </QueryClientProvider>,
-      );
+      renderModules();
       expect(
         await screen.findByRole('link', { name: '配置链上充提' }),
       ).toHaveAttribute('href', '/collection/withdrawals?settings=withdraw');
@@ -154,9 +195,129 @@ describe('module management localization', () => {
       );
       expect(screen.queryByRole('button', { name: '停用收款' })).toBeNull();
     } finally {
-      mocks.permissions = {};
+      mocks.policies = undefined;
     }
   });
+
+  it.each([
+    [
+      'network',
+      { 'AbpAdmin.Collection.Network.Admin': true },
+      '/web3/operations?settings=network',
+      '/operations/payments?view=deposits',
+    ],
+    [
+      'settings',
+      { 'SettingUi.ShowSettingPage': true },
+      '/web3/operations?settings=chain-rules',
+      undefined,
+    ],
+    [
+      'deposit history',
+      { 'AbpAdmin.Collection.Collections': true },
+      undefined,
+      '/operations/payments?view=deposits',
+    ],
+  ] as const)(
+    '%s 角色只显示可打开的链网栏目',
+    async (_, policies, configuration, history) => {
+      const links = await moduleLinks(
+        {
+          ...modules[2],
+          configurationPath: '/web3/operations?settings=network',
+          historyPath: '/web3/operations',
+        },
+        'On-chain deposits and withdrawals',
+        policies,
+      );
+      expect(links).toEqual([configuration, history].filter(Boolean));
+    },
+  );
+
+  it.each([
+    [{ 'SettingUi.ShowSettingPage': true }, false],
+    [{ 'AbpAdmin.Collection.WithdrawAdmin': true }, true],
+  ] as const)(
+    '提现设置与历史各自使用页面权限（%s）',
+    async (policies, history) => {
+      const links = await moduleLinks(
+        {
+          ...modules[4],
+          configurationPath: '/collection/withdrawals?settings=withdraw',
+          historyPath: '/collection/withdrawals',
+        },
+        'Risk Engine',
+        policies,
+      );
+      expect(links).toEqual([
+        '/collection/withdrawals?settings=withdraw',
+        ...(history ? ['/collection/withdrawals'] : []),
+      ]);
+    },
+  );
+
+  it('会计科目权限可以打开科目配置，概览统计仍需账本查看权限', async () => {
+    const configurationPath = '/finance/overview?settings=accounts';
+    const links = await moduleLinks(
+      { ...modules[4], configurationPath, historyPath: '/finance/overview' },
+      'Risk Engine',
+      { 'Finance.Account.Manage': true },
+    );
+    expect(links).toEqual([configurationPath]);
+  });
+
+  it('只读设置可打开账户充值配置，充值历史仍需记录查看权限', async () => {
+    const configurationPath = '/operations/payments?settings=deposit';
+    const links = await moduleLinks(
+      {
+        ...modules[4],
+        configurationPath,
+        historyPath: '/operations/payments?view=deposits',
+      },
+      'Risk Engine',
+      { 'SettingUi.ShowSettingPage': true },
+    );
+    expect(links).toEqual([configurationPath]);
+  });
+
+  it.each([
+    [
+      'granted',
+      { 'BizTemplate.DataScopeDemo': true },
+      '/biz-template/data-scope?mode=a#tab',
+      '/biz-template/data-scope#history',
+      2,
+    ],
+    [
+      'ungranted',
+      {},
+      '/biz-template/data-scope',
+      '/biz-template/data-scope',
+      0,
+    ],
+    [
+      'external and unknown',
+      { 'BizTemplate.DataScopeDemo': true },
+      '//other.example/biz-template/data-scope',
+      '/uninstalled-extension',
+      0,
+    ],
+  ] as const)(
+    '第五个扩展沿用目标路由权限和部署的页面（%s）',
+    async (_, policies, config, history, count) => {
+      const links = await moduleLinks(
+        {
+          ...modules[4],
+          isEnabled: false,
+          configurationPath: config,
+          historyPath: history,
+        },
+        'Risk Engine',
+        policies,
+      );
+      expect(links).toEqual(count ? [config, history] : []);
+    },
+  );
 
   it.each([
     [
@@ -217,13 +378,7 @@ describe('module management localization', () => {
             },
       );
 
-      render(
-        <QueryClientProvider client={new QueryClient()}>
-          <App>
-            <ModulesPage />
-          </App>
-        </QueryClientProvider>,
-      );
+      renderModules();
 
       const ordersCell = await screen.findByRole('cell', {
         name: orders,

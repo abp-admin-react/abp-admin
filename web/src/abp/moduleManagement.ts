@@ -1,6 +1,7 @@
 import { request } from '@umijs/max';
 
-export type ModuleId = 'Orders' | 'Collection' | 'Chain' | 'Finance';
+/** 由已装配模块贡献的稳定标识，也包括下游扩展。 */
+export type ModuleId = string;
 
 export type ModuleAvailability = {
   version: number;
@@ -9,7 +10,7 @@ export type ModuleAvailability = {
 };
 
 export type ManagedModule = {
-  id: string;
+  id: ModuleId;
   displayName: string;
   isEnabled: boolean;
   dependencies: string[];
