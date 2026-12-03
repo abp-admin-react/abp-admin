@@ -7,7 +7,7 @@ const api = vi.hoisted(() => ({
   getChainRuntimeSettings: vi.fn(),
   initializeChainCredentialEncryption: vi.fn(),
   updateChainRuntimeSettings: vi.fn(),
-  getUsers: vi.fn(),
+  searchUserOptions: vi.fn(),
 }));
 
 vi.mock('@umijs/max', () => ({
@@ -63,7 +63,7 @@ describe('Web3 运行设置', () => {
     );
     expect(await screen.findByText('运行设置已保存')).toBeTruthy();
     expect(budget).toHaveValue('301');
-    expect(api.getUsers).not.toHaveBeenCalled();
+    expect(api.searchUserOptions).not.toHaveBeenCalled();
   });
 
   it('初始化后重新核实加密状态，并保留尚未保存的配置', async () => {
@@ -107,7 +107,7 @@ describe('Web3 运行设置', () => {
     fireEvent.keyDown(recipients, { key: 'Enter', code: 'Enter', keyCode: 13 });
     fireEvent.click(screen.getByRole('button', { name: '保存运行设置' }));
     expect(await screen.findByText('请输入有效的用户 ID（UUID）')).toBeTruthy();
-    expect(api.getUsers).not.toHaveBeenCalled();
+    expect(api.searchUserOptions).not.toHaveBeenCalled();
     expect(api.updateChainRuntimeSettings).not.toHaveBeenCalled();
   });
 });

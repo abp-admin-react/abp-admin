@@ -20,7 +20,8 @@ import {
   initializeChainCredentialEncryption,
   updateChainRuntimeSettings,
 } from '@/abp/chainAdmin';
-import { getUsers } from '@/abp/identity';
+import { searchUserOptions } from '@/abp/identity';
+import { userOptionLabel } from '@/abp/userNickname';
 import { isValidRecordId } from './record-focus';
 
 const maxRecipients = 48;
@@ -79,14 +80,14 @@ export default function ChainRuntimeSettings() {
 
     let active = true;
     const timer = setTimeout(() => {
-      getUsers({ filter, pageSize: 20 })
+      searchUserOptions(filter)
         .then(({ items }) => {
           if (!active) return;
           const options = items.filter((user) => user.isActive);
           setUsers((current) => ({
             ...current,
             ...Object.fromEntries(
-              options.map((user) => [user.id, user.userName]),
+              options.map((user) => [user.id, userOptionLabel(user)]),
             ),
           }));
           setMatches(options.map((user) => user.id));
@@ -104,7 +105,7 @@ export default function ChainRuntimeSettings() {
   const recipientIds = Form.useWatch('alertRecipientUserIds', form) ?? [];
   const options = [...new Set([...recipientIds, ...matches])].map((id) => ({
     value: id,
-    label: users[id] ?? id,
+    label: canManageUsers ? (users[id] ?? id) : id,
   }));
 
   const save = async (settings: ChainRuntimeSettingsInput) => {
@@ -218,7 +219,7 @@ export default function ChainRuntimeSettings() {
             name="alertRecipientUserIds"
             extra={
               canManageUsers
-                ? '搜索用户名，或粘贴用户 ID 后按回车。留空时只记录日志。'
+                ? '搜索昵称或登录名，或粘贴用户 ID 后按回车。留空时只记录日志。'
                 : '粘贴宿主管理端的用户 ID 后按回车。留空时只记录日志。'
             }
             rules={[

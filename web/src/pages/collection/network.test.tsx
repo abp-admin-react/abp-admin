@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
   getSettingGroups: vi.fn(),
 }));
 vi.mock('@umijs/max', () => ({ useAccess: api.useAccess }));
+vi.mock('ag-grid-react', () => import('../../../tests/gridTestDouble'));
 vi.mock('@/abp/chainAdmin', () => api);
 vi.mock('@/abp/settingUi', () => ({ getSettingGroups: api.getSettingGroups }));
 vi.mock('@/requestErrorConfig', () => ({ isNotFound: vi.fn() }));
@@ -75,7 +76,7 @@ describe('链网络配置', () => {
       </App>,
     );
     fireEvent.click(await screen.findByRole('button', { name: '配置充值' }));
-    const rate = await screen.findByLabelText('充值费率');
+    const rate = await screen.findByRole('textbox', { name: '充值费率' });
     expect(api.getNetworkStatus).toHaveBeenCalledWith('network-b');
     expect(api.getApiKeys).not.toHaveBeenCalled();
     fireEvent.change(rate, { target: { value: '0.02' } });
@@ -122,7 +123,7 @@ describe('链网络配置', () => {
     ).toBeTruthy();
     fireEvent.change(arrival, { target: { value: '45' } });
     fireEvent.click(screen.getByRole('button', { name: '配置 USDT 充值规则' }));
-    fireEvent.change(await screen.findByLabelText('最低充值'), {
+    fireEvent.change(await screen.findByRole('textbox', { name: '最低充值' }), {
       target: { value: '12' },
     });
     fireEvent.click(screen.getByRole('switch', { name: '启用代币' }));

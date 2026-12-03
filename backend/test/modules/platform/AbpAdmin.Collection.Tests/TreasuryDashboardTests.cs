@@ -153,10 +153,12 @@ public class TreasuryDashboardTests : CollectionTestBase
         var token = idHit.ToString("D")[..8];
         var nameHit = Guid.NewGuid();
         var emailHit = Guid.NewGuid();
+        var emailLoginHit = Guid.NewGuid();
+        var emailLogin = token + "@login.example.test";
         var deleted = Guid.NewGuid();
         var tenantUser = Guid.NewGuid();
         var day = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        foreach (var (id, n) in new[] { (idHit, 1), (nameHit, 2), (emailHit, 3), (deleted, 4), (tenantUser, 5) })
+        foreach (var (id, n) in new[] { (idHit, 1), (nameHit, 2), (emailHit, 3), (deleted, 4), (tenantUser, 5), (emailLoginHit, 6) })
             await InsertBalanceAsync(id, CollectionCurrency.Usdt, n, 0m, day.AddDays(n));
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
@@ -164,6 +166,7 @@ public class TreasuryDashboardTests : CollectionTestBase
             var users = GetRequiredService<IIdentityUserRepository>();
             await users.InsertAsync(new IdentityUser(nameHit, "member-" + token, "public@example.test"));
             await users.InsertAsync(new IdentityUser(emailHit, "email-user", token + "@secret.example.test"));
+            await users.InsertAsync(new IdentityUser(emailLoginHit, emailLogin, emailLogin));
             var removed = await users.InsertAsync(new IdentityUser(deleted, "removed-" + token, "removed@example.test"), autoSave: true);
             await users.DeleteAsync(removed);
             await users.InsertAsync(new IdentityUser(tenantUser, "tenant-" + token, "tenant@example.test", tenantId: Guid.NewGuid()));
@@ -185,14 +188,19 @@ public class TreasuryDashboardTests : CollectionTestBase
         var byName = await admin.QueryMemberBalanceAccountsAsync(input);
         byName.TotalCount.ShouldBe(2);
         byName.Items.Single().UserId.ShouldBe(nameHit);
+        var readOnlyAccount = await admin.QueryMemberBalanceAccountsAsync(new GridQueryInput { Keyword = emailLoginHit.ToString() });
+        readOnlyAccount.Items.Single().UserName.ShouldBeNull();
         input.Filters = [new() { Field = "usdtBalance", Conditions = [new() { Op = "gt", Value = "1" }] }];
         (await admin.QueryMemberBalanceAccountsAsync(input)).TotalCount.ShouldBe(1);
 
         permissions.IsGrantedAsync(IdentityPermissions.Users.Update).Returns(true);
         var byEmail = await admin.QueryMemberBalanceAccountsAsync(input);
-        byEmail.TotalCount.ShouldBe(2);
-        byEmail.Items.Single().UserId.ShouldBe(emailHit);
+        byEmail.TotalCount.ShouldBe(3);
+        byEmail.Items.Single().UserId.ShouldBe(emailLoginHit);
+        byEmail.Items.Single().UserName.ShouldBe(emailLogin);
         input.SkipCount = 1;
+        (await admin.QueryMemberBalanceAccountsAsync(input)).Items.Single().UserId.ShouldBe(emailHit);
+        input.SkipCount = 2;
         (await admin.QueryMemberBalanceAccountsAsync(input)).Items.Single().UserId.ShouldBe(nameHit);
     }
 

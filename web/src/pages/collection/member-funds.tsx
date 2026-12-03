@@ -25,8 +25,9 @@ import {
   type MemberBalanceGridRowDto,
   queryMemberBalanceAccounts,
 } from '@/abp/collectionAdmin';
-import { getUsers } from '@/abp/identity';
+import { searchUserOptions } from '@/abp/identity';
 import { currencyLabel } from '@/abp/ordering';
+import { userOptionLabel } from '@/abp/userNickname';
 import {
   type RemoteColumn,
   toGridColumns,
@@ -55,7 +56,7 @@ const fmtTime = (value: string) => {
 
 /**
  * 无 userId 时列出余额账户，指定用户时展示该用户的余额与流水。
- * 用户目录权限控制账户身份标签和按用户名或邮箱搜索。资金详情也可用用户 ID 打开。
+ * 用户目录权限控制账户身份标签和按昵称、登录名或可见邮箱搜索。资金详情也可用用户 ID 打开。
  */
 export default function MemberFundsPage() {
   const access = useAccess();
@@ -120,11 +121,11 @@ export default function MemberFundsPage() {
   );
   const searchUsers = useCallback(async (keyword: string, version: number) => {
     try {
-      const result = await getUsers({ filter: keyword.trim(), pageSize: 20 });
+      const result = await searchUserOptions(keyword.trim());
       if (version !== searchVersion.current) return;
       setUserOptions(
         result.items.map((u) => ({
-          label: `${u.userName}${u.email ? ` (${u.email})` : ''}`,
+          label: userOptionLabel(u),
           value: u.id,
         })),
       );
@@ -398,8 +399,8 @@ export default function MemberFundsPage() {
           )}
           {access.canManageUsers ? (
             <Select
-              aria-label="用户名或邮箱"
-              placeholder="输入用户名或邮箱搜索（至少 2 个字符）"
+              aria-label="按昵称或登录名搜索用户"
+              placeholder="按昵称或登录名搜索（至少 2 个字符）"
               style={{ width: 420 }}
               loading={searching}
               value={userId}

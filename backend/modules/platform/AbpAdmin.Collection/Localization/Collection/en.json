@@ -1,6 +1,15 @@
 {
   "culture": "en",
   "texts": {
+    "Usage:Payments": "Payments",
+    "Usage:Reconcile": "Queries a payment's status with its channel. Viewing payment records is also required.",
+    "Usage:Refund": "Initiates channel refunds and checks their outcome. Viewing payment records is also required.",
+    "Usage:Adjustments": "Balance adjustment approvals",
+    "Usage:Create": "Submits an adjustment request from the user balances or balance adjustments page. Viewing adjustments is also required.",
+    "Usage:Approve": "Approves and posts a pending balance adjustment. Reviewing one's own request requires a separate user grant.",
+    "Usage:Reject": "Rejects a pending balance adjustment. Reviewing one's own request requires a separate user grant.",
+    "Usage:WalletApi": "Order wallet refund API",
+    "Usage:WalletRefund": "Refunds an original debit into the user's wallet and confirms a refund hold through the host API. Refunds through payment channels use a separate permission.",
     "Permission:BalanceAdjustments.View": "View user balance adjustments",
     "Permission:BalanceAdjustments.Create": "Request a user balance adjustment",
     "Permission:BalanceAdjustments.Approve": "Approve user balance adjustments",

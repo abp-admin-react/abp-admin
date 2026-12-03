@@ -1,6 +1,15 @@
 {
   "culture": "zh-Hans",
   "texts": {
+    "Usage:Payments": "收款管理",
+    "Usage:Reconcile": "在支付记录中向渠道主动查询支付结果，还需查看支付记录权限。",
+    "Usage:Refund": "发起渠道退款并核查退款结果，还需查看支付记录权限。",
+    "Usage:Adjustments": "余额调整审批",
+    "Usage:Create": "从用户余额或余额调整审批页提交调账申请，还需查看用户余额调账权限。",
+    "Usage:Approve": "批准待审余额调整并记账。审批本人申请还需单独的用户授权。",
+    "Usage:Reject": "驳回待审余额调整。驳回本人申请还需单独的用户授权。",
+    "Usage:WalletApi": "订单退回钱包 API",
+    "Usage:WalletRefund": "通过宿主钱包接口将原扣款退回余额，并确认退款冻结。渠道原路退款使用独立权限。",
     "Permission:BalanceAdjustments.View": "查看用户余额调账",
     "Permission:BalanceAdjustments.Create": "申请用户余额调账",
     "Permission:BalanceAdjustments.Approve": "批准用户余额调账",

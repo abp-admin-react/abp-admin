@@ -42,7 +42,7 @@ vi.mock('@ant-design/pro-components', () => ({
   PageContainer: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('@/abp/identity', () => ({
-  getUsers: mocks.users,
+  searchUserOptions: mocks.users,
 }));
 vi.mock('@/abp/collectionAdmin', () => ({
   BALANCE_ACTION_LABELS: {},
@@ -146,10 +146,16 @@ const withdrawalTxn = {
 };
 
 async function selectUser(keyword: string) {
-  const input = screen.getByRole('combobox');
+  const input = screen.getByRole('combobox', {
+    name: '按昵称或登录名搜索用户',
+  });
   fireEvent.mouseDown(input);
   fireEvent.change(input, { target: { value: keyword } });
-  fireEvent.click(await screen.findByRole('option', { name: keyword }));
+  fireEvent.click(
+    await screen.findByRole('option', {
+      name: `${keyword} (${keyword}@example.test)`,
+    }),
+  );
 }
 
 function renderPage() {
@@ -174,7 +180,7 @@ describe('用户余额查询', () => {
     });
     mocks.search.mockReturnValue('');
     mocks.model.mockReturnValue({});
-    mocks.users.mockImplementation(({ filter }) =>
+    mocks.users.mockImplementation((filter: string) =>
       Promise.resolve({
         items: [
           {
@@ -182,7 +188,9 @@ describe('用户余额查询', () => {
               ({ Alice: alice, Betty: betty } as Record<string, string>)[
                 filter
               ] ?? filter,
-            userName: filter,
+            userName: 'internal-account',
+            nickname: filter,
+            email: `${filter}@example.test`,
           },
         ],
       }),

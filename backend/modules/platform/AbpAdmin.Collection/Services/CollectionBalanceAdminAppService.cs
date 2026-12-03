@@ -103,7 +103,16 @@ public class CollectionBalanceAdminAppService : ApplicationService
             source = from balance in balanceRows
                      join user in directory on balance.UserId equals user.Id into users
                      from user in users.DefaultIfEmpty()
-                     select new { Balance = balance, UserName = (string?)user.UserName, Email = (string?)user.Email };
+                     let login = (string?)user.UserName
+                     // 与身份网格识别邮箱登录名的规则一致，筛选和显示共用投影。
+                     let emailShaped = login != null && !login.StartsWith("@") && !login.EndsWith("@")
+                         && login.Length - login.Replace("@", "").Length == 1
+                     select new
+                     {
+                         Balance = balance,
+                         UserName = !canReadPlainEmail && emailShaped ? null : login,
+                         Email = (string?)user.Email
+                     };
         }
 
         // 每个会员只有一个目录条目。缺少某个币种时，条件求和得到零。
@@ -348,7 +357,7 @@ public class MemberBalanceAccountDto
     public DateTime UpdatedAt { get; set; }
 }
 
-/// <summary>有身份目录权限时附带当前页的用户标签，邮箱沿用 IdentityUserDto 的脱敏规则。</summary>
+/// <summary>目录用户标签随权限返回；邮箱登录名与邮箱明文均需 Users.Update。</summary>
 public class MemberBalanceGridRowDto : MemberBalanceAccountDto
 {
     public string? UserName { get; set; }
