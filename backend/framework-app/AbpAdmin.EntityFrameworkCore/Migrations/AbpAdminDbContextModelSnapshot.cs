@@ -2488,6 +2488,10 @@ namespace AbpAdmin.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("Name");
 
+                    b.Property<string>("Nickname")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("NormalizedEmail")
                         .IsRequired()
                         .HasMaxLength(256)
@@ -2555,6 +2559,13 @@ namespace AbpAdmin.Migrations
                     b.HasIndex("NormalizedUserName");
 
                     b.HasIndex("UserName");
+
+                    b.HasIndex("TenantId", "NormalizedEmail")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AbpUsers_TenantId_NormalizedEmail_Active")
+                        .HasFilter("NOT \"IsDeleted\"");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("TenantId", "NormalizedEmail"), false);
 
                     b.HasIndex("TenantId", "NormalizedUserName")
                         .IsUnique()

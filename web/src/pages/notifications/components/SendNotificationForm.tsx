@@ -11,16 +11,17 @@ import { useQuery } from '@tanstack/react-query';
 import { useAccess } from '@umijs/max';
 import { App, Modal, Progress } from 'antd';
 import React, { useState } from 'react';
-import { getRoles, getUsers } from '@/abp/identity';
+import { getRoles, searchUserOptions } from '@/abp/identity';
 import { getOrganizationUnits } from '@/abp/identityAdmin';
-import { getTenantId } from '@/abp/tenant';
-import { useDictionary } from '@/hooks/useDictionary';
 import {
   type BroadcastInput,
   broadcastNotification,
   getBroadcast,
   sendNotificationToUsers,
 } from '@/abp/notificationManagement';
+import { getTenantId } from '@/abp/tenant';
+import { userOptionLabel } from '@/abp/userNickname';
+import { useDictionary } from '@/hooks/useDictionary';
 
 interface Props {
   open: boolean;
@@ -234,12 +235,9 @@ const SendNotificationForm: React.FC<Props> = ({
                 showSearch
                 rules={[{ required: true, message: '请选择接收用户' }]}
                 request={async ({ keyWords }) => {
-                  const result = await getUsers({
-                    filter: keyWords,
-                    pageSize: 20,
-                  });
+                  const result = await searchUserOptions(keyWords);
                   return (result.items ?? []).map((u) => ({
-                    label: `${u.userName} (${u.email ?? '-'})`,
+                    label: userOptionLabel(u),
                     value: u.id,
                   }));
                 }}

@@ -112,6 +112,40 @@ describe('requestErrorConfig', () => {
       }).toThrow('Test error');
     });
 
+    it('交给表单处理已识别的账号错误，未处理的仍有全局提示', () => {
+      const validationErrors = [{ message: '邮箱已被占用', members: ['email'] }];
+      const onValidationErrors = vi.fn().mockReturnValueOnce(true);
+      const error = Object.assign(new Error('Bad Request'), {
+        response: {
+          status: 400,
+          data: { error: { code: 'Client:ValidationFailed', validationErrors } },
+        },
+      });
+
+      errorHandler(error, { onValidationErrors });
+      expect(onValidationErrors).toHaveBeenCalledWith(validationErrors);
+      expect(notification.error).not.toHaveBeenCalled();
+
+      errorHandler(error, { onValidationErrors });
+      expect(notification.error).toHaveBeenCalledWith({
+        title: 'HTTP 400',
+        description: '邮箱已被占用',
+      });
+    });
+
+    it('会话切换取消请求时不弹出网络错误', () => {
+      const signal = AbortSignal.abort();
+      const error = Object.assign(new Error('canceled'), {
+        code: 'ERR_CANCELED',
+      });
+
+      errorHandler(error, { signal });
+
+      expect(message.error).not.toHaveBeenCalled();
+      expect(notification.error).not.toHaveBeenCalled();
+      expect(mockHistoryReplace).not.toHaveBeenCalled();
+    });
+
     it('should redirect to login on 401 without showing message', () => {
       const error: any = new Error('Unauthorized');
       error.response = { status: 401, data: {} };

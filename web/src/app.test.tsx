@@ -177,7 +177,8 @@ describe('app getInitialState', () => {
 
     const state = await getInitialState();
 
-    expect(mockGetApplicationConfiguration).toHaveBeenCalled();
+    expect(mockGetApplicationConfiguration).toHaveBeenCalledTimes(1);
+    expect(mockGetCurrentAccountStatus).toHaveBeenCalledTimes(1);
     expect(state.currentUser).toEqual({
       name: 'Test User',
       userid: '1',
@@ -202,6 +203,24 @@ describe('app getInitialState', () => {
     expect(state.currentUser).toBeUndefined();
   });
 
+  it('在首屏与会话刷新中使用昵称展示，并保留原登录标识', async () => {
+    const { getInitialState } = await import('./app');
+    mockAuthenticatedUser();
+    mockGetCurrentAccountStatus.mockResolvedValue({
+      shouldChangePassword: false,
+      nickname: '同名用户',
+    });
+    const state = await getInitialState();
+    expect(state.currentUser).toMatchObject({
+      name: '同名用户',
+      userName: 'tester',
+    });
+    expect(await state.fetchUserInfo?.()).toMatchObject({
+      name: '同名用户',
+      userName: 'tester',
+    });
+  });
+
   it('should require a manual retry when the management API rejects a locally valid session', async () => {
     const { getInitialState } = await import('./app');
     mockGetUser.mockResolvedValue({
@@ -218,19 +237,63 @@ describe('app getInitialState', () => {
     expect(state.currentUser).toBeUndefined();
   });
 
-  it('should not fetch currentUser on login page', async () => {
+  it.each(['/user/login', '/user/callback', '/tenant-not-found', '/Error'])(
+    'keeps %s public without starting an authenticated session',
+    async (pathname) => {
+      const { getInitialState } = await import('./app');
+      mockHistory.location = {
+        pathname,
+        search: '',
+        hash: '',
+      };
+
+      const state = await getInitialState();
+
+      expect(mockGetUser).not.toHaveBeenCalled();
+      expect(mockGetApplicationConfiguration).not.toHaveBeenCalled();
+      expect(mockGetCurrentAccountStatus).not.toHaveBeenCalled();
+      expect(state.currentUser).toBeUndefined();
+      expect(state.sessionGeneration).toBeUndefined();
+      expect(state.fetchUserInfo).toBeDefined();
+    },
+  );
+
+  it('gives each authenticated bootstrap its own generation for the same user and tenant', async () => {
     const { getInitialState } = await import('./app');
-    mockHistory.location = {
-      pathname: '/user/login',
-      search: '',
-      hash: '',
-    };
+    mockAuthenticatedUser();
+    const first = await getInitialState();
+    const second = await getInitialState();
+    expect(first.sessionGeneration).toEqual(expect.any(Number));
+    expect(second.sessionGeneration).not.toBe(first.sessionGeneration);
+    expect(mockGetApplicationConfiguration).toHaveBeenCalledTimes(2);
+  });
 
+  it('reads the account once and lets the password page check expiry on arrival', async () => {
+    const { getInitialState } = await import('./app');
+    mockAuthenticatedUser();
+    mockGetCurrentAccountStatus.mockResolvedValue({
+      shouldChangePassword: true,
+    });
+    await getInitialState();
+    expect(mockReplace).toHaveBeenCalledExactlyOnceWith(
+      '/account/force-change-password',
+    );
+    mockHistory.location.pathname = '/account/force-change-password';
     const state = await getInitialState();
+    expect(state.currentUser?.userid).toBe('1');
+    expect(mockGetCurrentAccountStatus).toHaveBeenCalledTimes(1);
+    expect(mockGetApplicationConfiguration).toHaveBeenCalledTimes(2);
+  });
 
+  it('redirects an unknown tenant before requesting the account or application configuration', async () => {
+    const { getInitialState } = await import('./app');
+    mockSyncTenantFromSubdomain.mockResolvedValue({ mode: 'missing' });
+    const state = await getInitialState();
+    expect(state.tenantMissing).toBe(true);
+    expect(state.sessionGeneration).toBeUndefined();
+    expect(mockReplace).toHaveBeenCalledExactlyOnceWith('/tenant-not-found');
     expect(mockGetUser).not.toHaveBeenCalled();
-    expect(state.currentUser).toBeUndefined();
-    expect(state.fetchUserInfo).toBeDefined();
+    expect(mockGetApplicationConfiguration).not.toHaveBeenCalled();
   });
 
   it('should not carry a protected page into login as a return destination', async () => {

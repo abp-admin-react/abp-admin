@@ -1,0 +1,8 @@
+@using AbpAdmin.Localization
+@using Microsoft.Extensions.Localization
+@using Volo.Abp.MultiTenancy
+@inject ICurrentTenant CurrentTenant
+@inject IStringLocalizer<AbpAdminResource> Localizer
+
+<p class="text-muted">@Localizer["Account:CurrentOrganization",
+    CurrentTenant.Name ?? CurrentTenant.Id?.ToString() ?? Localizer["Account:HostOrganization"].Value]</p>

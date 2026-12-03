@@ -1,6 +1,7 @@
 using System;
 using Microsoft.EntityFrameworkCore;
 using AbpAdmin.Tenants;
+using AbpAdmin.Identity;
 using Volo.Abp.AuditLogging;
 using Volo.Abp.Identity;
 using Volo.Abp.ObjectExtending;
@@ -20,6 +21,9 @@ public static class AbpAdminEfCoreEntityExtensionMappings
 
         OneTimeRunner.Run(() =>
         {
+            ObjectExtensionManager.Instance.MapEfCoreProperty<IdentityUser, string>(
+                UserNickname.PropertyName, (_, property) => property.HasMaxLength(UserNickname.MaxLength).IsRequired(false));
+
             // 将租户扩展属性映射为 AbpTenants 表的真实列
             // 已验证：MapEfCoreProperty 扩展方法在 Volo.Abp.ObjectExtending 存在（10.6 实证，10.7.0 沿用）
             ObjectExtensionManager.Instance

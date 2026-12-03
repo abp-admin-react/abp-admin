@@ -1,4 +1,6 @@
-using Volo.Abp.Identity;
+using System.ComponentModel.DataAnnotations;
+using AbpAdmin.Identity;
+using Volo.Abp.Account;
 using Volo.Abp.ObjectExtending;
 using Volo.Abp.Threading;
 
@@ -12,17 +14,19 @@ public static class AbpAdminDtoExtensions
     {
         OneTimeRunner.Run(() =>
         {
-                /* You can add extension properties to DTOs
-                 * defined in the depended modules.
-                 *
-                 * Example:
-                 *
-                 * ObjectExtensionManager.Instance
-                 *   .AddOrUpdateProperty<IdentityRoleDto, string>("Title");
-                 *
-                 * See the documentation for more:
-                 * https://docs.abp.io/en/abp/latest/Object-Extensions
-                 */
+            ObjectExtensionManager.Instance
+                .AddOrUpdate<RegisterDto>(registration => registration.Validators.Add(context =>
+                {
+                    var input = (RegisterDto)context.ValidatingObject;
+                    // 公开注册只比较本次输入，在任何账号查询之前返回普通模型校验错误。
+                    if (UserNickname.IsMismatchedEmailLogin(input.UserName, input.EmailAddress))
+                        context.ValidationErrors.Add(new ValidationResult(
+                            "An email address used as a login name must match the registration email.", [nameof(RegisterDto.UserName)]));
+                }))
+                .AddOrUpdateProperty<RegisterDto, string>(UserNickname.PropertyName,
+                    property => property.Attributes.Add(new OptionalNicknameAttribute()))
+                .AddOrUpdateProperty<ProfileDto, string>(UserNickname.PropertyName)
+                .AddOrUpdateProperty<UpdateProfileDto, string>(UserNickname.PropertyName);
         });
     }
 }

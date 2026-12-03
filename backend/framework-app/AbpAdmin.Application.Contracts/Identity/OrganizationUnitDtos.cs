@@ -79,6 +79,8 @@ public class MoveOrganizationUnitInput
 
 public class OrganizationUnitUserDto : EntityDto<Guid>
 {
+    public string? Nickname { get; set; }
+
     public string UserName { get; set; } = default!;
 
     [Masked(MaskKindEnum.Email, PlaintextPermission = IdentityPermissions.Users.Update)]

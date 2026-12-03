@@ -140,7 +140,8 @@ describe('用户管理网格', () => {
     access = { ...fullAccess };
     row = {
       id: 'u-1',
-      userName: 'alice',
+      userName: 'legacy-login',
+      nickname: 'alice',
       email: 'alice@example.test',
       name: 'Alice',
       surname: null,
@@ -172,10 +173,10 @@ describe('用户管理网格', () => {
       endRow: 60,
       sortModel: [
         { colId: 'creationTime', sort: 'desc' },
-        { colId: 'userName', sort: 'asc' },
+        { colId: 'nickname', sort: 'asc' },
       ],
       filterModel: {
-        userName: { filterType: 'text', type: 'startsWith', filter: 'ali' },
+        nickname: { filterType: 'text', type: 'startsWith', filter: 'ali' },
         status: { filterType: 'text', type: 'choice:active' },
       },
     });
@@ -185,7 +186,7 @@ describe('用户管理网格', () => {
         maxResultCount: 20,
         filters: [
           {
-            field: 'userName',
+            field: 'nickname',
             join: 'and',
             conditions: [{ op: 'startsWith', value: 'ali' }],
           },
@@ -197,7 +198,7 @@ describe('用户管理网格', () => {
         ],
         sort: [
           { field: 'creationTime', direction: 'desc' },
-          { field: 'userName', direction: 'asc' },
+          { field: 'nickname', direction: 'asc' },
         ],
       },
       expect.any(AbortSignal),
@@ -275,7 +276,7 @@ describe('用户管理网格', () => {
     });
     api.getColumnState.mockReturnValueOnce([
       { colId: 'creationTime', sort: 'desc', sortIndex: 1 },
-      { colId: 'userName', sort: 'asc', sortIndex: 0 },
+      { colId: 'nickname', sort: 'asc', sortIndex: 0 },
       { colId: 'email' },
     ]);
     fireEvent.click(screen.getByRole('button', { name: /导\s*出/ }));
@@ -299,7 +300,7 @@ describe('用户管理网格', () => {
           },
         ],
         sort: [
-          { field: 'userName', direction: 'asc' },
+          { field: 'nickname', direction: 'asc' },
           { field: 'creationTime', direction: 'desc' },
         ],
       }),

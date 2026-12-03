@@ -42,6 +42,10 @@ public static class AbpAdminModuleExtensionConfigurator
     private static void ConfigureExtraProperties()
     {
         ObjectExtensionManager.Instance.Modules()
+            .ConfigureIdentity(identity => identity.ConfigureUser(user =>
+                user.AddOrUpdateProperty<string>(UserNickname.PropertyName)));
+
+        ObjectExtensionManager.Instance.Modules()
             .ConfigureIdentity(identity => identity.ConfigureRole(role =>
                 role.AddOrUpdateProperty<string>(RoleRemarkConsts.PropertyName, property =>
                 {

@@ -24,12 +24,14 @@ import { getAbpHeaders } from './abp/tenant';
 import { formatRetryAfter } from './utils/format';
 import { LOGIN_RETRY_PATH } from './utils/redirect';
 
+export type AbpValidationError = { message?: string; members?: string[] };
+
 type AbpError = {
   error?: {
     code?: string;
     message?: string;
     details?: string;
-    validationErrors?: { message?: string }[];
+    validationErrors?: AbpValidationError[];
   };
 };
 
@@ -99,6 +101,7 @@ export const errorConfig: RequestConfig = {
       }
     },
     errorHandler: (error: any, opts: any) => {
+      if (opts?.signal?.aborted && error.code === 'ERR_CANCELED') return;
       // 管理 skip 仍直接抛出 axios/ABP 原错误。客户请求库 skipErrorHandler 只映射 display=none，仍归一化为 CustomerError，两套不要混用。
       if (
         opts?.skipErrorHandler ||
@@ -112,8 +115,22 @@ export const errorConfig: RequestConfig = {
       // 角色编辑器按服务端回执区分可以重试和需要先核对的状态，错误只在编辑器内展示。
       if (opts?.expectedUserId !== undefined) throw error;
       const abpError = error.response?.data?.error as AbpError['error'];
+      const validationErrors = abpError?.validationErrors;
+      if (
+        error.response?.status === 400 &&
+        abpError?.code === 'Client:ValidationFailed' &&
+        Array.isArray(validationErrors) &&
+        opts?.onValidationErrors?.(validationErrors)
+      )
+        return;
+      const validationText = Array.isArray(validationErrors)
+        ? validationErrors
+            .map((item) => item?.message)
+            .filter(Boolean)
+            .join('; ')
+        : undefined;
       const text =
-        abpError?.validationErrors?.map((item) => item.message).join('; ') ||
+        validationText ||
         abpError?.details ||
         abpError?.message ||
         error.message;
@@ -123,7 +140,7 @@ export const errorConfig: RequestConfig = {
         // 固定 key 让同一时刻多个 403（并发请求/重复点击）合并成一条，不叠弹。
         // 页面若自己处理 403 提示，应在请求上传 skipErrorHandler，全局层不再弹。
         const forbiddenText =
-          abpError?.validationErrors?.map((item) => item.message).join('; ') ||
+          validationText ||
           abpError?.details ||
           abpError?.message ||
           '没有权限执行此操作';

@@ -8,7 +8,7 @@ using Volo.Abp.Application.Dtos;
 using Volo.Abp.Application.Services;
 using Volo.Abp.DependencyInjection;
 using Volo.Abp.Domain.Entities;
-using Volo.Abp.Domain.Repositories;
+using Volo.Abp.Data;
 using Volo.Abp.Identity;
 
 namespace AbpAdmin.Identity;
@@ -48,16 +48,19 @@ public class RoleUserAdminAppService : ApplicationService, IRoleUserAdminAppServ
     public virtual async Task<PagedResultDto<RoleUserDto>> QueryAsync(Guid roleId, GridQueryInput input)
     {
         await _roleRepository.GetAsync(roleId);
-        var query = (await LazyServiceProvider.LazyGetRequiredService<IReadOnlyRepository<IdentityUser, Guid>>().GetQueryableAsync())
-            .Where(x => x.Roles.Any(link => link.RoleId == roleId));
-        var grid = new GridQueryDefinition<IdentityUser>()
-            .SearchableField("userName", x => x.UserName)
-            .SearchableField("name", x => x.Name)
-            .Field("isActive", x => x.IsActive)
-            .Field("creationTime", x => x.CreationTime);
-        if (await AuthorizationService.IsGrantedAsync(IdentityPermissions.Users.Update))
-            grid.SearchableField("email", x => x.Email);
-        var page = await grid.ReadPageAsync(query, input, AsyncExecuter, "userName", false, x => x.Id, Map);
+        var users = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>().UsersAsync();
+        var query = users.Where(x => x.User.Roles.Any(link => link.RoleId == roleId));
+        var canReadEmail = await AuthorizationService.IsGrantedAsync(IdentityPermissions.Users.Update);
+        var grid = new GridQueryDefinition<UserGridRecord>()
+            .SearchableField("nickname", x => x.DisplayName)
+            .SearchableField("userName", x => canReadEmail ? x.User.UserName : x.SafeLoginName)
+            .SearchableField("name", x => x.User.Name)
+            .Field("isActive", x => x.User.IsActive)
+            .Field("creationTime", x => x.User.CreationTime);
+        if (canReadEmail)
+            grid.SearchableField("email", x => x.User.Email);
+        var page = await grid.ReadPageAsync(query, input, AsyncExecuter, "nickname", false, x => x.User.Id,
+            x => Map(x.User, x.Nickname, canReadEmail ? x.User.UserName : x.SafeLoginName));
         return new(page.TotalCount, page.Items);
     }
 
@@ -74,15 +77,18 @@ public class RoleUserAdminAppService : ApplicationService, IRoleUserAdminAppServ
             input.SkipCount,
             roleId: role.Id);
 
+        var canReadEmail = await AuthorizationService.IsGrantedAsync(IdentityPermissions.Users.Update);
         return new PagedResultDto<RoleUserDto>(
             totalCount,
-            users.Select(Map).ToList());
+            users.Select(u => Map(u, u.GetProperty<string?>(UserNickname.PropertyName),
+                canReadEmail ? u.UserName : UserNickname.SafeLoginName(u.UserName))).ToList());
     }
 
-    private static RoleUserDto Map(IdentityUser u) => new RoleUserDto
+    private static RoleUserDto Map(IdentityUser u, string? nickname, string? visibleLoginName) => new RoleUserDto
     {
         Id = u.Id,
-        UserName = u.UserName,
+        UserName = visibleLoginName ?? string.Empty,
+        Nickname = nickname,
         Name = u.Name,
         Email = u.Email,
         PhoneNumber = u.PhoneNumber,

@@ -32,6 +32,7 @@ public interface IIdentityUserSearchAppService : IApplicationService
 /// <summary>用户管理列表和编辑表单共用的行。明文字段沿用搜索结果的序列化脱敏。</summary>
 public class IdentityUserGridRowDto : IdentityUserSearchItemDto
 {
+    public string? Nickname { get; set; }
     public bool PhoneNumberConfirmed { get; set; }
     public bool LockoutEnabled { get; set; }
     public DateTimeOffset? LockoutEnd { get; set; }

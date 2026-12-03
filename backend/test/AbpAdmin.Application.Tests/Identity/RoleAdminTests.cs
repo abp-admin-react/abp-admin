@@ -253,6 +253,39 @@ public abstract class RoleAdminTests<TStartupModule> : AbpAdminApplicationTestBa
     }
 
     [Fact]
+    public async Task Member_queries_should_search_duplicate_nicknames_within_each_membership()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var nickname = $"同名-{suffix}";
+        var role = await CreateRoleAsync($"member-role-{suffix}");
+        var departments = GetRequiredService<IOrganizationUnitAppService>();
+        var department = await departments.CreateAsync(new CreateOrganizationUnitDto { DisplayName = $"成员-{suffix}" });
+        var users = Enumerable.Range(0, 3).Select(i => new Volo.Abp.Identity.IdentityUser(
+            Guid.NewGuid(), $"member-{suffix}-{i}", $"member-{suffix}-{i}@test.example")).ToArray();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            foreach (var user in users)
+            {
+                user.SetProperty(UserNickname.PropertyName, nickname);
+                (await _userManager.CreateAsync(user)).CheckErrors();
+            }
+            foreach (var user in users.Take(2))
+            {
+                (await _userManager.AddToRoleAsync(user, role.Name)).CheckErrors();
+            }
+        });
+        await departments.AddMembersAsync(department.Id, [users[0].Id, users[2].Id]);
+
+        var filter = new GridQueryInput { Keyword = nickname, MaxResultCount = 10 };
+        var roleMembers = await _roleUserAppService.QueryAsync(role.Id, filter);
+        roleMembers.Items.Select(x => x.Id).Order().ShouldBe(users.Take(2).Select(x => x.Id).Order());
+        roleMembers.Items.ShouldAllBe(x => x.Nickname == nickname);
+        var departmentMembers = await departments.QueryMembersAsync(department.Id, filter);
+        departmentMembers.Items.Select(x => x.Id).Order().ShouldBe(new[] { users[0].Id, users[2].Id }.Order());
+        departmentMembers.Items.ShouldAllBe(x => x.Nickname == nickname);
+    }
+
+    [Fact]
     public async Task GetRoleUsersAsync_Should_Return_Only_Members_Paged()
     {
         var suffix = Guid.NewGuid().ToString("N")[..8];

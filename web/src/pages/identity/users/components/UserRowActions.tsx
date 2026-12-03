@@ -11,6 +11,7 @@ import {
   unlockUser,
 } from '@/abp/identity';
 import { applyImpersonatedTokens } from '@/abp/oidc';
+import { userOptionLabel } from '@/abp/userNickname';
 
 type Target = (user: IdentityUserGridRowDto) => void;
 type Props = {
@@ -34,6 +35,7 @@ export default function UserRowActions({
   const { initialState } = useModel('@@initialState');
   const currentUserId = initialState?.currentUser?.userid;
   const { modal, message } = App.useApp();
+  const accountLabel = userOptionLabel(record);
   const isSelf = record.id === currentUserId;
   const items: MenuProps['items'] = [];
   if (access.canManageUserPermissions) {
@@ -64,6 +66,7 @@ export default function UserRowActions({
       onClick: () =>
         modal.confirm({
           title: record.isLocked ? '确认解冻该用户？' : '确认冻结该用户？',
+          content: accountLabel,
           onOk: async () => {
             if (record.isLocked) {
               await unlockUser(record.id);
@@ -84,6 +87,7 @@ export default function UserRowActions({
           onClick: () =>
             modal.confirm({
               title: '确认要求该用户下次登录时修改密码？',
+              content: accountLabel,
               onOk: async () => {
                 await requireChangePasswordOnNextLogin(record.id);
                 message.success('已设置，该用户下次登录时将被要求修改密码');
@@ -101,9 +105,7 @@ export default function UserRowActions({
           disabled: record.twoFactorEnabled == null,
           onClick: () =>
             modal.confirm({
-              title: record.twoFactorEnabled
-                ? '确认禁用该用户的双因素认证？'
-                : '确认启用该用户的双因素认证？',
+              title: `${record.twoFactorEnabled ? '确认禁用' : '确认启用'}「${accountLabel}」的双因素认证？`,
               content: record.twoFactorEnabled
                 ? '禁用后该用户登录将不再需要第二因子。'
                 : '启用前请确认该用户至少有一个已确认的邮箱或手机号，否则登录时无法接收验证码。',
@@ -130,7 +132,7 @@ export default function UserRowActions({
       label: '模拟此用户',
       onClick: () =>
         modal.confirm({
-          title: `确认以用户「${record.userName}」的身份登录？`,
+          title: `确认以用户「${accountLabel}」的身份登录？`,
           content: '您将以该用户的身份进入系统，可随时通过顶部提示条返回。',
           onOk: async () => {
             try {
@@ -153,6 +155,7 @@ export default function UserRowActions({
       onClick: () =>
         modal.confirm({
           title: '确认删除该用户？',
+          content: accountLabel,
           onOk: async () => {
             await deleteUser(record.id);
             message.success('已删除');

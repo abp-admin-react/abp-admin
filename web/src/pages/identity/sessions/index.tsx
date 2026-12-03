@@ -15,13 +15,14 @@ import {
   Popconfirm,
 } from 'antd';
 import React from 'react';
-import { getUsers } from '@/abp/identity';
+import { searchUserOptions } from '@/abp/identity';
 import {
   type IdentitySessionDto,
   querySessions,
   revokeAllSessionsByUser,
   revokeSession,
 } from '@/abp/identityAdmin';
+import { userOptionLabel } from '@/abp/userNickname';
 import {
   toGridColumns,
   useSearchableRemoteGrid,
@@ -133,15 +134,9 @@ const SessionsPage: React.FC = () => {
                     debounceTime={300}
                     rules={[{ required: true, message: '请选择用户' }]}
                     request={async ({ keyWords }) => {
-                      const result = await getUsers({
-                        current: 1,
-                        pageSize: 20,
-                        filter: keyWords,
-                      });
+                      const result = await searchUserOptions(keyWords);
                       return (result.items || []).map((item) => ({
-                        label: `${item.userName}${
-                          item.email ? ` (${item.email})` : ''
-                        }`,
+                        label: userOptionLabel(item),
                         value: item.id,
                       }));
                     }}

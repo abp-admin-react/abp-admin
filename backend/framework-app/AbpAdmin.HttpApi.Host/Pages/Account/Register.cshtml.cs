@@ -1,8 +1,10 @@
 using System;
 using System.Threading.Tasks;
 using AbpAdmin.Captcha;
+using AbpAdmin.Identity;
 using AbpAdmin.Localization;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Options;
@@ -10,17 +12,21 @@ using Volo.Abp;
 using Volo.Abp.Account;
 using Volo.Abp.Account.Web;
 using Volo.Abp.Account.Web.Pages.Account;
+using Volo.Abp.Data;
 using Volo.Abp.Identity;
 using Volo.Abp.Settings;
+using IdentityUser = Volo.Abp.Identity.IdentityUser;
 
 namespace AbpAdmin.Pages.Account;
 
 /// <summary>
-/// 替换开源包注册页：提交前强制验证码（匿名建账号入口，与登录页同一套 Turnstile/图形双模式），
-/// 注册本体与邮箱确认流程全部走基类，不复制业务逻辑。
+/// 注册表单采集公开昵称，登录名由服务端生成。验证码、外部账号关联与登录策略沿用既有流程。
 /// </summary>
 public class AbpAdminRegisterModel : RegisterModel, IAccountCaptchaPageModel
 {
+    [BindProperty]
+    public string? Nickname { get; set; }
+
     [BindProperty(Name = TurnstileCaptchaValidator.FormFieldName)]
     public string? TurnstileToken { get; set; }
 
@@ -64,11 +70,10 @@ public class AbpAdminRegisterModel : RegisterModel, IAccountCaptchaPageModel
 
     public override async Task<IActionResult> OnPostAsync()
     {
-        // 每个入口（含 POST）都必须先加载验证码状态：属性不参与 model binding，
-        // 漏加载会让分部页在重渲染时整段不渲染，用户无验证码可解（审查 H1）
+        // POST 失败后会重新渲染页面，先恢复验证码配置供用户重试。
         await this.LoadCaptchaAsync(_captchaManager, _settingProvider);
 
-        // 验证码先于任何注册副作用；失败时旧图已被一次性消费，重渲染后分部脚本自动取新图
+        // 验证码通过后再创建账号。
         try
         {
             await _captchaManager.ValidateAsync(TurnstileToken, CaptchaId, CaptchaCode);
@@ -79,6 +84,43 @@ public class AbpAdminRegisterModel : RegisterModel, IAccountCaptchaPageModel
             return Page();
         }
 
+        if (!UserNickname.IsValid(Nickname))
+        {
+            ModelState.AddModelError(nameof(Nickname), _abpAdminLocalizer["Register:InvalidNickname", UserNickname.MaxLength]);
+            return Page();
+        }
+        Nickname = Nickname!.Trim();
+
+        // ABP 的注册模型要求 UserName；浏览器只提交昵称和邮箱。
+        Input ??= new PostInput();
+        Input.UserName = UserNickname.NewLoginName();
+        ModelState.Remove($"{nameof(Input)}.{nameof(Input.UserName)}");
         return await base.OnPostAsync();
+    }
+
+    protected override async Task RegisterLocalUserAsync()
+    {
+        ValidateModel();
+        var registration = new RegisterDto
+        {
+            AppName = "MVC",
+            UserName = Input.UserName,
+            EmailAddress = Input.EmailAddress,
+            Password = Input.Password
+        };
+        registration.SetProperty(UserNickname.PropertyName, Nickname!);
+        var account = await AccountAppService.RegisterAsync(registration);
+        await SignInRegisteredUserAsync(await UserManager.GetByIdAsync(account.Id));
+    }
+
+    protected override async Task SignInRegisteredUserAsync(IdentityUser user, string? authenticationMethod = null)
+    {
+        // 外部提供方的注册路径直接使用 UserManager，不经过 RegisterDto。
+        if (IsExternalLogin)
+        {
+            user.SetProperty(UserNickname.PropertyName, Nickname!);
+            (await UserManager.UpdateAsync(user)).CheckErrors();
+        }
+        await base.SignInRegisteredUserAsync(user, authenticationMethod);
     }
 }

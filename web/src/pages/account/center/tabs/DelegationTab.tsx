@@ -9,8 +9,9 @@ import {
   querySentDelegations,
   startDelegation,
 } from '@/abp/accountSecurity';
-import { getUsers } from '@/abp/identity';
+import { searchUserOptions } from '@/abp/identity';
 import { applyImpersonatedTokens } from '@/abp/oidc';
+import { userOptionLabel } from '@/abp/userNickname';
 import {
   toGridColumns,
   useSearchableRemoteGrid,
@@ -197,15 +198,11 @@ const UserPicker: React.FC<{
     const seq = ++searchSeqRef.current;
     debounceRef.current = setTimeout(async () => {
       try {
-        const result = await getUsers({
-          current: 1,
-          pageSize: 10,
-          filter: keyword,
-        });
+        const result = await searchUserOptions(keyword, 10);
         if (seq !== searchSeqRef.current) return; // 已有更新的搜索，丢弃过期响应
         setOptions(
           (result.items ?? []).map((u) => ({
-            label: `${u.userName} (${u.email})`,
+            label: userOptionLabel(u),
             value: u.id,
           })),
         );

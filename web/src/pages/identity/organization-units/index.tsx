@@ -26,7 +26,7 @@ import {
 } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import type { GridQuery } from '@/abp/gridQuery';
-import { getAllRoles, getUsers } from '@/abp/identity';
+import { getAllRoles, searchUserOptions } from '@/abp/identity';
 import {
   addOrganizationUnitMembers,
   addOrganizationUnitRoles,
@@ -35,12 +35,14 @@ import {
   getOrganizationUnits,
   moveOrganizationUnit,
   type OrganizationUnitDto,
+  type OrganizationUnitUserDto,
   queryOrganizationMembers,
   queryOrganizationRoles,
   removeOrganizationUnitMember,
   removeOrganizationUnitRole,
   updateOrganizationUnit,
 } from '@/abp/identityAdmin';
+import { userDisplayName, userOptionLabel } from '@/abp/userNickname';
 import { identityOrgHelpHeader } from '@/components/IdentityOrgHelp';
 import {
   toGridColumns,
@@ -48,7 +50,7 @@ import {
 } from '@/components/remoteGrid';
 import { isNotFound } from '@/requestErrorConfig';
 
-type OrgMember = { id: string; userName: string; email?: string };
+type OrgMember = OrganizationUnitUserDto;
 type OrgRole = { id: string; name: string };
 
 const organizationIdentifierPattern =
@@ -167,7 +169,11 @@ const OrganizationUnitsPage: React.FC = () => {
   const membersGrid = useSearchableRemoteGrid<OrgMember>({
     columnDefs: toGridColumns<OrgMember>(
       [
-        { title: '用户名', dataIndex: 'userName' },
+        {
+          title: '昵称',
+          dataIndex: 'nickname',
+          render: (_, record: OrgMember) => userDisplayName(record),
+        },
         { title: '邮箱', dataIndex: 'email' },
         ...(access.canManageOrganizationUnitMembers
           ? [
@@ -177,6 +183,7 @@ const OrganizationUnitsPage: React.FC = () => {
                 render: (_, record) => (
                   <Popconfirm
                     title="确认将该成员移出本部门？"
+                    description={userOptionLabel(record)}
                     onConfirm={async () => {
                       if (!selected) return;
                       await removeOrganizationUnitMember(
@@ -373,13 +380,15 @@ const OrganizationUnitsPage: React.FC = () => {
                             label="用户"
                             mode="multiple"
                             rules={[{ required: true, message: '请选择用户' }]}
-                            request={async () => {
-                              const result = await getUsers({
-                                current: 1,
-                                pageSize: 100,
-                              });
+                            showSearch
+                            debounceTime={300}
+                            request={async ({ keyWords }) => {
+                              const result = await searchUserOptions(
+                                keyWords,
+                                100,
+                              );
                               return (result.items || []).map((item) => ({
-                                label: item.userName,
+                                label: userOptionLabel(item),
                                 value: item.id,
                               }));
                             }}

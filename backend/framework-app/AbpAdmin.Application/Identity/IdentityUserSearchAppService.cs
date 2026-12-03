@@ -17,11 +17,8 @@ using Volo.Abp.Validation;
 namespace AbpAdmin.Identity;
 
 /// <summary>
-/// 用户动态搜索（IIdentityUserSearchAppService 实现）。
-/// 授权复用 Volo Identity 的 Users.Default（能看到用户列表的人就能用同一批字段做深度筛选）。
-/// 字段白名单是唯一入口：条件里的 Field 必须命中 GetAvailableFields 的清单，
-/// 否则在构建表达式前直接拒绝——PropertyOrField 虽然天然防注入，但白名单还保证了
-/// 错误提示的友好（ArgumentException → 字段级 400）与排序字段的可枚举。
+/// 用户分页网格和兼容动态搜索都使用 Users.Default。网格的明文联系字段及查询条件需 Users.Update。
+/// 动态搜索在构建表达式前校验字段、操作符和排序。
 /// </summary>
 [Authorize(IdentityPermissions.Users.Default)]
 public class IdentityUserSearchAppService : AbpAdminAppService, IIdentityUserSearchAppService
@@ -103,39 +100,42 @@ public class IdentityUserSearchAppService : AbpAdminAppService, IIdentityUserSea
 
     private readonly IRepository<IdentityUser, Guid> _userRepository;
     private readonly IPermissionChecker _permissionChecker;
+    private readonly IAdminGridProjections _gridProjections;
 
-    public IdentityUserSearchAppService(IRepository<IdentityUser, Guid> userRepository, IPermissionChecker permissionChecker)
+    public IdentityUserSearchAppService(IRepository<IdentityUser, Guid> userRepository, IPermissionChecker permissionChecker, IAdminGridProjections gridProjections)
     {
         _userRepository = userRepository;
         _permissionChecker = permissionChecker;
+        _gridProjections = gridProjections;
     }
 
     public virtual async Task<PagedResultDto<IdentityUserGridRowDto>> QueryAsync(GridQueryInput input)
     {
         var canUpdate = await _permissionChecker.IsGrantedAsync(IdentityPermissions.Users.Update);
         var now = new DateTimeOffset(Clock.Now);
-        var ordered = IdentityUserGridQuery.Apply(await _userRepository.GetQueryableAsync(), input, canUpdate, now);
+        var ordered = IdentityUserGridQuery.Apply(await _gridProjections.UsersAsync(), input, canUpdate, now);
         var total = await AsyncExecuter.LongCountAsync(ordered);
         var rows = await AsyncExecuter.ToListAsync(ordered.Skip(input.SkipCount).Take(input.MaxResultCount)
-            .Select(u => new IdentityUserGridRowDto
+            .Select(r => new IdentityUserGridRowDto
             {
-                Id = u.Id,
-                UserName = u.UserName,
-                Name = u.Name,
-                Surname = u.Surname,
-                Email = u.Email,
-                EmailConfirmed = u.EmailConfirmed,
-                PhoneNumber = u.PhoneNumber,
-                PhoneNumberConfirmed = u.PhoneNumberConfirmed,
-                IsActive = u.IsActive,
-                LockoutEnabled = u.LockoutEnabled,
-                LockoutEnd = u.LockoutEnd,
-                IsLocked = u.LockoutEnd > now,
-                TwoFactorEnabled = canUpdate ? u.TwoFactorEnabled : null,
-                AccessFailedCount = u.AccessFailedCount,
-                CreationTime = u.CreationTime,
-                LastPasswordChangeTime = u.LastPasswordChangeTime,
-                ConcurrencyStamp = u.ConcurrencyStamp
+                Id = r.User.Id,
+                Nickname = r.Nickname,
+                UserName = canUpdate ? r.User.UserName : r.SafeLoginName ?? "",
+                Name = r.User.Name,
+                Surname = r.User.Surname,
+                Email = r.User.Email,
+                EmailConfirmed = r.User.EmailConfirmed,
+                PhoneNumber = r.User.PhoneNumber,
+                PhoneNumberConfirmed = r.User.PhoneNumberConfirmed,
+                IsActive = r.User.IsActive,
+                LockoutEnabled = r.User.LockoutEnabled,
+                LockoutEnd = r.User.LockoutEnd,
+                IsLocked = r.User.LockoutEnd > now,
+                TwoFactorEnabled = canUpdate ? r.User.TwoFactorEnabled : null,
+                AccessFailedCount = r.User.AccessFailedCount,
+                CreationTime = r.User.CreationTime,
+                LastPasswordChangeTime = r.User.LastPasswordChangeTime,
+                ConcurrencyStamp = r.User.ConcurrencyStamp
             }));
         return new PagedResultDto<IdentityUserGridRowDto>(total, rows);
     }

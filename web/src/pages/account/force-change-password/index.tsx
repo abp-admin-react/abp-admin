@@ -1,7 +1,7 @@
 import { PageContainer } from '@ant-design/pro-components';
 import { history, useModel } from '@umijs/max';
 import { Button, Card, Form, Input, message } from 'antd';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { changeMyPassword } from '@/abp/account';
 import { getCurrentAccountStatus } from '@/abp/identity';
 
@@ -15,11 +15,17 @@ const ForceChangePasswordPage: React.FC = () => {
   const { initialState, setInitialState } = useModel('@@initialState');
   const [reason, setReason] = useState<string>();
   const [loading, setLoading] = useState(false);
+  const pageLifetime = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    // 检查当前账户状态，获取改密原因
+    const controller = new AbortController();
+    pageLifetime.current = controller;
+    form.resetFields();
+    setReason(undefined);
+    setLoading(false);
     getCurrentAccountStatus()
       .then((status) => {
+        if (controller.signal.aborted) return;
         if (!status.shouldChangePassword) {
           // 不需要改密，直接跳回首页
           history.replace('/');
@@ -30,7 +36,8 @@ const ForceChangePasswordPage: React.FC = () => {
       .catch(() => {
         // 接口异常时也允许改密
       });
-  }, []);
+    return () => controller.abort();
+  }, [form, initialState?.sessionGeneration]);
 
   const handleSubmit = async (values: {
     currentPassword: string;
@@ -42,27 +49,39 @@ const ForceChangePasswordPage: React.FC = () => {
       return;
     }
 
+    const signal = pageLifetime.current?.signal;
+    if (!signal || signal.aborted) return;
     setLoading(true);
     try {
-      await changeMyPassword({
-        currentPassword: values.currentPassword,
-        newPassword: values.newPassword,
-      });
-      message.success('密码修改成功，即将跳转到首页');
-      // 刷新用户信息
+      await changeMyPassword(
+        {
+          currentPassword: values.currentPassword,
+          newPassword: values.newPassword,
+        },
+        signal,
+      );
+      if (signal.aborted) return;
       if (initialState?.fetchUserInfo) {
         const currentUser = await initialState.fetchUserInfo();
-        setInitialState((s) => ({ ...s, currentUser }));
+        if (signal.aborted) return;
+        if (currentUser?.userid === initialState.currentUser?.userid) {
+          setInitialState((s) =>
+            s?.sessionGeneration === initialState.sessionGeneration &&
+            s?.currentUser?.userid === currentUser?.userid
+              ? { ...s, currentUser }
+              : s,
+          );
+        }
       }
-      setTimeout(() => {
-        history.replace('/');
-      }, 1000);
+      message.success('密码修改成功');
+      history.replace('/');
     } catch (error: any) {
+      if (signal.aborted) return;
       const errorMessage =
         error?.response?.data?.error?.message || '密码修改失败';
       message.error(errorMessage);
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
@@ -78,7 +97,10 @@ const ForceChangePasswordPage: React.FC = () => {
             label="当前密码"
             rules={[{ required: true, message: '请输入当前密码' }]}
           >
-            <Input.Password placeholder="请输入当前密码" />
+            <Input.Password
+              autoComplete="current-password"
+              placeholder="请输入当前密码"
+            />
           </Form.Item>
           <Form.Item
             name="newPassword"
@@ -88,7 +110,10 @@ const ForceChangePasswordPage: React.FC = () => {
               { min: 6, message: '密码长度至少 6 位' },
             ]}
           >
-            <Input.Password placeholder="请输入新密码" />
+            <Input.Password
+              autoComplete="new-password"
+              placeholder="请输入新密码"
+            />
           </Form.Item>
           <Form.Item
             name="confirmPassword"
@@ -105,7 +130,10 @@ const ForceChangePasswordPage: React.FC = () => {
               }),
             ]}
           >
-            <Input.Password placeholder="请再次输入新密码" />
+            <Input.Password
+              autoComplete="new-password"
+              placeholder="请再次输入新密码"
+            />
           </Form.Item>
           <Form.Item>
             <Button type="primary" htmlType="submit" loading={loading} block>

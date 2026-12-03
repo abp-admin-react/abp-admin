@@ -9,7 +9,9 @@
  * - 错误文案走全局 requestErrorConfig；需页面自处理时传 skipErrorHandler。
  */
 import { request } from '@umijs/max';
+import type { AbpValidationError } from '@/requestErrorConfig';
 import type { ImpersonationResultDto } from './oidc';
+import type { NicknameProperties } from './userNickname';
 
 export type ProfileDto = {
   userName?: string;
@@ -20,33 +22,45 @@ export type ProfileDto = {
   isExternal?: boolean;
   hasPassword?: boolean;
   concurrencyStamp?: string;
+  extraProperties?: NicknameProperties;
 };
 
-export async function getMyProfile() {
-  return request<ProfileDto>('/api/account/my-profile', { method: 'GET' });
-}
-
-export async function updateMyProfile(data: {
-  userName?: string;
-  email?: string;
-  name?: string;
-  surname?: string;
-  phoneNumber?: string;
-  concurrencyStamp?: string;
-}) {
+export async function getMyProfile(signal?: AbortSignal) {
   return request<ProfileDto>('/api/account/my-profile', {
-    method: 'PUT',
-    data,
+    method: 'GET',
+    signal,
   });
 }
 
-export async function changeMyPassword(data: {
-  currentPassword?: string;
-  newPassword: string;
-}) {
+export async function updateMyProfile(
+  data: {
+    userName?: string;
+    email?: string;
+    name?: string;
+    surname?: string;
+    phoneNumber?: string;
+    concurrencyStamp?: string;
+    extraProperties?: NicknameProperties;
+  },
+  onValidationErrors?: (errors: AbpValidationError[]) => boolean,
+  signal?: AbortSignal,
+) {
+  return request<ProfileDto>('/api/account/my-profile', {
+    method: 'PUT',
+    data,
+    onValidationErrors,
+    signal,
+  });
+}
+
+export async function changeMyPassword(
+  data: { currentPassword?: string; newPassword: string },
+  signal?: AbortSignal,
+) {
   return request('/api/account/my-profile/change-password', {
     method: 'POST',
     data,
+    signal,
   });
 }
 

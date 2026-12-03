@@ -11,6 +11,7 @@ import React from 'react';
 import type { GridQuery } from '@/abp/gridQuery';
 import type { IdentityRoleDto, RoleUserDto } from '@/abp/identity';
 import { queryRoleUsers } from '@/abp/identity';
+import { userDisplayName } from '@/abp/userNickname';
 import {
   toGridColumns,
   useSearchableRemoteGrid,
@@ -32,7 +33,12 @@ function isLocked(user: RoleUserDto) {
 const RoleUsersDrawer: React.FC<RoleUsersDrawerProps> = ({ role, onClose }) => {
   const access = useAccess();
   const columns: TableColumnsType<RoleUserDto> = [
-    { title: '用户名', dataIndex: 'userName', width: 180 },
+    {
+      title: '昵称',
+      dataIndex: 'nickname',
+      width: 180,
+      render: (_, record) => userDisplayName(record),
+    },
     { title: '姓名', dataIndex: 'name', width: 120 },
     { title: '邮箱', dataIndex: 'email', ellipsis: true },
     {

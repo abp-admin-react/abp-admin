@@ -39,6 +39,10 @@
     format("woff2");
 }
 
+:root {
+  color-scheme: light dark;
+}
+
 html,
 body,
 #root {
@@ -50,12 +54,40 @@ body,
     sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
 }
 
+.skip-link {
+  position: absolute;
+  inset-inline-start: 0.75rem;
+  inset-block-start: 0.75rem;
+  z-index: 10000;
+  padding: 0.5rem 1rem;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  inline-size: 1px;
+  block-size: 1px;
+}
+
+#root:not(:has(#app-main)) .skip-link {
+  display: none;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  overflow: visible;
+  clip-path: none;
+  inline-size: auto;
+  block-size: auto;
+  background: canvastext;
+  color: canvas;
+  text-decoration: none;
+}
+
 .colorWeak {
   filter: invert(80%);
 }
 
 .ant-layout {
-  min-height: 100vh;
+  min-height: 100dvh;
 }
 .ant-pro-sider.ant-layout-sider.ant-pro-sider-fixed {
   left: unset;
@@ -69,6 +101,7 @@ canvas {
   display: block;
 }
 
+/* 装饰性重置。Safari 可能因此去掉列表语义；Biome 禁止给 ul 再写 role=list。 */
 ul,
 ol {
   list-style: none;

@@ -27,7 +27,7 @@ const useStyles = createStyles(({ token }) => ({
   container: {
     display: 'flex',
     flexDirection: 'column',
-    height: '100vh',
+    minBlockSize: '100dvh',
     overflow: 'auto',
     backgroundImage:
       "url('https://mdn.alipayobjects.com/yuyan_qk0oxh/afts/img/V-_oS6r-i7wAAAAAAAAAAAAAFl94AQBr')",
@@ -272,7 +272,7 @@ const Login: React.FC = () => {
 
   if (magic) {
     return (
-      <div className={styles.container}>
+      <div className={styles.container} id="app-main" tabIndex={-1}>
         <Helmet>
           <title>登录 - {Settings.title}</title>
         </Helmet>
@@ -290,42 +290,66 @@ const Login: React.FC = () => {
                 </Typography.Text>
               </Space>
             ) : (
-              <Space
-                orientation="vertical"
-                size="middle"
-                style={{ width: '100%' }}
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void consumeOtp();
+                }}
               >
-                <Alert
-                  type="error"
-                  showIcon
-                  title={magicError ?? '登录链接无效或已过期'}
-                />
-                <Typography.Text type="secondary">
-                  邮件里还有 6
-                  位验证码？输入后可直接登录（与链接共用一次有效凭据）：
-                </Typography.Text>
-                <Input
-                  placeholder="6 位验证码"
-                  maxLength={6}
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value)}
-                  onPressEnter={consumeOtp}
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                />
-                <Button
-                  type="primary"
-                  block
-                  loading={magicWorking}
-                  disabled={!otpCode.trim()}
-                  onClick={consumeOtp}
+                <Space
+                  orientation="vertical"
+                  size="middle"
+                  style={{ width: '100%' }}
                 >
-                  用验证码登录
-                </Button>
-                <Button block onClick={() => setMagic(null)}>
-                  返回账号密码登录
-                </Button>
-              </Space>
+                  <Alert
+                    type="error"
+                    showIcon
+                    title={magicError ?? '登录链接无效或已过期'}
+                  />
+                  <label htmlFor="login-otp">6 位验证码</label>
+                  <Typography.Text id="login-otp-hint" type="secondary">
+                    邮件里还有 6
+                    位验证码？输入后可直接登录（与链接共用一次有效凭据）。
+                  </Typography.Text>
+                  <Input
+                    id="login-otp"
+                    name="otp"
+                    type="text"
+                    autoComplete="one-time-code"
+                    inputMode="numeric"
+                    pattern="\d{6}"
+                    maxLength={6}
+                    required
+                    aria-describedby="login-otp-hint"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value)}
+                    style={{
+                      fontFamily: 'ui-monospace, monospace',
+                      fontSize: '1.25rem',
+                      minBlockSize: 48,
+                    }}
+                  />
+                  <Button
+                    type="primary"
+                    htmlType="submit"
+                    block
+                    loading={magicWorking}
+                    disabled={!otpCode.trim()}
+                  >
+                    用验证码登录
+                  </Button>
+                  <Button
+                    htmlType="button"
+                    block
+                    onClick={() => setMagic(null)}
+                  >
+                    返回账号密码登录
+                  </Button>
+                </Space>
+              </form>
             )}
           </Card>
         </div>
@@ -337,7 +361,7 @@ const Login: React.FC = () => {
     const tenantError = mode.kind === 'tenant-error' ? mode.message : null;
     const showRetry = loginError || (mode.kind === 'host-retry' && !loading);
     return (
-      <div className={styles.container}>
+      <div className={styles.container} id="app-main" tabIndex={-1}>
         <Helmet>
           <title>登录 - {Settings.title}</title>
         </Helmet>
@@ -378,7 +402,7 @@ const Login: React.FC = () => {
   }
 
   return (
-    <div className={styles.container}>
+    <div className={styles.container} id="app-main" tabIndex={-1}>
       <Helmet>
         <title>登录 - {Settings.title}</title>
       </Helmet>

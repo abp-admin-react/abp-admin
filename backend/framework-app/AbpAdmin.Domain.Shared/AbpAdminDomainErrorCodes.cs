@@ -154,6 +154,17 @@ public static class AbpAdminDomainErrorCodes
         public const string RolePermissionTargetChanged = "AbpAdmin:RolePermissionTargetChanged";
         public const string RolePermissionNameAmbiguous = "AbpAdmin:RolePermissionNameAmbiguous";
         public const string RolePermissionIdRequired = "AbpAdmin:RolePermissionIdRequired";
+        public const string DuplicateUserName = "AbpAdmin:Identity:DuplicateUserName";
+        public const string DuplicateEmail = "AbpAdmin:Identity:DuplicateEmail";
+        public const string DuplicateUserNameAndEmail = "AbpAdmin:Identity:DuplicateUserNameAndEmail";
+        public const string InvalidNickname = "AbpAdmin:Identity:InvalidNickname";
+        public const string InvalidNicknameAndDuplicateEmail = "AbpAdmin:Identity:InvalidNicknameAndDuplicateEmail";
+        public const string LoginEmailMismatch = "AbpAdmin:Identity:LoginEmailMismatch";
+        public const string LoginEmailMismatchAndDuplicateEmail = "AbpAdmin:Identity:LoginEmailMismatchAndDuplicateEmail";
+        public const string InvalidNicknameAndDuplicateLogin = "AbpAdmin:Identity:InvalidNicknameAndDuplicateLogin";
+        public const string InvalidNicknameAndDuplicateLoginAndEmail = "AbpAdmin:Identity:InvalidNicknameAndDuplicateLoginAndEmail";
+        public const string InvalidNicknameAndLoginEmailMismatch = "AbpAdmin:Identity:InvalidNicknameAndLoginEmailMismatch";
+        public const string InvalidNicknameAndLoginEmailMismatchAndDuplicateEmail = "AbpAdmin:Identity:InvalidNicknameAndLoginEmailMismatchAndDuplicateEmail";
     }
 
     /// <summary>

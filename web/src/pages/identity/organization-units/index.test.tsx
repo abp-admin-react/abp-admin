@@ -12,7 +12,7 @@ import OrganizationUnitsPage from './index';
 const mocks = vi.hoisted(() => ({
   useAccess: vi.fn(),
   getAllRoles: vi.fn(),
-  getUsers: vi.fn(),
+  searchUserOptions: vi.fn(),
   getOrganizationUnits: vi.fn(),
   getOrganizationUnitMembers: vi.fn(),
   getOrganizationUnitRoles: vi.fn(),
@@ -40,7 +40,7 @@ vi.mock('@/abp/identityAdmin', async (actual) => ({
 }));
 vi.mock('@/abp/identity', () => ({
   getAllRoles: mocks.getAllRoles,
-  getUsers: mocks.getUsers,
+  searchUserOptions: mocks.searchUserOptions,
 }));
 
 const permissions = {
@@ -90,7 +90,7 @@ describe('部门维护', () => {
       items: [{ id: 'role-1', name: '业务查看' }],
     });
     mocks.createOrganizationUnit.mockResolvedValue({ id: 'new-department' });
-    mocks.getUsers.mockResolvedValue({
+    mocks.searchUserOptions.mockResolvedValue({
       items: [{ id: knownId, userName: '照常选择用户' }],
     });
     mocks.getAllRoles.mockResolvedValue({
@@ -249,13 +249,13 @@ describe('部门维护', () => {
           secondId,
         ]),
       );
-      expect(mocks.getUsers).not.toHaveBeenCalled();
+      expect(mocks.searchUserOptions).not.toHaveBeenCalled();
       expect(mocks.getAllRoles).not.toHaveBeenCalled();
     },
   );
 
   it.each([
-    ['添加成员', '用户', 'canManageUsers', 'getUsers'],
+    ['添加成员', '用户', 'canManageUsers', 'searchUserOptions'],
     ['添加角色', '角色', 'canManageRoles', 'getAllRoles'],
   ] as const)(
     '同时持有目录读取权限时仍可用原选择器%s',

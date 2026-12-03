@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using AbpAdmin.DataDictionaries;
 using AbpAdmin.Desensitization;
 using AbpAdmin.Grids;
+using Volo.Abp.Data;
 using EasyAbp.Abp.DataDictionary;
 using MiniExcelLibs;
 using Volo.Abp.DependencyInjection;
@@ -18,7 +19,7 @@ namespace AbpAdmin.Identity;
 
 /// <summary>
 /// 用户导出 Excel 构建器（同步导出与后台作业共用）。
-/// 导出列：用户名、名、姓、邮箱、邮箱已确认、手机号、手机号已确认、是否启用、
+/// 导出列：昵称、用户名、名、姓、邮箱、邮箱已确认、手机号、手机号已确认、是否启用、
 /// 锁定截止时间、角色（分号分隔，仅直接成员）、组织单元（分号分隔）、创建时间、最后密码修改时间。
 /// 列名集中在 <see cref="UserExportColumnNames"/>。
 /// </summary>
@@ -45,16 +46,20 @@ public class UserExcelBuilder : IUserExcelBuilder, ITransientDependency
     private readonly IOrganizationUnitRepository _organizationUnitRepository;
     private readonly IDataDictionaryRenderer _dataDictionaryRenderer;
 
+    private readonly IAdminGridProjections _gridProjections;
+
     public UserExcelBuilder(
         IIdentityUserRepository userRepository,
         IRepository<IdentityUser, Guid> gridUsers,
         IUserDirectRoleNameLookup directRoleNameLookup,
         IRepository<IdentityUserOrganizationUnit> userOuRepository,
         IOrganizationUnitRepository organizationUnitRepository,
-        IDataDictionaryRenderer dataDictionaryRenderer)
+        IDataDictionaryRenderer dataDictionaryRenderer,
+        IAdminGridProjections gridProjections)
     {
         _userRepository = userRepository;
         _gridUsers = gridUsers;
+        _gridProjections = gridProjections;
         _directRoleNameLookup = directRoleNameLookup;
         _userOuRepository = userOuRepository;
         _organizationUnitRepository = organizationUnitRepository;
@@ -106,8 +111,8 @@ public class UserExcelBuilder : IUserExcelBuilder, ITransientDependency
         return await BuildWorkbookAsync(users, maskSensitive, cancellationToken);
     }
 
-    private async Task<IOrderedQueryable<IdentityUser>> OrderedGridAsync(GridQueryInput input, bool maskSensitive, DateTimeOffset asOf)
-        => IdentityUserGridQuery.Apply(await _gridUsers.GetQueryableAsync(), input, !maskSensitive, asOf);
+    private async Task<IQueryable<IdentityUser>> OrderedGridAsync(GridQueryInput input, bool maskSensitive, DateTimeOffset asOf)
+        => IdentityUserGridQuery.Apply(await _gridProjections.UsersAsync(), input, !maskSensitive, asOf).Select(row => row.User);
 
     [UnitOfWork(isTransactional: false)]
     public virtual async Task<long> CountGridAsync(GridQueryInput query, bool maskSensitive, DateTimeOffset asOf, CancellationToken cancellationToken = default)
@@ -183,7 +188,8 @@ public class UserExcelBuilder : IUserExcelBuilder, ITransientDependency
         var rows = users.Zip(renderDtos, (x, r) => new Dictionary<string, object?>
         {
             // 用户可控文本一律过公式中和（= + - @ 开头加 ' 前缀）
-            [UserExportColumnNames.UserName] = SpreadsheetTextSanitizer.Sanitize(x.UserName),
+            [UserExportColumnNames.Nickname] = SpreadsheetTextSanitizer.Sanitize(x.GetProperty<string>(UserNickname.PropertyName) ?? UserNickname.SafeLoginName(x.UserName) ?? ""),
+            [UserExportColumnNames.UserName] = SpreadsheetTextSanitizer.Sanitize(maskSensitive ? UserNickname.SafeLoginName(x.UserName) ?? "" : x.UserName),
             [UserExportColumnNames.Name] = SpreadsheetTextSanitizer.Sanitize(x.Name),
             [UserExportColumnNames.Surname] = SpreadsheetTextSanitizer.Sanitize(x.Surname),
             // maskSensitive=true（无明文权限）时与响应序列化同一算法脱敏，

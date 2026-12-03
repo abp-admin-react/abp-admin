@@ -1,36 +1,36 @@
 using System;
 using System.Linq;
 using AbpAdmin.Grids;
-using Volo.Abp.Identity;
 
 namespace AbpAdmin.Identity;
 
 public static class IdentityUserGridQuery
 {
     /// <summary>列表和导出在 EF 的租户、软删除过滤器之上使用同一组业务条件和稳定排序。</summary>
-    public static IOrderedQueryable<IdentityUser> Apply(IQueryable<IdentityUser> users, GridQueryInput input,
+    public static IOrderedQueryable<UserGridRecord> Apply(IQueryable<UserGridRecord> users, GridQueryInput input,
         bool canUpdateUsers, DateTimeOffset now)
     {
         // 同一次查询统一使用一个时刻，以免筛选和显示在锁定到期边界上产生分歧。
-        var columns = new GridQueryDefinition<IdentityUser>()
-            .Field("id", u => u.Id)
-            .SearchableField("userName", u => u.UserName)
-            .SearchableField("name", u => u.Name)
-            .SearchableField("surname", u => u.Surname)
-            .Field("emailConfirmed", u => u.EmailConfirmed)
-            .Field("isActive", u => u.IsActive)
-            .Field("isLocked", u => u.LockoutEnd > now)
-            .Field("status", u => !u.IsActive ? "inactive" : u.LockoutEnd > now ? "locked" : "active", "eq", "ne")
-            .Field("accessFailedCount", u => u.AccessFailedCount)
-            .Field("creationTime", u => u.CreationTime);
+        var columns = new GridQueryDefinition<UserGridRecord>()
+            .Field("id", r => r.User.Id)
+            .SearchableField("nickname", r => r.DisplayName)
+            .SearchableField("userName", r => canUpdateUsers ? r.User.UserName : r.SafeLoginName)
+            .SearchableField("name", r => r.User.Name)
+            .SearchableField("surname", r => r.User.Surname)
+            .Field("emailConfirmed", r => r.User.EmailConfirmed)
+            .Field("isActive", r => r.User.IsActive)
+            .Field("isLocked", r => r.User.LockoutEnd > now)
+            .Field("status", r => !r.User.IsActive ? "inactive" : r.User.LockoutEnd > now ? "locked" : "active", "eq", "ne")
+            .Field("accessFailedCount", r => r.User.AccessFailedCount)
+            .Field("creationTime", r => r.User.CreationTime);
         if (canUpdateUsers)
         {
             // 读取明文及 2FA 状态均需 Users.Update。只读账号的条件和排序也遵循同一权限。
-            columns.SearchableField("email", u => u.Email)
-                .SearchableField("phoneNumber", u => u.PhoneNumber)
-                .Field("twoFactorEnabled", u => u.TwoFactorEnabled);
+            columns.SearchableField("email", r => r.User.Email)
+                .SearchableField("phoneNumber", r => r.User.PhoneNumber)
+                .Field("twoFactorEnabled", r => r.User.TwoFactorEnabled);
         }
 
-        return columns.OrderBy(columns.Filter(users, input), input, "userName", false, u => u.Id);
+        return columns.OrderBy(columns.Filter(users, input), input, "nickname", false, r => r.User.Id);
     }
 }

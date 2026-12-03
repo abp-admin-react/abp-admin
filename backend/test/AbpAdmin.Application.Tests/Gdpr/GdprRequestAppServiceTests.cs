@@ -375,6 +375,8 @@ public abstract class GdprRequestAppServiceTests<TStartupModule> : AbpAdminAppli
             (await _userManager.UpdateAsync(user)).Succeeded.ShouldBeTrue();
         });
 
+        await AssertPersistedNicknameAsync(userId, nickname);
+
         using (ChangeCurrentUser(userId, userName, email))
         {
             var request = await _gdprRequestAppService.CreateAsync();
@@ -393,7 +395,11 @@ public abstract class GdprRequestAppServiceTests<TStartupModule> : AbpAdminAppli
             deletedUser.IsDeleted.ShouldBeTrue();
             deletedUser.GetProperty<string>(UserNickname.PropertyName).ShouldBeNull();
         });
+        await AssertPersistedNicknameAsync(userId, null);
     }
+
+    protected virtual Task AssertPersistedNicknameAsync(Guid userId, string? expected)
+        => Task.CompletedTask;
 
     [Fact]
     public async Task DeleteAccount_Should_Reject_Wrong_Password()

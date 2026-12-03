@@ -5,11 +5,13 @@
  * - 页面只认本文件导出；路径与查询参数（PascalCase：Filter/Sorting/SkipCount/MaxResultCount）只在此适配。
  * - 相对路径 `/api/identity/*` 与 `/api/app/identity-user-admin/*`，主机由 proxy.ts / nginx 转发。
  * - `getCurrentAccountStatus`：读「当前登录用户是否必须改密」；后端在方法内鉴权，
- *   匿名不可用；返回体只含 shouldChangePassword / reason，不含敏感资料。
+ *   匿名不可用；同时返回当前用户自己的昵称供导航栏显示。
  *   app.tsx getInitialState 用它决定是否强制跳转 `/account/force-change-password`。
  */
 import { request } from '@umijs/max';
+import type { AbpValidationError } from '@/requestErrorConfig';
 import { type GridQuery, postGridQuery } from './gridQuery';
+import type { NicknameProperties } from './userNickname';
 
 export type IdentityUserDto = {
   id: string;
@@ -28,6 +30,7 @@ export type IdentityUserDto = {
   creationTime?: string;
   lastPasswordChangeTime?: string | null;
   concurrencyStamp?: string;
+  extraProperties?: NicknameProperties;
 };
 
 export type IdentityRoleDto = {
@@ -42,19 +45,33 @@ export type IdentityRoleDto = {
 
 /** 对应 IdentityUserGridRowDto，双因素对没有更新用户权限的账号返回 null。 */
 export type IdentityUserGridRowDto = Required<
-  Omit<IdentityUserDto, 'twoFactorEnabled'>
+  Omit<IdentityUserDto, 'twoFactorEnabled' | 'extraProperties'>
 > & {
+  nickname: string | null;
   isLocked: boolean;
   status: 'active' | 'inactive' | 'locked';
   twoFactorEnabled: boolean | null;
 };
 
+const userGridPath = '/api/app/identity-user-search/query';
+
 export function queryIdentityUsers(input: GridQuery, signal: AbortSignal) {
-  return postGridQuery<IdentityUserGridRowDto>(
-    '/api/app/identity-user-search/query',
-    input,
-    signal,
-  );
+  return postGridQuery<IdentityUserGridRowDto>(userGridPath, input, signal);
+}
+
+/** 选人器与用户网格共用昵称搜索及邮箱可见范围，请求错误走统一处理。 */
+export function searchUserOptions(keyword = '', maxResultCount = 20) {
+  const data: GridQuery = {
+    keyword: keyword.trim(),
+    skipCount: 0,
+    maxResultCount,
+    filters: [],
+    sort: [{ field: 'nickname', direction: 'asc' }],
+  };
+  return request<PagedResult<IdentityUserGridRowDto>>(userGridPath, {
+    method: 'POST',
+    data,
+  });
 }
 
 export type PagedResult<T> = {
@@ -77,6 +94,7 @@ export type IdentityUserCreateDto = {
 export type IdentityUserUpdateDto = Omit<IdentityUserCreateDto, 'password'> & {
   password?: string;
   concurrencyStamp?: string;
+  extraProperties?: NicknameProperties;
 };
 
 export async function getUsers(params: {
@@ -99,10 +117,25 @@ export async function getUsers(params: {
   });
 }
 
-export async function createUser(data: IdentityUserCreateDto) {
+export async function createUser(
+  data: IdentityUserCreateDto,
+  onValidationErrors?: (errors: AbpValidationError[]) => boolean,
+) {
   return request<IdentityUserDto>('/api/identity/users', {
     method: 'POST',
     data,
+    onValidationErrors,
+  });
+}
+
+export function createUserByNickname(
+  data: Omit<IdentityUserCreateDto, 'userName'> & { nickname: string },
+  onValidationErrors: (errors: AbpValidationError[]) => boolean,
+) {
+  return request<IdentityUserDto>('/api/identity/users/by-nickname', {
+    method: 'POST',
+    data,
+    onValidationErrors,
   });
 }
 
@@ -115,10 +148,15 @@ export function getUser(id: string) {
   );
 }
 
-export async function updateUser(id: string, data: IdentityUserUpdateDto) {
+export async function updateUser(
+  id: string,
+  data: IdentityUserUpdateDto,
+  onValidationErrors?: (errors: AbpValidationError[]) => boolean,
+) {
   return request<IdentityUserDto>(`/api/identity/users/${id}`, {
     method: 'PUT',
     data,
+    onValidationErrors,
   });
 }
 
@@ -220,6 +258,7 @@ export async function deleteRole(id: string) {
 
 /** 角色下的用户（只读视角，RoleUserAdminAppService） */
 export interface RoleUserDto {
+  nickname: string | null;
   id: string;
   userName: string;
   name?: string;
@@ -409,9 +448,10 @@ export async function requireChangePasswordOnNextLogin(id: string) {
 export type AccountStatusDto = {
   shouldChangePassword: boolean;
   reason?: string;
+  nickname?: string | null;
 };
 
-/** GET current-account-status：只问「要不要改密」，不拉资料。 */
+/** 当前登录账号的改密状态与昵称。 */
 export async function getCurrentAccountStatus() {
   return request<AccountStatusDto>(
     '/api/app/identity-user-admin/current-account-status',

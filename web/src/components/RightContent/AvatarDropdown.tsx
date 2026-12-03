@@ -59,21 +59,22 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
 
   const onMenuClick: MenuProps['onClick'] = (event) => {
     const { key } = event;
-    if (key === 'logout') {
+    if (key === 'logout' || key === 'switch-account') {
       startTransition(() => {
-        setInitialState((s) => ({ ...s, currentUser: undefined }));
+        setInitialState((s) => ({
+          ...s,
+          currentUser: undefined,
+          sessionGeneration: undefined,
+          grantedPolicies: undefined,
+        }));
       });
-      loginOut();
-      return;
-    }
-    if (key === 'switch-account') {
-      // prompt=select_account → IdP 账号选择页（继续当前账号 / 换账号）
-      startTransition(() => {
-        setInitialState((s) => ({ ...s, currentUser: undefined }));
-      });
-      stopRealTime().finally(() => {
-        switchAccount().catch(() => history.replace('/user/login'));
-      });
+      if (key === 'logout') {
+        void loginOut();
+      } else {
+        void stopRealTime().finally(() =>
+          switchAccount().catch(() => history.replace('/user/login')),
+        );
+      }
       return;
     }
     if (key === 'theme') {

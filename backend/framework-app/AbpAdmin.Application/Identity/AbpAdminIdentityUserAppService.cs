@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
+using Volo.Abp;
 using Volo.Abp.Authorization.Permissions;
 using Volo.Abp.DependencyInjection;
 using Volo.Abp.Identity;
@@ -14,10 +15,7 @@ using IdentityUser = Volo.Abp.Identity.IdentityUser;
 namespace AbpAdmin.Identity;
 
 /// <summary>
-/// 替换 ABP <see cref="IdentityUserAppService"/> 的角色过滤：只认直接成员（AbpUserRoles）。
-/// 提交里仅经部门持有的角色名先丢掉，不把「勾选部门角色」当成直接授予。
-/// <c>SetRolesAsync</c> 按有效并集做差集，这些名字本来也不会插入 AbpUserRoles。
-/// 替换方式同 <see cref="AbpAdminRoleAppService"/>：ReplaceServices + ExposeServices；RemoteService(false) 避免再暴露一份 /api/app。
+/// 管理端用户的创建校验与直接角色授权，沿用 ABP 用户管理 API。
 /// </summary>
 [Dependency(ReplaceServices = true)]
 [ExposeServices(typeof(IIdentityUserAppService), typeof(IdentityUserAppService))]
@@ -38,9 +36,109 @@ public class AbpAdminIdentityUserAppService : IdentityUserAppService
         _directRoleNameLookup = directRoleNameLookup;
     }
 
+    [Authorize(IdentityPermissions.Users.Create)]
+    public override Task<IdentityUserDto> CreateAsync(IdentityUserCreateDto input)
+        => WithUserValidationErrorsAsync(() => base.CreateAsync(input));
+
     [Authorize(IdentityPermissions.Users.Update)]
     public override Task<IdentityUserDto> UpdateAsync(Guid id, IdentityUserUpdateDto input)
-        => PairedEmailLoginUpdate.RunAsync(UnitOfWorkManager, input.UserName, input.Email, () => base.UpdateAsync(id, input));
+    {
+        if (input.ExtraProperties.TryGetValue(UserNickname.PropertyName, out var nickname) && nickname == null)
+            input.ExtraProperties.Remove(UserNickname.PropertyName);
+        return WithUserValidationErrorsAsync(() =>
+            IdentityUserUpdateTransaction.RunAsync(UnitOfWorkManager, async () =>
+            {
+                var originalStamp = input.ConcurrencyStamp;
+                try
+                {
+                    input.ConcurrencyStamp = await EmailLoginRename.PrepareAsync(UserManager, IdentityOptions,
+                        id, input.UserName, input.Email, originalStamp);
+                    return await base.UpdateAsync(id, input);
+                }
+                finally
+                {
+                    input.ConcurrencyStamp = originalStamp;
+                }
+            }));
+    }
+
+    private static async Task<IdentityUserDto> WithUserValidationErrorsAsync(Func<Task<IdentityUserDto>> save)
+    {
+        try
+        {
+            return await save();
+        }
+        catch (AbpIdentityResultException ex) when (GetUserValidationErrorCode(ex.IdentityResult) is { } code)
+        {
+            // ABP 的 Description 含提交值。公开字段提示由目录按内部码生成。
+            throw new BusinessException(code, innerException: ex);
+        }
+    }
+
+    internal static string? GetUserValidationErrorCode(IdentityResult result)
+    {
+        var duplicateUserName = false;
+        var duplicateEmail = false;
+        var invalidNickname = false;
+        var loginEmailMismatch = false;
+        var invalidEmail = false;
+        var invalidUserName = false;
+        foreach (var error in result.Errors)
+        {
+            switch (error.Code)
+            {
+                case nameof(IdentityErrorDescriber.DuplicateUserName):
+                    duplicateUserName = true;
+                    break;
+                case nameof(IdentityErrorDescriber.DuplicateEmail):
+                    duplicateEmail = true;
+                    break;
+                case nameof(IdentityErrorDescriber.InvalidEmail):
+                    invalidEmail = true;
+                    break;
+                case nameof(IdentityErrorDescriber.InvalidUserName):
+                    invalidUserName = true;
+                    break;
+                case AbpAdminDomainErrorCodes.Identity.InvalidNickname:
+                    invalidNickname = true;
+                    break;
+                case AbpAdminDomainErrorCodes.Identity.LoginEmailMismatch:
+                    loginEmailMismatch = true;
+                    break;
+                default:
+                    return null;
+            }
+        }
+
+        // ABP adds InvalidEmail/InvalidUserName for collisions between a login and another account's email.
+        // Collapse that second error only when another validator has identified the correction for the same field.
+        if ((invalidEmail && !duplicateEmail) || (invalidUserName && !loginEmailMismatch && !duplicateUserName))
+            return null;
+        if (loginEmailMismatch)
+        {
+            // A mismatched email login and a taken login refer to the same input. Report one correction for it.
+            if (invalidNickname)
+                return duplicateEmail ? AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndLoginEmailMismatchAndDuplicateEmail
+                    : AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndLoginEmailMismatch;
+            return duplicateEmail ? AbpAdminDomainErrorCodes.Identity.LoginEmailMismatchAndDuplicateEmail
+                : AbpAdminDomainErrorCodes.Identity.LoginEmailMismatch;
+        }
+        if (invalidNickname)
+        {
+            if (duplicateUserName)
+                return duplicateEmail ? AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndDuplicateLoginAndEmail
+                    : AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndDuplicateLogin;
+            return duplicateEmail ? AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndDuplicateEmail
+                : AbpAdminDomainErrorCodes.Identity.InvalidNickname;
+        }
+        return (duplicateUserName, duplicateEmail) switch
+        {
+            (true, true) => AbpAdminDomainErrorCodes.Identity.DuplicateUserNameAndEmail,
+            (true, false) => AbpAdminDomainErrorCodes.Identity.DuplicateUserName,
+            (false, true) => AbpAdminDomainErrorCodes.Identity.DuplicateEmail,
+            _ => null
+        };
+    }
 
     /// <summary>
     /// 专用改角色端点与表单 ManageRoles 门对齐；原生仅要求 Users.Update，UI 隐藏后仍可被直调。

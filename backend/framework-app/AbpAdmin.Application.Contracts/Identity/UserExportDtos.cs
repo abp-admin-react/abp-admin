@@ -35,6 +35,7 @@ public static class UserExportBooleanTexts
 /// </summary>
 public static class UserExportColumnNames
 {
+    public const string Nickname = "昵称";
     public const string UserName = "用户名";
     public const string Name = "名";
     public const string Surname = "姓";
@@ -55,6 +56,7 @@ public static class UserExportColumnNames
 /// </summary>
 public class AccountStatusDto
 {
+    public string? Nickname { get; set; }
     public bool ShouldChangePassword { get; set; }
 
     public string? Reason { get; set; }

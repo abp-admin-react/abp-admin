@@ -14,7 +14,7 @@ const useStyles = createStyles(() => ({
   container: {
     display: 'flex',
     flexDirection: 'column',
-    height: '100vh',
+    minBlockSize: '100dvh',
     overflow: 'auto',
     backgroundImage:
       "url('https://mdn.alipayobjects.com/yuyan_qk0oxh/afts/img/V-_oS6r-i7wAAAAAAAAAAAAAFl94AQBr')",
@@ -112,51 +112,79 @@ const TwoFactorVerification: React.FC = () => {
   };
 
   return (
-    <div className={styles.container}>
+    <div className={styles.container} id="app-main" tabIndex={-1}>
       <Helmet>
         <title>双因素认证 - {Settings.title}</title>
       </Helmet>
       <div style={{ flex: 1, padding: '64px 16px' }}>
         <Card style={{ maxWidth: 420, margin: '0 auto' }} title="双因素认证">
-          <Typography.Paragraph type="secondary">
-            您的账户已启用双因素认证，请输入发送到您
-            {provider === 'Email' ? '邮箱' : '手机'}
-            的验证码。
-          </Typography.Paragraph>
-          <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-            <Button
-              block
-              loading={sending}
-              disabled={countdown > 0}
-              onClick={handleSendCode}
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleVerify();
+            }}
+          >
+            <Space
+              orientation="vertical"
+              size="middle"
+              style={{ width: '100%' }}
             >
-              {countdown > 0 ? `重新发送 (${countdown}s)` : '发送验证码'}
-            </Button>
-            <Input
-              placeholder="请输入 6 位验证码"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              onPressEnter={handleVerify}
-              maxLength={6}
-              size="large"
-            />
-            <Button
-              type="primary"
-              block
-              loading={loading}
-              disabled={code?.length !== 6}
-              onClick={handleVerify}
-            >
-              验证
-            </Button>
-            <Button
-              type="link"
-              block
-              onClick={() => history.push('/user/login')}
-            >
-              返回登录
-            </Button>
-          </Space>
+              <label htmlFor="two-factor-otp">6 位验证码</label>
+              <Typography.Paragraph id="two-factor-otp-hint" type="secondary">
+                您的账户已启用双因素认证，请输入发送到您
+                {provider === 'Email' ? '邮箱' : '手机'}
+                的验证码。
+              </Typography.Paragraph>
+              <Button
+                htmlType="button"
+                block
+                loading={sending}
+                disabled={countdown > 0}
+                onClick={handleSendCode}
+              >
+                {countdown > 0 ? `重新发送 (${countdown}s)` : '发送验证码'}
+              </Button>
+              <Input
+                id="two-factor-otp"
+                name="otp"
+                type="text"
+                autoComplete="one-time-code"
+                inputMode="numeric"
+                pattern="\d{6}"
+                maxLength={6}
+                required
+                aria-describedby="two-factor-otp-hint"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                size="large"
+                style={{
+                  fontFamily: 'ui-monospace, monospace',
+                  fontSize: '1.25rem',
+                  minBlockSize: 48,
+                }}
+              />
+              <Button
+                type="primary"
+                htmlType="submit"
+                block
+                loading={loading}
+                disabled={code?.length !== 6}
+              >
+                验证
+              </Button>
+              <Button
+                type="link"
+                htmlType="button"
+                block
+                onClick={() => history.push('/user/login')}
+              >
+                返回登录
+              </Button>
+            </Space>
+          </form>
         </Card>
       </div>
     </div>

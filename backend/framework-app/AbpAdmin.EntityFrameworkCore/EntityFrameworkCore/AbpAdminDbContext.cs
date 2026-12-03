@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Threading;
+using System.Threading.Tasks;
 using AbpAdmin.DataDictionaries;
 using AbpAdmin.DataScopes;
 using AbpAdmin.Editions;
@@ -11,6 +13,7 @@ using AbpAdmin.EntityFrameworkCore.Configs;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Npgsql;
 using Volo.Abp.AuditLogging.EntityFrameworkCore;
 using Volo.Abp.BackgroundJobs.EntityFrameworkCore;
 using Volo.Abp.BlobStoring.Database.EntityFrameworkCore;
@@ -29,6 +32,9 @@ using Volo.Abp.TenantManagement.EntityFrameworkCore;
 using EasyAbp.Abp.DataDictionary.EntityFrameworkCore;
 using EasyAbp.FileManagement.EntityFrameworkCore;
 using EasyAbp.NotificationService.EntityFrameworkCore;
+using IdentityError = Microsoft.AspNetCore.Identity.IdentityError;
+using IdentityErrorDescriber = Microsoft.AspNetCore.Identity.IdentityErrorDescriber;
+using IdentityResult = Microsoft.AspNetCore.Identity.IdentityResult;
 
 namespace AbpAdmin.EntityFrameworkCore;
 
@@ -40,6 +46,7 @@ public class AbpAdminDbContext :
     ITenantManagementDbContext,
     IIdentityDbContext
 {
+    private const string ActiveEmailIndex = "UX_AbpUsers_TenantId_NormalizedEmail_Active";
     /* Add DbSet properties for your Aggregate Roots / Entities here. */
 
 
@@ -129,6 +136,24 @@ public class AbpAdminDbContext :
         : base(options)
     {
 
+    }
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+               { SqlState: PostgresErrorCodes.UniqueViolation, TableName: "AbpUsers", ConstraintName: ActiveEmailIndex })
+        {
+            // 另一事务在 Identity 检查邮箱之后提交，沿用串行校验的错误码。
+            throw new AbpIdentityResultException(IdentityResult.Failed(new IdentityError
+            {
+                Code = nameof(IdentityErrorDescriber.DuplicateEmail),
+                Description = "The email address is already in use.",
+            }));
+        }
     }
 
     protected override bool ShouldFilterEntity<TEntity>(IMutableEntityType entityType)
@@ -275,19 +300,18 @@ public class AbpAdminDbContext :
         //    //...
         //});
 
-        // GUI 全链路测试 J8（并发双击/多端同投）发现的并发窗口：ABP 侧重靠
-        // IdentityUserManager 校验重名，check-then-insert 在并发下双双通过，
-        // 同租户同用户名可落库多条。
-        // ABP 原生 UserNameIndex 是全局唯一、与「多租户同名 admin」设计冲突，
-        // 这里补租户维度的复合唯一索引削弱并发窗口；
-        // Host 行（TenantId=NULL）在唯一索引里 NULL 互不相等、也不受该复合索引保护——
-        // 数据库侧对 Host 行没有唯一兜底（EF 迁移与旧 Sql 基线都未建 COALESCE 部分唯一索引），
-        // Host 并发重名目前仅靠应用层 IdentityUserManager 校验，靠后置审计发现重复。
-        builder.Entity<Volo.Abp.Identity.IdentityUser>(b =>
+        builder.Entity<IdentityUser>(b =>
         {
-            b.HasIndex(nameof(Volo.Abp.Identity.IdentityUser.TenantId), nameof(Volo.Abp.Identity.IdentityUser.NormalizedUserName))
+            // 既有登录名索引使用 PostgreSQL 默认的 NULL 语义。
+            b.HasIndex(u => new { u.TenantId, u.NormalizedUserName })
                 .HasDatabaseName("UX_AbpUsers_TenantId_NormalizedUserName")
                 .IsUnique();
+            // 宿主账号共享 TenantId=NULL 的范围；软删除释放邮箱，停用账号仍占用邮箱。
+            b.HasIndex(u => new { u.TenantId, u.NormalizedEmail })
+                .HasDatabaseName(ActiveEmailIndex)
+                .HasFilter("NOT \"IsDeleted\"")
+                .IsUnique()
+                .AreNullsDistinct(false);
         });
     }
 }

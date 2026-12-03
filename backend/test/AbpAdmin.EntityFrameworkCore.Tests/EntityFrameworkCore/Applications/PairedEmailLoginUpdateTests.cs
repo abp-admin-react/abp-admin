@@ -1,12 +1,16 @@
 using System;
+using System.Linq;
 using System.Security.Claims;
 using System.Threading.Tasks;
+using AbpAdmin.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 using Shouldly;
+using Volo.Abp;
 using Volo.Abp.Account;
+using Volo.Abp.Data;
 using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Identity;
 using Volo.Abp.Security.Claims;
@@ -27,13 +31,16 @@ public class PairedEmailLoginUpdateTests : AbpAdminEntityFrameworkCoreTestBase
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_failed_paired_update_in_a_nontransactional_unit_leaves_no_changes(bool updateOwnProfile)
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task A_failed_update_in_a_nontransactional_unit_leaves_no_changes(bool updateOwnProfile, bool useEmailLogin)
     {
         const string originalLogin = "paired-email-login";
         const string originalEmail = "old@example.test";
         const string newEmail = "new@example.test";
+        var newLogin = useEmailLogin ? newEmail : "new-login";
         var users = GetRequiredService<IIdentityUserAppService>();
         var original = await WithUnitOfWorkAsync(new AbpUnitOfWorkOptions { IsTransactional = true }, async () =>
         {
@@ -64,7 +71,7 @@ public class PairedEmailLoginUpdateTests : AbpAdminEntityFrameworkCoreTestBase
             {
                 return GetRequiredService<IProfileAppService>().UpdateAsync(new UpdateProfileDto
                 {
-                    UserName = newEmail,
+                    UserName = newLogin,
                     Email = newEmail,
                     Name = name,
                     ConcurrencyStamp = original.ConcurrencyStamp
@@ -73,7 +80,7 @@ public class PairedEmailLoginUpdateTests : AbpAdminEntityFrameworkCoreTestBase
 
             return users.UpdateAsync(original.Id, new IdentityUserUpdateDto
             {
-                UserName = newEmail,
+                UserName = newLogin,
                 Email = newEmail,
                 Name = name,
                 ConcurrencyStamp = original.ConcurrencyStamp,
@@ -104,10 +111,83 @@ public class PairedEmailLoginUpdateTests : AbpAdminEntityFrameworkCoreTestBase
         {
             var db = await GetRequiredService<IDbContextProvider<AbpAdminDbContext>>().GetDbContextAsync();
             var user = await db.Users.AsNoTracking().SingleAsync(user => user.Id == original.Id);
-            user.UserName.ShouldBe(newEmail);
+            user.UserName.ShouldBe(newLogin);
             user.Email.ShouldBe(newEmail);
             user.EmailConfirmed.ShouldBeFalse();
             user.Name.ShouldBe("Valid name");
+        });
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task Invalid_nickname_does_not_commit_a_rename_from_a_legacy_email_alias(bool updateOwnProfile, bool useEmailLogin)
+    {
+        const string legacyLogin = "legacy-login@example.test";
+        const string originalEmail = "old-verified@example.test";
+        const string newEmail = "new-verified@example.test";
+        var users = GetRequiredService<IIdentityUserAppService>();
+        var original = await WithUnitOfWorkAsync(async () =>
+        {
+            var created = await users.CreateAsync(new IdentityUserCreateDto
+            {
+                UserName = "legacy-login",
+                Email = originalEmail,
+                Password = "Secure!12345",
+                IsActive = true
+            });
+
+            // Recreate a persisted login alias accepted before new email-shaped logins had to match their mailbox.
+            var db = await GetRequiredService<IDbContextProvider<AbpAdminDbContext>>().GetDbContextAsync();
+            await db.Users.Where(user => user.Id == created.Id).ExecuteUpdateAsync(update => update
+                .SetProperty(user => user.UserName, legacyLogin)
+                .SetProperty(user => user.NormalizedUserName, legacyLogin.ToUpperInvariant())
+                .SetProperty(user => user.EmailConfirmed, true));
+            return await db.Users.AsNoTracking().SingleAsync(user => user.Id == created.Id);
+        });
+
+        using var currentUser = updateOwnProfile
+            ? GetRequiredService<ICurrentPrincipalAccessor>().Change(new ClaimsPrincipal(
+                new ClaimsIdentity([new Claim(AbpClaimTypes.UserId, original.Id.ToString())], "test")))
+            : null;
+
+        var newLogin = useEmailLogin ? newEmail : "new-login";
+        async Task UpdateAsync()
+        {
+            if (updateOwnProfile)
+            {
+                var profile = new UpdateProfileDto
+                {
+                    UserName = newLogin, Email = newEmail, ConcurrencyStamp = original.ConcurrencyStamp
+                };
+                profile.SetProperty(UserNickname.PropertyName, newEmail);
+                await GetRequiredService<IProfileAppService>().UpdateAsync(profile);
+                return;
+            }
+
+            var input = new IdentityUserUpdateDto
+            {
+                UserName = newLogin, Email = newEmail, ConcurrencyStamp = original.ConcurrencyStamp, IsActive = true
+            };
+            input.SetProperty(UserNickname.PropertyName, newEmail);
+            await users.UpdateAsync(original.Id, input);
+        }
+
+        var failure = await Should.ThrowAsync<BusinessException>(() => WithUnitOfWorkAsync(
+            new AbpUnitOfWorkOptions { IsTransactional = false }, UpdateAsync));
+        failure.Code.ShouldBe(AbpAdminDomainErrorCodes.Identity.InvalidNickname);
+
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var db = await GetRequiredService<IDbContextProvider<AbpAdminDbContext>>().GetDbContextAsync();
+            var user = await db.Users.AsNoTracking().SingleAsync(user => user.Id == original.Id);
+            user.UserName.ShouldBe(legacyLogin);
+            user.Email.ShouldBe(originalEmail);
+            user.EmailConfirmed.ShouldBeTrue();
+            user.SecurityStamp.ShouldBe(original.SecurityStamp);
+            user.ConcurrencyStamp.ShouldBe(original.ConcurrencyStamp);
         });
     }
 }

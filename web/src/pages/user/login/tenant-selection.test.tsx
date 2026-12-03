@@ -204,7 +204,7 @@ describe('登录入口的租户选择', () => {
 
     renderLogin();
 
-    const otp = await screen.findByPlaceholderText('6 位验证码');
+    const otp = await screen.findByLabelText('6 位验证码');
     expect(window.location.search).toBe('?tenant=demo');
     expect(getStoredTenant()).toEqual({ id: tenant.id, name: 'demo' });
     expect(mocks.loginWithMagicLink).toHaveBeenCalledExactlyOnceWith({

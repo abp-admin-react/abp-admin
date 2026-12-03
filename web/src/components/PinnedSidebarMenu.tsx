@@ -7,8 +7,7 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-
-const pinnedTemplateKeys = ['financial-management', 'administration', 'system'];
+import { splitPinnedMenuItems } from '@/abp/menuPresentation';
 
 type SidebarMenuElement = ReactElement<
   Pick<ProLayoutProps, 'menuData' | 'menuProps'> & {
@@ -90,16 +89,10 @@ function SidebarMenu({
     });
   }
 
-  const pinned = pinMenus
-    ? pinnedTemplateKeys.flatMap((templateKey) =>
-        menuData.filter(
-          (item) => item.templateKey === templateKey && item.children?.length,
-        ),
-      )
-    : [];
-  if (!pinned.length) return renderMenu(menuData);
-
-  const regular = menuData.filter((item) => !pinned.includes(item));
+  const { pinned, regular } = pinMenus
+    ? splitPinnedMenuItems(menuData)
+    : { pinned: [], regular: menuData };
+  if (!pinned.length) return renderMenu(regular);
 
   return (
     <div

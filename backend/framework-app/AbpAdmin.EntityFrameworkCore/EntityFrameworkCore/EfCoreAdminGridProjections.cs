@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Grids;
+using AbpAdmin.Identity;
 using AbpAdmin.Tenants;
 using Microsoft.EntityFrameworkCore;
 using Volo.Abp.DependencyInjection;
@@ -16,6 +17,22 @@ public sealed class EfCoreAdminGridProjections(IDbContextProvider<AbpAdminDbCont
     {
         public Guid Id { get; set; }
         public string? Value { get; set; }
+    }
+
+    public async Task<IQueryable<UserGridRecord>> UsersAsync()
+    {
+        var db = await provider.GetDbContextAsync();
+        // Mirror UserNickname.SafeLoginName in SQL so masked addresses cannot be searched through an old login.
+        return from user in db.Users
+               let login = user.UserName
+               let emailShaped = !login.StartsWith("@") && !login.EndsWith("@")
+                   && login.Length - login.Replace("@", "").Length == 1
+               let safeLogin = emailShaped ? null : login
+               let nickname = EF.Property<string?>(user, UserNickname.PropertyName)
+               select new UserGridRecord
+               {
+                   User = user, Nickname = nickname, SafeLoginName = safeLogin, DisplayName = nickname ?? safeLogin
+               };
     }
 
     public async Task<IQueryable<RoleGridRecord>> RolesAsync()

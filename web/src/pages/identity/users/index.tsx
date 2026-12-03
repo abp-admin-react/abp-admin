@@ -23,6 +23,7 @@ import {
   queryIdentityUsers,
   type IdentityUserGridRowDto as User,
 } from '@/abp/identity';
+import { userDisplayName, userOptionLabel } from '@/abp/userNickname';
 import ClaimModal from '@/components/ClaimModal';
 import { identityOrgHelpHeader } from '@/components/IdentityOrgHelp';
 import PermissionModal from '@/components/PermissionModal';
@@ -116,20 +117,20 @@ function UserList({ preferenceKey }: { preferenceKey: string }) {
   const columns = useMemo<RemoteColumn<User>[]>(() => {
     const list: RemoteColumn<User>[] = [
       {
-        field: 'userName',
-        headerName: '用户名',
+        field: 'nickname',
+        headerName: '昵称',
         minWidth: 140,
         width: 212,
         pinned: 'left',
         lockVisible: true,
         initialSort: 'asc',
-        cellRenderer: ({ value, data }: ICellRendererParams<User>) =>
+        cellRenderer: ({ data }: ICellRendererParams<User>) =>
           data && (
             <span className="identity-account">
               <span className="identity-account-initial" aria-hidden="true">
-                {(value ?? '').slice(0, 1).toUpperCase()}
+                {userDisplayName(data).slice(0, 1).toUpperCase()}
               </span>
-              <strong>{value}</strong>
+              <strong>{userDisplayName(data)}</strong>
             </span>
           ),
       },
@@ -400,7 +401,7 @@ function UserList({ preferenceKey }: { preferenceKey: string }) {
       )}
       <PermissionModal
         open={!!permissions}
-        title={`额外权限 - ${permissions?.userName || ''}`}
+        title={`额外权限 - ${permissions ? userOptionLabel(permissions) : ''}`}
         providerName="U"
         providerKey={permissions?.id}
         onClose={() => setPermissions(undefined)}
@@ -408,7 +409,7 @@ function UserList({ preferenceKey }: { preferenceKey: string }) {
       {claims && (
         <ClaimModal
           key={claims.id}
-          title={`声明 - ${claims.userName}`}
+          title={`声明 - ${userOptionLabel(claims)}`}
           userId={claims.id}
           onClose={() => setClaims(undefined)}
         />

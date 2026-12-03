@@ -190,7 +190,7 @@ public abstract class IdentityUserSearchAppServiceTests<TStartupModule> : AbpAdm
         await WithUnitOfWorkAsync(async () =>
         {
             var readOnly = new IdentityUserSearchAppService(GetRequiredService<IRepository<IdentityUser, Guid>>(),
-                Substitute.For<IPermissionChecker>())
+                Substitute.For<IPermissionChecker>(), GetRequiredService<IAdminGridProjections>())
             {
                 LazyServiceProvider = GetRequiredService<IAbpLazyServiceProvider>()
             };
@@ -215,5 +215,30 @@ public abstract class IdentityUserSearchAppServiceTests<TStartupModule> : AbpAdm
         var user = new IdentityUser(_guidGenerator.Create(), userName, $"{userName}@abpadmin.test");
         (await _userManager.CreateAsync(user)).Succeeded.ShouldBeTrue();
         return user;
+    }
+
+    [Fact]
+    public async Task Legacy_email_as_login_is_not_searchable_as_nickname_by_read_only_users()
+    {
+        var mailbox = $"legacy-{Guid.NewGuid():N}@example.test";
+        var user = new IdentityUser(_guidGenerator.Create(), mailbox, mailbox);
+        await WithUnitOfWorkAsync(async () => (await _userManager.CreateAsync(user)).Succeeded.ShouldBeTrue());
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var reader = new IdentityUserSearchAppService(GetRequiredService<IRepository<IdentityUser, Guid>>(),
+                Substitute.For<IPermissionChecker>(), GetRequiredService<IAdminGridProjections>())
+            {
+                LazyServiceProvider = GetRequiredService<IAbpLazyServiceProvider>()
+            };
+            var matched = await reader.QueryAsync(new GridQueryInput { Keyword = mailbox });
+            matched.TotalCount.ShouldBe(0);
+            var row = (await reader.QueryAsync(new GridQueryInput
+            {
+                Filters = [new() { Field = "id", Conditions = [new() { Op = "eq", Value = user.Id.ToString() }] }]
+            })).Items.Single();
+            row.UserName.ShouldBeEmpty();
+            row.Nickname.ShouldBeNull();
+            (await _searchAppService.QueryAsync(new GridQueryInput { Keyword = mailbox })).Items.Single().UserName.ShouldBe(mailbox);
+        });
     }
 }

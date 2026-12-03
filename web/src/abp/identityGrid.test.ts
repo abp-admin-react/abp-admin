@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GridQuery } from './gridQuery';
-import { exportIdentityUserQuery, queryIdentityUsers } from './identity';
+import {
+  exportIdentityUserQuery,
+  queryIdentityUsers,
+  searchUserOptions,
+} from './identity';
+import { userOptionLabel } from './userNickname';
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock('@umijs/max', () => ({ history: { replace: vi.fn() }, request }));
@@ -22,6 +27,47 @@ const query: GridQuery = {
 describe('用户网格 API', () => {
   beforeEach(() => request.mockReset());
   afterEach(() => vi.restoreAllMocks());
+
+  it('按昵称检索使用网格权限范围，同昵称用邮箱或用户 ID 区分', async () => {
+    request.mockResolvedValue({ items: [], totalCount: 0 });
+    await searchUserOptions(' 同名 ', 10);
+    expect(request).toHaveBeenCalledWith(
+      '/api/app/identity-user-search/query',
+      {
+        method: 'POST',
+        data: {
+          keyword: '同名',
+          skipCount: 0,
+          maxResultCount: 10,
+          filters: [],
+          sort: [{ field: 'nickname', direction: 'asc' }],
+        },
+      },
+    );
+    const user = {
+      id: 'first',
+      userName: 'old-login',
+      nickname: '同名',
+      email: 'first@example.org',
+    };
+    expect(userOptionLabel(user)).toBe('同名 (first@example.org)');
+    expect(
+      userOptionLabel({ ...user, id: 'second', email: 'f***@example.org' }),
+    ).toBe('同名 (second)');
+    expect(userOptionLabel({ ...user, nickname: null })).toBe(
+      'old-login (first@example.org)',
+    );
+    const oldEmailLogin = {
+      ...user,
+      nickname: null,
+      userName: 'private@example.org',
+      email: 'p***@example.org',
+    };
+    expect(userOptionLabel(oldEmailLogin)).toBe('未设置昵称 (first)');
+    expect(userOptionLabel({ ...oldEmailLogin, id: 'second', email: '' })).toBe(
+      '未设置昵称 (second)',
+    );
+  });
 
   it('远程数据源请求使用用户搜索服务并透传中止信号', async () => {
     const signal = new AbortController().signal;

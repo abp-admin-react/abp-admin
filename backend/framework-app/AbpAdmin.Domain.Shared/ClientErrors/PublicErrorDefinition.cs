@@ -199,4 +199,7 @@ public enum PublicValidationRuleKind
 
     /// <summary>格式（正则/邮箱/URL 等）。</summary>
     Format,
+
+    /// <summary>值已被占用。</summary>
+    Unique,
 }

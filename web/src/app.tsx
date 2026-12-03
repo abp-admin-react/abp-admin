@@ -17,11 +17,15 @@ import { getApplicationConfiguration } from '@/abp/config';
 import { getCurrentAccountStatus } from '@/abp/identity';
 import { getMyAvatarInfo } from '@/abp/imaging';
 import { toMenuIcon } from '@/abp/menuIcons';
+import { describeMenuItem, usesPinnedSidebar } from '@/abp/menuPresentation';
 import { getMyMenu, type MyMenuItemDto } from '@/abp/menus';
 import type { ModuleAvailability } from '@/abp/moduleManagement';
 import { getUserManager } from '@/abp/oidc';
 import { syncTenantFromSubdomain } from '@/abp/subdomain';
-import type { AbpCurrentTenant } from '@/abp/types';
+import type {
+  AbpApplicationConfiguration,
+  AbpCurrentTenant,
+} from '@/abp/types';
 import {
   AvatarDropdown,
   CookieConsent,
@@ -71,20 +75,12 @@ function toMenuData(
     )
     .map((item, index) => {
       const position = `${parentPosition}.${index}`;
-      const legacyLocaleKey = item.name
-        ? `${parentLocaleKey}.${item.name}`
-        : `${parentLocaleKey}.x${index}`;
-      const chainHistory =
-        item.path === '/web3/operations' &&
-        moduleAvailability?.states.Chain === false &&
-        !item.isCustomTitle;
-      const locale = chainHistory
-        ? 'menu.navigation.chain-history'
-        : item.isCustomTitle
-          ? false
-          : item.templateKey
-            ? `menu.navigation.${item.templateKey}`
-            : legacyLocaleKey;
+      const { legacyLocaleKey, title, locale } = describeMenuItem(
+        item,
+        parentLocaleKey,
+        index,
+        moduleAvailability?.states.Chain,
+      );
       const children = item.children?.length
         ? toMenuData(
             item.children,
@@ -98,7 +94,7 @@ function toMenuData(
       return {
         path,
         key: path ?? `catalog-${catalogKey}`,
-        name: chainHistory ? '链上历史与收尾' : item.title,
+        name: title,
         locale,
         templateKey: item.templateKey,
         icon: toMenuIcon(item.icon),
@@ -123,6 +119,8 @@ export type AppCurrentUser = {
 export type AppInitialState = {
   settings?: Partial<LayoutSettings>;
   currentUser?: AppCurrentUser;
+  /** Identifies this authenticated bootstrap, including a new login by the same account. */
+  sessionGeneration?: number;
   currentTenant?: AbpCurrentTenant;
   grantedPolicies?: Record<string, boolean>;
   /** Triggers a runtime menu reload after this account's role grants change. */
@@ -139,104 +137,111 @@ export type AppInitialState = {
   moduleAvailability?: ModuleAvailability;
 };
 
-export async function getInitialState(): Promise<AppInitialState> {
-  let attemptedAuthenticatedBootstrap = false;
-  const fetchUserInfo = async () => {
-    try {
-      const user = await getUserManager().getUser();
-      if (!user || user.expired) {
-        return undefined;
-      }
-      attemptedAuthenticatedBootstrap = !!user.access_token;
-      const config = await getApplicationConfiguration();
-      if (!config.currentUser?.isAuthenticated) {
-        return undefined;
-      }
-      const mapped: AppCurrentUser = {
-        name: config.currentUser.name || config.currentUser.userName || '',
-        userid: config.currentUser.id || '',
-        email: config.currentUser.email || '',
-        userName: config.currentUser.userName || '',
-        roles: config.currentUser.roles || [],
-        access: config.auth?.grantedPolicies?.['AbpIdentity.Users']
-          ? 'admin'
-          : 'user',
-      };
-      // T3.1：头像 URL 由后端下发（含版本参数），前端不拼规则；
-      // 取不到不阻塞登录态
-      try {
-        const avatarInfo = await getMyAvatarInfo();
-        mapped.avatar = avatarInfo.avatarUrl || undefined;
-      } catch {
-        // ignore
-      }
-      (
-        fetchUserInfo as typeof fetchUserInfo & { lastConfig?: typeof config }
-      ).lastConfig = config;
-      return mapped;
-    } catch {
-      return undefined;
+type LoginSessionResult =
+  | {
+      currentUser: AppCurrentUser;
+      configuration: AbpApplicationConfiguration;
+      shouldChangePassword: boolean;
     }
-  };
+  | { redirect: string };
 
+let nextSessionGeneration = 0;
+
+async function loadLoginSession(
+  includeAccountStatus = true,
+): Promise<LoginSessionResult> {
+  let redirect = loginPath;
+  try {
+    const user = await getUserManager().getUser();
+    if (!user || user.expired) return { redirect };
+    if (user.access_token) redirect = LOGIN_RETRY_PATH;
+    const configuration = await getApplicationConfiguration();
+    const account = configuration.currentUser;
+    if (!account?.isAuthenticated) return { redirect };
+    const currentUser: AppCurrentUser = {
+      name: account.name || account.email || account.userName || '',
+      userid: account.id || '',
+      email: account.email || '',
+      userName: account.userName || '',
+      roles: account.roles || [],
+      access: configuration.auth?.grantedPolicies?.['AbpIdentity.Users']
+        ? 'admin'
+        : 'user',
+    };
+    try {
+      const avatar = await getMyAvatarInfo();
+      currentUser.avatar = avatar.avatarUrl || undefined;
+    } catch {
+      // An unavailable avatar does not invalidate the authenticated account.
+    }
+    let shouldChangePassword = false;
+    if (includeAccountStatus) {
+      try {
+        const status = await getCurrentAccountStatus();
+        shouldChangePassword = status.shouldChangePassword;
+        currentUser.name =
+          status.nickname ||
+          account.name ||
+          account.userName ||
+          account.email ||
+          '';
+      } catch {
+        // 账号状态暂不可用时，已验证的会话仍可进入系统。
+      }
+    }
+    return { currentUser, configuration, shouldChangePassword };
+  } catch {
+    return { redirect };
+  }
+}
+
+async function fetchUserInfo() {
+  const session = await loadLoginSession();
+  return 'currentUser' in session ? session.currentUser : undefined;
+}
+
+export async function getInitialState(): Promise<AppInitialState> {
   const { location } = history;
+  const defaults = {
+    settings: defaultSettings as Partial<LayoutSettings>,
+    settingDrawerOpen: false,
+    fetchUserInfo,
+  };
   const subdomain = await syncTenantFromSubdomain();
   if (subdomain.mode === 'missing') {
     if (location.pathname !== '/tenant-not-found') {
       history.replace('/tenant-not-found');
     }
-    return {
-      fetchUserInfo,
-      tenantMissing: true,
-      settings: defaultSettings as Partial<LayoutSettings>,
-      settingDrawerOpen: false,
-    };
+    return { ...defaults, tenantMissing: true };
   }
 
   if (publicPaths.includes(location.pathname)) {
-    return {
-      fetchUserInfo,
-      settings: defaultSettings as Partial<LayoutSettings>,
-      settingDrawerOpen: false,
-    };
+    return defaults;
   }
 
-  const currentUser = await fetchUserInfo();
-  const lastConfig = (
-    fetchUserInfo as typeof fetchUserInfo & {
-      lastConfig?: Awaited<ReturnType<typeof getApplicationConfiguration>>;
-    }
-  ).lastConfig;
-
-  if (!currentUser) {
-    history.replace(
-      attemptedAuthenticatedBootstrap ? LOGIN_RETRY_PATH : loginPath,
-    );
-  } else if (!skipPasswordCheckPaths.includes(location.pathname)) {
-    // 检查是否需要强制改密（密码过期或管理员要求）
-    try {
-      const accountStatus = await getCurrentAccountStatus();
-      if (accountStatus.shouldChangePassword) {
-        history.replace(forceChangePasswordPath);
-      }
-    } catch {
-      // 接口异常时不阻塞正常流程
-    }
+  const session = await loadLoginSession(
+    !skipPasswordCheckPaths.includes(location.pathname),
+  );
+  if ('redirect' in session) {
+    history.replace(session.redirect);
+    return defaults;
   }
+  if (session.shouldChangePassword) history.replace(forceChangePasswordPath);
 
+  const { currentUser, configuration } = session;
   return {
-    fetchUserInfo,
+    ...defaults,
+    sessionGeneration: ++nextSessionGeneration,
     currentUser,
-    currentTenant: lastConfig?.currentTenant,
-    grantedPolicies: lastConfig?.auth?.grantedPolicies,
-    settingValues: lastConfig?.setting?.values,
+    currentTenant: configuration.currentTenant,
+    grantedPolicies: configuration.auth?.grantedPolicies,
+    settingValues: configuration.setting?.values,
     // T3.2：后端 SignalR:Enabled=false 时前端不尝试连接（降级轮询），缺省视为开启
-    signalrEnabled: lastConfig?.extraProperties?.signalr?.enabled !== false,
+    signalrEnabled: configuration.extraProperties?.signalr?.enabled !== false,
     // T3.4：字典标签色白名单（后端 DataDictionaryTagTypes.All），字典编辑下拉的唯一来源
-    dataDictionaryTagTypes: lastConfig?.extraProperties?.dataDictionaryTagTypes,
-    moduleAvailability: lastConfig?.extraProperties?.modules,
-    settings: defaultSettings as Partial<LayoutSettings>,
-    settingDrawerOpen: false,
+    dataDictionaryTagTypes:
+      configuration.extraProperties?.dataDictionaryTagTypes,
+    moduleAvailability: configuration.extraProperties?.modules,
   };
 }
 
@@ -245,7 +250,7 @@ export const layout: RunTimeLayoutConfig = ({
   setInitialState,
 }) => {
   const settings = initialState?.settings;
-  const pinSidebarMenus = settings?.layout !== 'top' && !settings?.splitMenus;
+  const pinSidebarMenus = usesPinnedSidebar(settings);
   return {
     // 运行时菜单统一使用服务端的权限、套餐和模块状态结果。
     menu: {
@@ -301,7 +306,7 @@ export const layout: RunTimeLayoutConfig = ({
     avatarProps: {
       src: initialState?.currentUser?.avatar,
       title:
-        initialState?.currentUser?.userName || initialState?.currentUser?.name,
+        initialState?.currentUser?.name || initialState?.currentUser?.userName,
       render: (_, avatarChildren) => (
         <AvatarDropdown>{avatarChildren}</AvatarDropdown>
       ),
@@ -338,14 +343,18 @@ export const layout: RunTimeLayoutConfig = ({
               const next = configuration.extraProperties?.modules;
               if (
                 !next ||
+                !initialState?.sessionGeneration ||
+                configuration.currentTenant?.id !==
+                  initialState.currentTenant?.id ||
                 configuration.currentUser?.id !==
                   initialState?.currentUser?.userid ||
                 next.version === initialState?.moduleAvailability?.version
               )
                 return;
               setInitialState((current) =>
-                current?.currentUser?.userid ===
-                  configuration.currentUser?.id &&
+                current &&
+                current.sessionGeneration === initialState.sessionGeneration &&
+                current.currentUser?.userid === configuration.currentUser?.id &&
                 next.version > (current?.moduleAvailability?.version ?? -1)
                   ? { ...current, moduleAvailability: next }
                   : current,
@@ -358,11 +367,13 @@ export const layout: RunTimeLayoutConfig = ({
           />
           {/* T3.2：登录后建立 SignalR 连接（T3.5 的 ReceiveNotification 等处理器已挂载） */}
           <RealTimeConnection />
-          <ModuleAvailabilityContext.Provider
-            value={initialState?.moduleAvailability}
-          >
-            {children}
-          </ModuleAvailabilityContext.Provider>
+          <div id="app-main" tabIndex={-1}>
+            <ModuleAvailabilityContext.Provider
+              value={initialState?.moduleAvailability}
+            >
+              {children}
+            </ModuleAvailabilityContext.Provider>
+          </div>
           <SettingDrawer
             disableUrlParams
             enableDarkTheme
@@ -442,6 +453,9 @@ function NotificationInstanceBridge() {
 export function rootContainer(container: React.ReactNode) {
   return (
     <>
+      <a className="skip-link" href="#app-main">
+        跳到主内容
+      </a>
       <OfflineBanner />
       <ErrorBoundary>
         {/* T3.4：全局唯一的 QueryClientProvider（实例见 src/queryClient.ts），

@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Identity;
 using Volo.Abp;
 using Volo.Abp.Application.Dtos;
 using Volo.Abp.BackgroundJobs;
+using Volo.Abp.Data;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Authorization.Permissions;
 using Volo.Abp.Identity;
@@ -81,8 +82,7 @@ public class IdentityUserAdminAppService : AbpAdminAppService, IIdentityUserAdmi
     [OperationLog("身份管理", "导出用户", Success = "发起了用户导出（筛选：{{filter}}）")]
     public virtual async Task<UserExportResultDto> EnqueueExportAsync(string? filter)
     {
-        // 导出权限(Export)与明文查看权限(Update)是两个独立授权：只有前者时 Excel 脱敏输出，
-        // 与响应序列化脱敏同一门禁（安全审查 H1）。判定必须在此处做——后台作业无请求上下文。
+        // 后台作业没有请求的授权上下文。入队时记录导出文件是否需要脱敏。
         var maskSensitive = !await _permissionChecker.IsGrantedAsync(IdentityPermissions.Users.Update);
 
         await _backgroundJobManager.EnqueueAsync(
@@ -138,33 +138,18 @@ public class IdentityUserAdminAppService : AbpAdminAppService, IIdentityUserAdmi
 
         var user = await _userManager.GetByIdAsync(CurrentUser.GetId());
 
-        // 管理员强制改密
+        var status = new AccountStatusDto { Nickname = user.GetProperty<string>(UserNickname.PropertyName) };
         if (user.ShouldChangePasswordOnNextLogin)
         {
-            return new AccountStatusDto
-            {
-                ShouldChangePassword = true,
-                Reason = L["AccountStatus:AdminForceChangePassword"]
-            };
+            status.ShouldChangePassword = true;
+            status.Reason = L["AccountStatus:AdminForceChangePassword"];
         }
-
-        // 外部用户不受密码有效期影响
-        if (user.IsExternal)
+        else if (!user.IsExternal && await _userManager.ShouldPeriodicallyChangePasswordAsync(user))
         {
-            return new AccountStatusDto { ShouldChangePassword = false };
+            status.ShouldChangePassword = true;
+            status.Reason = L["AccountStatus:PasswordExpired"];
         }
-
-        // 密码过期
-        if (await _userManager.ShouldPeriodicallyChangePasswordAsync(user))
-        {
-            return new AccountStatusDto
-            {
-                ShouldChangePassword = true,
-                Reason = L["AccountStatus:PasswordExpired"]
-            };
-        }
-
-        return new AccountStatusDto { ShouldChangePassword = false };
+        return status;
     }
 
     /// <summary>

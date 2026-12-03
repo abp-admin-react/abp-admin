@@ -8,7 +8,7 @@ import {
 import { App, Collapse } from 'antd';
 import React, { useRef, useState } from 'react';
 import {
-  createUser,
+  createUserByNickname,
   getUserDirectRoleNames,
   getUserEffectiveRoleNames,
   type IdentityRoleDto,
@@ -16,10 +16,15 @@ import {
   resetUserPassword,
   updateUser,
 } from '@/abp/identity';
-import { isNotFound } from '@/requestErrorConfig';
+import { getNickname, userOptionLabel } from '@/abp/userNickname';
+import {
+  NicknameAndEmailFields,
+  showAccountFieldErrors,
+} from '@/components/NicknameAndEmailFields';
+import { type AbpValidationError, isNotFound } from '@/requestErrorConfig';
 
 /**
- * 用户管理页的新建/编辑/重置密码表单（自 index.tsx 拆分，见重构报告问题 20）。
+ * 用户管理页的新建、编辑和重置密码表单。
  * 含随机密码生成器（仅重置弹窗暴露按钮）与表单值→DTO 的收窄提交。
  */
 
@@ -73,7 +78,7 @@ export const ResetPasswordForm: React.FC<{
   const formRef = useRef<ProFormInstance>(undefined);
   return (
     <ModalForm<{ password: string }>
-      title={`重置密码 - ${record.userName}`}
+      title={`重置密码 - ${userOptionLabel(record)}`}
       trigger={!onClose ? <a>重置密码</a> : undefined}
       open={onClose ? true : undefined}
       onOpenChange={(open) => {
@@ -119,7 +124,7 @@ export const ResetPasswordForm: React.FC<{
 
 /** UserForm 的表单值形状：替代此前的 onFinish values: any，让表单项→DTO 的契约可编译期校验 */
 type UserFormValues = {
-  userName?: string;
+  nickname?: string;
   email?: string;
   name?: string;
   surname?: string;
@@ -150,11 +155,18 @@ export const UserForm: React.FC<{
   onSuccess,
 }) => {
   const { message } = App.useApp();
+  const formRef = useRef<ProFormInstance<UserFormValues>>(undefined);
   const loadedRoles = useRef<Set<string> | undefined>(undefined);
   const inheritedRoles = useRef<Set<string>>(new Set());
   const [inheritedList, setInheritedList] = useState<string[]>([]);
+
+  const originalNickname = record && getNickname(record);
+  const showFieldErrors = (errors: AbpValidationError[]) =>
+    showAccountFieldErrors(formRef.current, errors);
+
   return (
-    <ModalForm
+    <ModalForm<UserFormValues>
+      formRef={formRef}
       title={title}
       trigger={trigger}
       open={onClose ? true : undefined}
@@ -162,6 +174,7 @@ export const UserForm: React.FC<{
         if (!open) onClose?.();
       }}
       width={560}
+      scrollToFirstError={{ focus: true }}
       modalProps={{ destroyOnHidden: true }}
       request={async () => {
         loadedRoles.current = undefined;
@@ -172,6 +185,7 @@ export const UserForm: React.FC<{
         }
         const values = {
           ...record,
+          nickname: originalNickname,
           name: record.name ?? undefined,
           surname: record.surname ?? undefined,
           phoneNumber: record.phoneNumber ?? undefined,
@@ -203,68 +217,77 @@ export const UserForm: React.FC<{
       onFinish={async (values: UserFormValues) => {
         // required 规则已挡空值，这里按分支收窄给 DTO 的必填字段；
         // 未展开更多选项时保留已有开关值；没有角色管理权限时不回写角色。
-        if (record) {
-          if (!values.userName || !values.email) {
-            return false;
+        const nickname = values.nickname?.trim();
+        if (!values.email) return false;
+        try {
+          if (record) {
+            const previousRoles = loadedRoles.current;
+            // ProForm 多选清空常得到 undefined 而非 []；用 ?? [] 才能把「清空全部」交给 SetRolesAsync。
+            // 部门授予的名字即使被塞进表单也不提交：服务端会丢掉，勾选不会变成直接成员。
+            const nextRoles = (values.roleNames ?? []).filter(
+              (name) => !inheritedRoles.current.has(name.toLowerCase()),
+            );
+            const rolesChanged =
+              canManageRoles &&
+              !!previousRoles &&
+              (previousRoles.size !== nextRoles.length ||
+                nextRoles.some((name) => !previousRoles.has(name)) ||
+                [...previousRoles].some((name) => !nextRoles.includes(name)));
+            await updateUser(
+              record.id,
+              {
+                userName: record.userName,
+                ...(nickname && nickname !== originalNickname
+                  ? { extraProperties: { Nickname: nickname } }
+                  : {}),
+                email: values.email,
+                name: values.name,
+                surname: values.surname,
+                phoneNumber: values.phoneNumber,
+                isActive: hideActive
+                  ? record.isActive
+                  : (values.isActive ?? record.isActive),
+                lockoutEnabled: values.lockoutEnabled ?? record.lockoutEnabled,
+                ...(rolesChanged ? { roleNames: nextRoles } : {}),
+                concurrencyStamp: record.concurrencyStamp,
+              },
+              showFieldErrors,
+            );
+          } else {
+            if (!nickname || !values.password) {
+              return false;
+            }
+            await createUserByNickname(
+              {
+                nickname,
+                email: values.email,
+                password: values.password,
+                name: values.name,
+                surname: values.surname,
+                phoneNumber: values.phoneNumber,
+                isActive: values.isActive ?? false,
+                lockoutEnabled: values.lockoutEnabled ?? false,
+                ...(canManageRoles ? { roleNames: values.roleNames } : {}),
+              },
+              showFieldErrors,
+            );
           }
-          const previousRoles = loadedRoles.current;
-          // ProForm 多选清空常得到 undefined 而非 []；用 ?? [] 才能把「清空全部」交给 SetRolesAsync。
-          // 部门授予的名字即使被塞进表单也不提交：服务端会丢掉，勾选不会变成直接成员。
-          const nextRoles = (values.roleNames ?? []).filter(
-            (name) => !inheritedRoles.current.has(name.toLowerCase()),
-          );
-          const rolesChanged =
-            canManageRoles &&
-            !!previousRoles &&
-            (previousRoles.size !== nextRoles.length ||
-              nextRoles.some((name) => !previousRoles.has(name)) ||
-              [...previousRoles].some((name) => !nextRoles.includes(name)));
-          await updateUser(record.id, {
-            userName: values.userName,
-            email: values.email,
-            name: values.name,
-            surname: values.surname,
-            phoneNumber: values.phoneNumber,
-            isActive: hideActive
-              ? record.isActive
-              : (values.isActive ?? record.isActive),
-            lockoutEnabled: values.lockoutEnabled ?? record.lockoutEnabled,
-            ...(rolesChanged ? { roleNames: nextRoles } : {}),
-            concurrencyStamp: record.concurrencyStamp,
-          });
-        } else {
-          if (!values.userName || !values.email || !values.password) {
-            return false;
+        } catch (error) {
+          if (record && isNotFound(error)) {
+            message.warning('该用户已被删除');
+            onSuccess();
+            return true;
           }
-          await createUser({
-            userName: values.userName,
-            email: values.email,
-            password: values.password,
-            name: values.name,
-            surname: values.surname,
-            phoneNumber: values.phoneNumber,
-            isActive: values.isActive ?? false,
-            lockoutEnabled: values.lockoutEnabled ?? false,
-            ...(canManageRoles ? { roleNames: values.roleNames } : {}),
-          });
+          // Umi 展示错误后仍会 reject；保留弹窗和输入供管理员修正。
+          return false;
         }
         message.success('已保存');
         onSuccess();
         return true;
       }}
     >
-      <ProFormText
-        name="userName"
-        label="用户名"
-        rules={[{ required: true, message: '请输入用户名' }]}
-      />
-      <ProFormText
-        name="email"
-        label="邮箱"
-        rules={[
-          { required: true, message: '请输入邮箱' },
-          { type: 'email', message: '邮箱格式不正确' },
-        ]}
+      <NicknameAndEmailFields
+        nicknameRequired={!record || !!originalNickname}
       />
       {!record && (
         <ProFormText.Password

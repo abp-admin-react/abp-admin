@@ -1,4 +1,5 @@
 using AbpAdmin.Grids;
+using AbpAdmin.Identity;
 using System;
 using System.Linq;
 using System.Threading.Tasks;
@@ -6,6 +7,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Volo.Abp;
 using Volo.Abp.Application.Dtos;
+using Volo.Abp.Data;
 using Volo.Abp.Identity;
 using Volo.Abp.Users;
 using IdentityUser = Volo.Abp.Identity.IdentityUser;
@@ -45,11 +47,13 @@ public class AccountPasskeyAppService : AbpAdminAppService, IAccountPasskeyAppSe
     public virtual async Task<PasskeyJsonDto> GetCreationOptionsAsync()
     {
         var user = await _userManager.GetByIdAsync(CurrentUser.GetId());
+        var nickname = user.GetProperty<string>(UserNickname.PropertyName);
+        var accountName = nickname != null ? user.Email ?? user.UserName : user.UserName ?? user.Email;
         var json = await _signInManager.MakePasskeyCreationOptionsAsync(new PasskeyUserEntity
         {
             Id = user.Id.ToString(),
-            Name = user.UserName ?? user.Email ?? user.Id.ToString(),
-            DisplayName = user.Name.IsNullOrWhiteSpace() ? user.UserName ?? user.Id.ToString() : user.Name
+            Name = accountName ?? user.Id.ToString(),
+            DisplayName = nickname ?? (user.Name.IsNullOrWhiteSpace() ? user.UserName ?? user.Id.ToString() : user.Name)
         });
 
         return new PasskeyJsonDto { Json = json };

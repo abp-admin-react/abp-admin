@@ -17,6 +17,13 @@ export type OrganizationUnitDto = {
   displayName: string;
 };
 
+export type OrganizationUnitUserDto = {
+  id: string;
+  userName: string;
+  nickname: string | null;
+  email: string | null;
+};
+
 export async function getOrganizationUnits() {
   return request<OrganizationUnitDto[]>('/api/app/organization-unit', {
     method: 'GET',
@@ -48,7 +55,7 @@ export async function getOrganizationUnitMembers(
   id: string,
   paging?: { skipCount?: number; maxResultCount?: number },
 ) {
-  return request<PagedResult<{ id: string; userName: string; email?: string }>>(
+  return request<PagedResult<OrganizationUnitUserDto>>(
     `/api/app/organization-unit/${id}/members`,
     {
       method: 'GET',
@@ -310,7 +317,7 @@ export function queryOrganizationMembers(
   input: GridQuery,
   signal: AbortSignal,
 ) {
-  return postGridQuery<{ id: string; userName: string; email?: string }>(
+  return postGridQuery<OrganizationUnitUserDto>(
     `/api/app/organization-unit/${encodeURIComponent(unitId)}/query-members`,
     input,
     signal,

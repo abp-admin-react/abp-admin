@@ -11,6 +11,8 @@ namespace AbpAdmin.Identity;
 /// </summary>
 public class RoleUserDto : EntityDto<Guid>
 {
+    public string? Nickname { get; set; }
+
     public string UserName { get; set; } = default!;
 
     public string? Name { get; set; }

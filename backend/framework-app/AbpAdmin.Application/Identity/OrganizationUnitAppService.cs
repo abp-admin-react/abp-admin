@@ -6,6 +6,7 @@ using AbpAdmin.Permissions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Volo.Abp.Application.Dtos;
+using Volo.Abp.Data;
 using Volo.Abp.Domain.Entities;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Identity;
@@ -53,14 +54,20 @@ public class OrganizationUnitAppService : AbpAdminAppService, IOrganizationUnitA
     public virtual async Task<PagedResultDto<OrganizationUnitUserDto>> QueryMembersAsync(Guid id, GridQueryInput input)
     {
         await _organizationUnitRepository.GetAsync(id);
-        var query = (await _userQueryRepository.GetQueryableAsync())
-            .Where(x => x.OrganizationUnits.Any(link => link.OrganizationUnitId == id));
-        var grid = new GridQueryDefinition<IdentityUser>()
-            .SearchableField("userName", x => x.UserName);
-        if (await AuthorizationService.IsGrantedAsync(IdentityPermissions.Users.Update))
-            grid.SearchableField("email", x => x.Email);
-        var page = await grid.ReadPageAsync(query, input, AsyncExecuter, "userName", false, x => x.Id, x =>
-            new OrganizationUnitUserDto { Id = x.Id, UserName = x.UserName, Email = x.Email });
+        var users = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>().UsersAsync();
+        var query = users.Where(x => x.User.OrganizationUnits.Any(link => link.OrganizationUnitId == id));
+        var canReadEmail = await AuthorizationService.IsGrantedAsync(IdentityPermissions.Users.Update);
+        var grid = new GridQueryDefinition<UserGridRecord>()
+            .SearchableField("nickname", x => x.DisplayName)
+            .SearchableField("userName", x => canReadEmail ? x.User.UserName : x.SafeLoginName);
+        if (canReadEmail)
+            grid.SearchableField("email", x => x.User.Email);
+        var page = await grid.ReadPageAsync(query, input, AsyncExecuter, "nickname", false, x => x.User.Id, x =>
+            new OrganizationUnitUserDto
+            {
+                Id = x.User.Id, Nickname = x.Nickname, Email = x.User.Email,
+                UserName = canReadEmail ? x.User.UserName : x.SafeLoginName ?? string.Empty
+            });
         return new(page.TotalCount, page.Items);
     }
 
@@ -137,12 +144,14 @@ public class OrganizationUnitAppService : AbpAdminAppService, IOrganizationUnitA
             input.Sorting,
             input.MaxResultCount,
             input.SkipCount);
+        var canReadEmail = await AuthorizationService.IsGrantedAsync(IdentityPermissions.Users.Update);
         return new PagedResultDto<OrganizationUnitUserDto>(
             count,
             users.Select(x => new OrganizationUnitUserDto
             {
                 Id = x.Id,
-                UserName = x.UserName,
+                UserName = canReadEmail ? x.UserName : UserNickname.SafeLoginName(x.UserName) ?? string.Empty,
+                Nickname = x.GetProperty<string?>(UserNickname.PropertyName),
                 Email = x.Email
             }).ToList());
     }

@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { App, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -8,11 +14,15 @@ import {
   getTwoFactorStatus,
   updateMyProfile,
 } from '@/abp/account';
+import type { AppInitialState } from '@/app';
 import AccountCenter from './index';
 
-const setInitialState = vi.hoisted(() => vi.fn());
+const { setInitialState, useModel } = vi.hoisted(() => ({
+  setInitialState: vi.fn(),
+  useModel: vi.fn(),
+}));
 vi.mock('@umijs/max', () => ({
-  useModel: () => ({ initialState: { settingValues: {} }, setInitialState }),
+  useModel,
 }));
 vi.mock('@/abp/account', () => ({
   confirmEmail: vi.fn(),
@@ -41,24 +51,98 @@ const user = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  useModel.mockImplementation(() => ({
+    initialState: { currentUser: { userid: 'mine' }, sessionGeneration: 1 },
+    setInitialState,
+  }));
   vi.mocked(getMyProfile).mockResolvedValue(user);
   vi.mocked(getTwoFactorStatus).mockResolvedValue({ emailConfirmed: true });
 });
 
 async function renderPage() {
-  render(
+  const page = () => (
     <ConfigProvider locale={zhCN}>
       <App>
         <AccountCenter />
       </App>
-    </ConfigProvider>,
+    </ConfigProvider>
   );
+  const view = render(page());
   await screen.findByDisplayValue(user.email);
+  return () => view.rerender(page());
 }
 
 function saveProfile() {
   fireEvent.click(screen.getByRole('button', { name: '保存资料' }));
 }
+
+it('更换昵称保留原登录名和姓名，下一次保存仍使用当前并发戳', async () => {
+  const saved = {
+    ...user,
+    extraProperties: { Nickname: '同名' },
+    concurrencyStamp: 'after',
+  };
+  vi.mocked(updateMyProfile).mockResolvedValue(saved);
+  await renderPage();
+
+  const input = screen.getByLabelText('昵称');
+  expect(input).toHaveValue('');
+  fireEvent.change(input, { target: { value: '同名' } });
+  saveProfile();
+  await waitFor(() => expect(updateMyProfile).toHaveBeenCalledTimes(1));
+  expect(updateMyProfile).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      ...user,
+      extraProperties: { Nickname: '同名' },
+    }),
+    expect.any(Function),
+    expect.any(AbortSignal),
+  );
+  await waitFor(() => expect(setInitialState).toHaveBeenCalledTimes(1));
+  expect(
+    setInitialState.mock.calls[0][0]({
+      currentUser: { userid: 'mine' },
+      sessionGeneration: 1,
+    }).currentUser,
+  ).toMatchObject({ userid: 'mine', userName: user.userName, name: '同名' });
+  vi.mocked(getMyProfile).mockResolvedValue(saved);
+  fireEvent.change(screen.getByLabelText('名'), { target: { value: '乙' } });
+  saveProfile();
+  await waitFor(() => expect(updateMyProfile).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(updateMyProfile).mock.calls[1][0]).toMatchObject({
+    userName: user.userName,
+    name: '乙',
+    concurrencyStamp: 'after',
+  });
+  expect(vi.mocked(updateMyProfile).mock.calls[1][0]).not.toHaveProperty(
+    'extraProperties',
+  );
+});
+
+it('登录会话替换时取消旧资料保存，不把回包中的昵称显示到新会话', async () => {
+  const pending = Promise.withResolvers<typeof user>();
+  vi.mocked(updateMyProfile).mockReturnValue(pending.promise);
+  let initialState: AppInitialState = {
+    currentUser: { userid: 'mine' },
+    sessionGeneration: 1,
+  };
+  useModel.mockImplementation(() => ({ initialState, setInitialState }));
+  const rerender = await renderPage();
+  fireEvent.change(screen.getByLabelText('名'), {
+    target: { value: '旧草稿' },
+  });
+  saveProfile();
+  await waitFor(() => expect(updateMyProfile).toHaveBeenCalledTimes(1));
+  const signal = vi.mocked(updateMyProfile).mock.lastCall?.[2];
+  expect(signal?.aborted).toBe(false);
+
+  initialState = { ...initialState, sessionGeneration: 2 };
+  rerender();
+  await waitFor(() => expect(signal?.aborted).toBe(true));
+  await act(async () => pending.resolve({ ...user, name: '旧草稿' }));
+  expect(setInitialState).not.toHaveBeenCalled();
+  expect(screen.queryByDisplayValue('旧草稿')).not.toBeInTheDocument();
+});
 
 it('同页确认邮箱后保留资料草稿，并使用新的并发戳保存', async () => {
   vi.mocked(getTwoFactorStatus).mockResolvedValue({ emailConfirmed: false });

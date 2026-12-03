@@ -1,8 +1,8 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
-import { App } from 'antd';
+import { App, Form } from 'antd';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  createUser,
+  createUserByNickname,
   getUserDirectRoleNames,
   getUserEffectiveRoleNames,
   type IdentityUserDto,
@@ -11,7 +11,7 @@ import {
 
 const harness = vi.hoisted(() => ({ form: vi.fn() }));
 vi.mock('@/abp/identity', () => ({
-  createUser: vi.fn(),
+  createUserByNickname: vi.fn(),
   getUserDirectRoleNames: vi.fn(),
   getUserEffectiveRoleNames: vi.fn(),
   updateUser: vi.fn(),
@@ -20,7 +20,7 @@ vi.mock('@/abp/identity', () => ({
 vi.mock('@ant-design/pro-components', () => ({
   ModalForm: (props: any) => {
     harness.form(props);
-    return props.children;
+    return <Form>{props.children}</Form>;
   },
   ProFormText: Object.assign(({ label }: any) => <input aria-label={label} />, {
     Password: () => null,
@@ -67,7 +67,7 @@ describe('用户表单角色与更多选项', () => {
     });
     await act(() =>
       form.onFinish({
-        userName: 'alice',
+        nickname: undefined,
         email: 'alice@t.com',
         roleNames: ['inherited-role'],
       }),
@@ -78,7 +78,15 @@ describe('用户表单角色与更多选项', () => {
     expect(screen.queryByLabelText('角色')).toBeNull();
     expect(updateUser).toHaveBeenCalledWith(
       'u-1',
-      expect.objectContaining({ isActive: true, lockoutEnabled: true }),
+      expect.objectContaining({
+        userName: 'alice',
+        isActive: true,
+        lockoutEnabled: true,
+      }),
+      expect.any(Function),
+    );
+    expect(vi.mocked(updateUser).mock.calls[0][1]).not.toHaveProperty(
+      'extraProperties',
     );
     expect(vi.mocked(updateUser).mock.calls[0][1]).not.toHaveProperty(
       'roleNames',
@@ -118,7 +126,7 @@ describe('用户表单角色与更多选项', () => {
     });
     await act(() =>
       form.onFinish({
-        userName: 'alice',
+        nickname: undefined,
         email: 'alice@t.com',
         roleNames: ['direct-role'],
         isActive: false,
@@ -131,13 +139,17 @@ describe('用户表单角色与更多选项', () => {
         isActive: false,
         lockoutEnabled: false,
       }),
+      expect.any(Function),
+    );
+    expect(vi.mocked(updateUser).mock.calls[0][1]).not.toHaveProperty(
+      'extraProperties',
     );
     expect(vi.mocked(updateUser).mock.calls[0][1]).not.toHaveProperty(
       'roleNames',
     );
     await act(() =>
       form.onFinish({
-        userName: 'alice',
+        nickname: undefined,
         email: 'alice@t.com',
         roleNames: ['direct-role', 'ou-role'],
       }),
@@ -146,10 +158,11 @@ describe('用户表单角色与更多选项', () => {
     expect(updateUser).toHaveBeenLastCalledWith(
       'u-1',
       expect.not.objectContaining({ roleNames: expect.anything() }),
+      expect.any(Function),
     );
     await act(() =>
       form.onFinish({
-        userName: 'alice',
+        nickname: undefined,
         email: 'alice@t.com',
         roleNames: ['direct-role', 'another-direct'],
       }),
@@ -159,11 +172,12 @@ describe('用户表单角色与更多选项', () => {
       expect.objectContaining({
         roleNames: ['direct-role', 'another-direct'],
       }),
+      expect.any(Function),
     );
     // ProForm 清空多选常为 undefined：必须提交 []，不能静默跳过 roleNames。
     await act(() =>
       form.onFinish({
-        userName: 'alice',
+        nickname: undefined,
         email: 'alice@t.com',
         roleNames: undefined,
       }),
@@ -171,6 +185,35 @@ describe('用户表单角色与更多选项', () => {
     expect(updateUser).toHaveBeenLastCalledWith(
       'u-1',
       expect.objectContaining({ roleNames: [] }),
+      expect.any(Function),
+    );
+  });
+
+  it('旧邮箱形式登录名保留原值，另存昵称', async () => {
+    const { UserForm } = await import('./UserForms');
+    render(
+      <App>
+        <UserForm
+          title="编辑用户"
+          roles={[]}
+          record={{ ...record, userName: 'legacy@example.org' }}
+          onSuccess={vi.fn()}
+        />
+      </App>,
+    );
+    const form = harness.form.mock.calls[0][0];
+    await act(async () =>
+      expect((await form.request()).nickname).toBeUndefined(),
+    );
+    await act(() => form.onFinish({ nickname: ' 张伟 ', email: record.email }));
+    expect(updateUser).toHaveBeenCalledWith(
+      record.id,
+      expect.objectContaining({
+        userName: 'legacy@example.org',
+        extraProperties: { Nickname: '张伟' },
+        concurrencyStamp: record.concurrencyStamp,
+      }),
+      expect.any(Function),
     );
   });
 
@@ -195,7 +238,7 @@ describe('用户表单角色与更多选项', () => {
     });
     await act(() =>
       form.onFinish({
-        userName: 'new',
+        nickname: '相同昵称',
         email: 'new@t.com',
         password: 'strong-pass',
         isActive: true,
@@ -203,8 +246,11 @@ describe('用户表单角色与更多选项', () => {
         roleNames: ['hidden'],
       }),
     );
-    expect(createUser).toHaveBeenCalled();
-    expect(vi.mocked(createUser).mock.calls[0][0]).not.toHaveProperty(
+    expect(createUserByNickname).toHaveBeenCalled();
+    expect(vi.mocked(createUserByNickname).mock.calls[0][0]).not.toHaveProperty(
+      'userName',
+    );
+    expect(vi.mocked(createUserByNickname).mock.calls[0][0]).not.toHaveProperty(
       'roleNames',
     );
   });

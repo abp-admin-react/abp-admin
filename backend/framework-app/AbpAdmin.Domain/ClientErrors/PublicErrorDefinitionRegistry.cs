@@ -93,14 +93,44 @@ public class PublicErrorDefinitionRegistry : IPublicErrorDefinitionProvider, ISi
             MessageKey = "Forbidden",
             Kind = PublicErrorKind.Forbidden,
         });
-        Register(new PublicErrorDefinition
+        var validationFailed = new PublicErrorDefinition
         {
             InternalCode = ClientErrorCodes.ValidationFailed,
             PublicCode = ClientErrorCodes.ValidationFailed,
             ResourceType = typeof(ClientErrorResource),
             MessageKey = "ValidationFailed",
             Kind = PublicErrorKind.Validation,
-        });
+        };
+        Register(validationFailed);
+        var loginEmailMismatch = new PublicErrorValidationRule
+        {
+            PublicFieldName = "userName", RuleKind = PublicValidationRuleKind.Format, MessageKey = "LoginEmailMismatch",
+        };
+        var userNameTaken = new PublicErrorValidationRule
+        {
+            PublicFieldName = "userName", RuleKind = PublicValidationRuleKind.Unique, MessageKey = "UserNameTaken",
+        };
+        var emailTaken = new PublicErrorValidationRule
+        {
+            PublicFieldName = "email", RuleKind = PublicValidationRuleKind.Unique, MessageKey = "EmailTaken",
+        };
+        var invalidNickname = new PublicErrorValidationRule
+        {
+            PublicFieldName = "nickname", RuleKind = PublicValidationRuleKind.Format, MessageKey = "InvalidNickname",
+        };
+        void RegisterFields(string code, params PublicErrorValidationRule[] fields) =>
+            Register(validationFailed with { InternalCode = code, ValidationRules = fields });
+        RegisterFields(AbpAdminDomainErrorCodes.Identity.LoginEmailMismatch, loginEmailMismatch);
+        RegisterFields(AbpAdminDomainErrorCodes.Identity.LoginEmailMismatchAndDuplicateEmail, loginEmailMismatch, emailTaken);
+        RegisterFields(AbpAdminDomainErrorCodes.Identity.InvalidNickname, invalidNickname);
+        RegisterFields(AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndDuplicateEmail, invalidNickname, emailTaken);
+        RegisterFields(AbpAdminDomainErrorCodes.Identity.DuplicateUserName, userNameTaken);
+        RegisterFields(AbpAdminDomainErrorCodes.Identity.DuplicateEmail, emailTaken);
+        RegisterFields(AbpAdminDomainErrorCodes.Identity.DuplicateUserNameAndEmail, userNameTaken, emailTaken);
+        RegisterFields(AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndDuplicateLogin, userNameTaken, invalidNickname);
+        RegisterFields(AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndDuplicateLoginAndEmail, userNameTaken, invalidNickname, emailTaken);
+        RegisterFields(AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndLoginEmailMismatch, loginEmailMismatch, invalidNickname);
+        RegisterFields(AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndLoginEmailMismatchAndDuplicateEmail, loginEmailMismatch, invalidNickname, emailTaken);
         Register(new PublicErrorDefinition
         {
             InternalCode = ClientErrorCodes.NotFound,

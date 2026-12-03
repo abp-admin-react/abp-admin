@@ -205,6 +205,10 @@ export default defineConfig({
   // analytics disabled for local ABP admin
 
   /**
+   * 尽早声明支持浅色/深色，避免原生控件和画布在首屏闪白。
+   */
+  metas: [{ name: 'color-scheme', content: 'light dark' }],
+  /**
    * @name <head> 中额外的 script
    * @description 配置 <head> 中额外的 script
    */
