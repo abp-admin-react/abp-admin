@@ -38,6 +38,10 @@ public class AbpAdminIdentityUserAppService : IdentityUserAppService
         _directRoleNameLookup = directRoleNameLookup;
     }
 
+    [Authorize(IdentityPermissions.Users.Update)]
+    public override Task<IdentityUserDto> UpdateAsync(Guid id, IdentityUserUpdateDto input)
+        => PairedEmailLoginUpdate.RunAsync(UnitOfWorkManager, input.UserName, input.Email, () => base.UpdateAsync(id, input));
+
     /// <summary>
     /// 专用改角色端点与表单 ManageRoles 门对齐；原生仅要求 Users.Update，UI 隐藏后仍可被直调。
     /// 资料 Create/Update 里带 roleNames 时，基类 <c>UpdateUserByInput</c> 仍先查 ManageRoles 再进本过滤。
