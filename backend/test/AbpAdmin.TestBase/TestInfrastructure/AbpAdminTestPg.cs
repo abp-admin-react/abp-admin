@@ -14,7 +14,7 @@ namespace AbpAdmin;
 /// 全仓测试共享的 Testcontainers PostgreSQL（默认镜像 postgres:16，与生产 / 运行开发样本同大版本；
 /// 可用环境变量 ABPADMIN_TEST_PG_IMAGE 覆盖）。本机与 CI 跑后端测试都需要 Docker（见根 README「编译与测试」）。
 /// <para>
-/// 形态：每个测试进程一个容器（静态懒加载，进程退出后由 Testcontainers 的 Ryuk 守护回收，
+/// 默认每个测试进程一个容器（静态懒加载，进程退出后由 Testcontainers 的 Ryuk 守护回收，
 /// 不留垃圾容器）；容器内每个测试程序集一个独立数据库——同进程多程序集（IDE 单进程跑多工程）
 /// 与跨进程（dotnet test 每工程一个 testhost）都天然隔离，互不相扰。库名截断到 63 字节，
 /// 截断后同名会显式抛错（共享库会互相清表，宁可红不可静默串库）。
@@ -30,6 +30,18 @@ namespace AbpAdmin;
 public static class AbpAdminTestPg
 {
     private const string DefaultImage = "postgres:16";
+
+    // 指定具有建库权限的临时 PostgreSQL 实例时，由运行器回收实例，各进程用独立前缀建库。
+    private static readonly string? DedicatedTestServer = Environment.GetEnvironmentVariable("ABPADMIN_TEST_PG_ADMIN_CONNECTION");
+    private static readonly string DatabasePrefix = string.IsNullOrWhiteSpace(DedicatedTestServer)
+        ? "abpadmin_"
+        : "abpadmin_" + Guid.NewGuid().ToString("N")[..16] + "_";
+
+    static AbpAdminTestPg()
+    {
+        // 显式连接串会跳过容器启动；两种测试入口都要在首次打开连接前使用宿主的时间戳模式。
+        AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
+    }
 
     // 容器懒加载 + ExecutionAndPublication：全进程只起一次；首启失败的异常会被 Lazy 缓存，
     // 后续所有消费方拿到同一条清晰错误（而不是各自再试一轮、各自失败一次容器拉起）——
@@ -47,8 +59,10 @@ public static class AbpAdminTestPg
     /// <summary>库名 → 首个占用该库的程序集全名（截断碰撞守卫）</summary>
     private static readonly ConcurrentDictionary<string, string> DatabaseOwners = new(StringComparer.Ordinal);
 
-    /// <summary>容器默认库（postgres:16 镜像下即镜像自举库）的连接串。</summary>
-    public static string ContainerConnectionString => Container.Value.GetConnectionString();
+    /// <summary>临时测试实例上用于创建程序集库的管理连接。</summary>
+    public static string ContainerConnectionString => string.IsNullOrWhiteSpace(DedicatedTestServer)
+        ? Container.Value.GetConnectionString()
+        : DedicatedTestServer;
 
     /// <summary>
     /// 最近一次 <see cref="TrySetHostOverrideEnvVar"/> 的失败原因（成功为 null）。
@@ -138,11 +152,11 @@ public static class AbpAdminTestPg
 
     private static string DatabaseName(Assembly assembly)
     {
-        // PG 库名上限 63 字节；abpadmin_ 前缀 + 程序集名（非字母数字折叠成 _、截断）足够区分且可读。
-        // 截断碰撞由 GetDatabase 的守卫显式抛错兜底。
+        // PostgreSQL 标识符最多 63 字节；GetDatabase 还会检查程序集名截断冲突。
         var sanitized = (assembly.GetName().Name ?? "tests").ToLowerInvariant();
         sanitized = new string(sanitized.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
-        return ("abpadmin_" + sanitized)[..Math.Min(63, ("abpadmin_" + sanitized).Length)];
+        var name = DatabasePrefix + sanitized;
+        return name[..Math.Min(63, name.Length)];
     }
 
     private static string ConnectionStringTo(string database)
@@ -164,7 +178,7 @@ public static class AbpAdminTestPg
         {
             command.ExecuteNonQuery();
         }
-        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.DuplicateDatabase)
+        catch (PostgresException e) when (string.IsNullOrWhiteSpace(DedicatedTestServer) && e.SqlState == PostgresErrorCodes.DuplicateDatabase)
         {
             // 同进程重复建库防御（正常不会走到；不同进程各有容器，不会撞名）
         }
@@ -172,10 +186,6 @@ public static class AbpAdminTestPg
 
     private static PostgreSqlContainer StartContainer()
     {
-        // 与框架 EF 模块同款 Npgsql 兼容开关：本类可能在任何模块接线之前建连接/建库，
-        // 先钉住进程级开关，保证测试与运行时 timestamp 语义一致
-        AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
-
         var image = Environment.GetEnvironmentVariable("ABPADMIN_TEST_PG_IMAGE");
         var container = new PostgreSqlBuilder(string.IsNullOrWhiteSpace(image) ? DefaultImage : image!)
             .Build();
