@@ -1,7 +1,10 @@
 using System;
 using System.Linq;
 using System.Security.Claims;
+using System.Text.Json;
 using System.Threading.Tasks;
+using AbpAdmin.Gdpr.Providers;
+using AbpAdmin.Identity;
 using AbpAdmin.RateLimiting;
 using Microsoft.Extensions.Options;
 using Shouldly;
@@ -9,6 +12,7 @@ using Volo.Abp;
 using Volo.Abp.Application.Dtos;
 using Volo.Abp.Auditing;
 using Volo.Abp.Caching;
+using Volo.Abp.Data;
 using Volo.Abp.Domain.Entities;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Identity;
@@ -352,6 +356,42 @@ public abstract class GdprRequestAppServiceTests<TStartupModule> : AbpAdminAppli
         {
             var user = await _userManager.FindByIdAsync(testUserId.ToString());
             user.ShouldBeNull();
+        });
+    }
+
+    [Fact]
+    public async Task Identity_nickname_is_exported_and_cleared_from_the_soft_deleted_user()
+    {
+        const string nickname = "Display name for GDPR";
+        const string userName = "gdpr-test-nickname";
+        const string email = "gdpr-nickname@test.com";
+        const string password = "Test@123456";
+        var userId = await CreateTestUserAsync(userName, email, password);
+
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var user = await _userManager.GetByIdAsync(userId);
+            user.SetProperty(UserNickname.PropertyName, nickname);
+            (await _userManager.UpdateAsync(user)).Succeeded.ShouldBeTrue();
+        });
+
+        using (ChangeCurrentUser(userId, userName, email))
+        {
+            var request = await _gdprRequestAppService.CreateAsync();
+            var data = await WithUnitOfWorkAsync(() => _gdprInfoRepository.GetAsync(
+                info => info.RequestId == request.Id && info.Provider == IdentityGdprDataProvider.ProviderName));
+            using var json = JsonDocument.Parse(data.Data);
+            json.RootElement.GetProperty("nickname").GetString().ShouldBe(nickname);
+
+            await _gdprRequestAppService.DeleteCurrentUserAccountAsync(new DeleteAccountInput { Password = password });
+        }
+
+        using var includeDeleted = GetRequiredService<IDataFilter<ISoftDelete>>().Disable();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var deletedUser = await _userManager.GetByIdAsync(userId);
+            deletedUser.IsDeleted.ShouldBeTrue();
+            deletedUser.GetProperty<string>(UserNickname.PropertyName).ShouldBeNull();
         });
     }
 

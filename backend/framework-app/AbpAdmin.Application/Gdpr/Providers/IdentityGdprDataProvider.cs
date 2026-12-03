@@ -1,6 +1,8 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using AbpAdmin.Identity;
+using Volo.Abp.Data;
 using Volo.Abp.DependencyInjection;
 using Volo.Abp.EventBus.Distributed;
 using Volo.Abp.Identity;
@@ -61,6 +63,7 @@ public class IdentityGdprDataProvider :
             user.Email,
             user.Name,
             user.Surname,
+            Nickname = user.GetProperty<string>(UserNickname.PropertyName),
             user.PhoneNumber,
             user.IsActive,
             user.EmailConfirmed,

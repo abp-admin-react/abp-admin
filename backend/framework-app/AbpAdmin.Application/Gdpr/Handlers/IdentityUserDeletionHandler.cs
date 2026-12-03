@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using AbpAdmin.Identity;
 using AbpAdmin.Imaging;
 using AbpAdmin.Profile;
 using Microsoft.Extensions.Options;
@@ -62,6 +63,11 @@ public class IdentityUserDeletionHandler :
 
         // 第一步：匿名化个人字段（通过 UserManager 保证规范化字段同步更新）
         var anonymized = $"deleted-{user.Id:N}";
+        if (user.HasProperty(UserNickname.PropertyName))
+        {
+            // EF uses the explicit null to clear the mapped column as well as the extra property.
+            user.SetProperty(UserNickname.PropertyName, null);
+        }
         CheckIdentityResult(await _userManager.SetUserNameAsync(user, anonymized));
         CheckIdentityResult(await _userManager.SetEmailAsync(user, $"{anonymized}@invalid.local"));
         user.Name = null;
