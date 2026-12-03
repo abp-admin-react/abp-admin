@@ -241,6 +241,23 @@ public class ManualAdjustTests : LedgerScenarioTestBase
     }
 
     [Fact]
+    public async Task ApproveOwn_Does_Not_Grant_Either_Review_Action_On_The_Applicants_Pending_Adjustment()
+    {
+        using (As(TestUsers.ApplicantWithApproveOwnOnly))
+        {
+            var id = (await Adjust.CreateAsync(Draft())).Id;
+            await Adjust.SubmitAsync(id);
+            (await Should.ThrowAsync<BusinessException>(() => Adjust.ApproveAsync(id))).Code
+                .ShouldBe(FinanceErrorCodes.AdjustApproveDenied);
+            (await Should.ThrowAsync<BusinessException>(() => Adjust.RejectAsync(id, new RejectFinManualAdjustInput { RejectReason = "自驳" }))).Code
+                .ShouldBe(FinanceErrorCodes.AdjustRejectDenied);
+            var pending = await Adjust.GetAsync(id);
+            pending.Status.ShouldBe(FinManualAdjustStatus.Pending);
+            pending.VoucherId.ShouldBeNull();
+        }
+    }
+
+    [Fact]
     public async Task Self_Approve_And_Self_Reject_Succeed_With_ApproveOwn()
     {
         Guid approveId, rejectId;

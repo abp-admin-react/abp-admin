@@ -40,7 +40,7 @@ public static class FinancePermissions
         public const string Reject = Default + ".Reject";
         public const string Reverse = Default + ".Reverse";
 
-        /// <summary>审批/驳回 applicantId==当前用户 的单据时额外要求；默认不授予任何角色。</summary>
+        /// <summary>审批或驳回本人提交的单据时额外要求。</summary>
         public const string ApproveOwn = Default + ".ApproveOwn";
     }
 

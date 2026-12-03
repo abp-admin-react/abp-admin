@@ -1,5 +1,6 @@
 
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Ledger.Integration.Contracts;
 using AbpAdmin.Ledger.Services;
@@ -91,6 +92,28 @@ public class ReconcileAndBizDocTests : LedgerScenarioTestBase
             });
             list.Items.ShouldAllBe(i => i.AgentId == agent);
             list.TotalCount.ShouldBe(1);
+        }
+    }
+
+    [Fact]
+    public async Task BizDoc_Only_Restricts_Readers_With_Agent_Scope_And_Without_All_Scope()
+    {
+        await Ledger.PostAsync(new FinanceBizEvent(FinanceBizTypes.DemoCommission, "SCOPE-A",
+            FinanceBizTypes.Phases.Accrue, Cny, 3m, AgentId: TestUsers.Agent));
+        var other = Guid.NewGuid();
+        await Ledger.PostAsync(new FinanceBizEvent(FinanceBizTypes.DemoCommission, "SCOPE-B",
+            FinanceBizTypes.Phases.Accrue, Cny, 4m, AgentId: other));
+
+        // Current grants: neither, Agent only, All only, and both. Every actor has BizDoc.View.
+        foreach (var (reader, expectedCount) in new[]
+        {
+            (TestUsers.AccountantA, 2), (TestUsers.Agent, 1), (TestUsers.Admin, 2), (TestUsers.AgentWithAllData, 2)
+        })
+        {
+            using var principal = As(reader);
+            var result = await GetRequiredService<FinBizDocAppService>().GetListAsync(new FinBizDocListInput());
+            result.TotalCount.ShouldBe(expectedCount, $"reader: {reader}");
+            result.Items.Any(row => row.AgentId == other).ShouldBe(expectedCount == 2);
         }
     }
 

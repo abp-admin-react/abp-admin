@@ -146,11 +146,12 @@ describe('用户余额调账', () => {
     mocks.getUser.mockResolvedValue({
       id: userId,
       userName: 'target-user',
+      extraProperties: { Nickname: '同名用户' },
       email: 'target@example.test',
     });
     render(page());
     expect(
-      await screen.findByText('调整对象：target-user（target@example.test）'),
+      await screen.findByText('调整对象：同名用户 (target@example.test)'),
     ).toBeTruthy();
     const userField = screen.getByLabelText('用户 ID');
     expect(userField).toBeDisabled();

@@ -19,11 +19,7 @@ public class FinancePermissionDefinitionProvider : PermissionDefinitionProvider
         var voucherView = group.AddPermission(FinancePermissions.Voucher.View, L("Permission:Finance.Voucher.View"));
         voucherView.AddChild(FinancePermissions.Voucher.Reverse, L("Permission:Finance.Voucher.Reverse"));
 
-        // 职责分离全部走权限配置，代码不按角色写死。
-        // 默认角色授予（与定稿 §5.2 / LedgerTestModule.TestUsers 一致，生产在角色权限页配置）：
-        //   fin_accountant = Create+Submit+Approve+Reject+Reverse（无 ApproveOwn）
-        //   fin_boss       = Approve+Reject（无 Create/Submit/Reverse/ApproveOwn）
-        //   ApproveOwn 默认不授任何人；自批缺权 → SelfApproveNotAllowed
+        // ApproveOwn 仅作为本人待审单的附加条件，普通审批和驳回仍各有独立权限。
         group.AddPermission(FinancePermissions.Adjust.Create, L("Permission:Finance.Adjust.Create"));
         group.AddPermission(FinancePermissions.Adjust.Submit, L("Permission:Finance.Adjust.Submit"));
         group.AddPermission(FinancePermissions.Adjust.Approve, L("Permission:Finance.Adjust.Approve"));

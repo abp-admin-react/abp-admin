@@ -22,7 +22,7 @@ namespace AbpAdmin.Ledger.Services;
 
 /// <summary>
 /// 人工调账（定稿 §5.1）：建/提交/审批/驳回/冲销各看各的权限码（Finance.Adjust.*），不按角色写死；
-/// 审批/驳回自己提交的单据额外要求 Finance.Adjust.ApproveOwn（默认不授予）。
+/// 审批或驳回自己提交的单据额外要求 Finance.Adjust.ApproveOwn。
 /// 五态：Draft→Pending→Rejected/Posted；Rejected→Draft（reopen）；Posted→Reversed。
 /// 改/删/提交/重拟只能由申请人做；审批通过在同一事务里过 manual-adjust/post 凭证。
 /// </summary>
@@ -195,7 +195,7 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
 
     /// <summary>
     /// Pending → Posted：同事务过 manual-adjust/post 凭证。需 Finance.Adjust.Approve；
-    /// 自批另需 ApproveOwn，否则 403 SelfApproveNotAllowed（非 SelfApproveForbidden）。
+    /// 自批另需 ApproveOwn；拒绝时记录内部原因并返回 HTTP 403。
     /// </summary>
     public virtual async Task<FinManualAdjustDto> ApproveAsync(Guid id)
     {
@@ -240,9 +240,7 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
     }
 
     /// <summary>
-    /// Posted → Reversed：红冲调账凭证（Finance.Adjust.Reverse）。有意不走 LoadForAuditAsync 的
-    /// 自批闸门：冲销与审批是两个独立权限（默认授权下 fin_accountant 同时持 Approve+Reverse，
-    /// 可冲销自己批过的单；fin_boss 仅 Approve+Reject），设计见定稿 §5.2。
+    /// Posted → Reversed：凭 Finance.Adjust.Reverse 红冲原调账凭证。
     /// </summary>
     public virtual async Task<FinManualAdjustDto> ReverseAsync(Guid id)
     {
@@ -257,10 +255,6 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         return await MapAsync(adjust);
     }
 
-    /// <summary>
-    /// 审批/驳回共用：需对应权限 + Pending；申请人==审批人时必须另有 ApproveOwn，
-    /// 否则抛 AdjustSelfApproveNotAllowed（403；勿与已废弃的 SelfApproveForbidden 混淆）。
-    /// </summary>
     private async Task CheckNewManualAdjustAsync()
     {
         if (!(await _moduleStates.GetAsync()).IsEnabled(DeploymentModuleIds.Finance))
@@ -270,6 +264,7 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         }
     }
 
+    /// <summary>审批和驳回都要求待审状态；处理本人申请还需额外的自审权限。</summary>
     private async Task<(FinManualAdjust Adjust, Guid Auditor)> LoadForAuditAsync(Guid id, string deniedCode, string permission)
     {
         await RequireAnyAsync(deniedCode, permission);
@@ -279,7 +274,9 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         if (adjust.ApplicantId == auditor
             && !await AuthorizationService.IsGrantedAsync(FinancePermissions.Adjust.ApproveOwn))
         {
-            _logger.LogWarning("Adjust self-approve blocked. AdjustId={AdjustId} AuditorId={AuditorId} Code={Code}", id, auditor, FinanceErrorCodes.AdjustSelfApproveNotAllowed);
+            _logger.LogWarning(
+                "Manual adjustment self-review denied. AdjustId={AdjustId} AuditorId={AuditorId} Permission={Permission} Code={Code}",
+                id, auditor, permission, FinanceErrorCodes.AdjustSelfApproveNotAllowed);
             throw new BusinessException(FinanceErrorCodes.AdjustSelfApproveNotAllowed).WithData("AdjustId", id);
         }
 

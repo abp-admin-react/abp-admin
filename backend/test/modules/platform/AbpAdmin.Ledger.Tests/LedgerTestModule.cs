@@ -101,12 +101,14 @@ public static class TestUsers
     public static readonly Guid Nobody = Guid.Parse("e0000000-0000-0000-0000-00000000000e");
     /// <summary>会计权限 + Finance.Adjust.ApproveOwn（老板在角色页勾上自批）。</summary>
     public static readonly Guid AccountantSelfApprover = Guid.Parse("f0000000-0000-0000-0000-00000000000f");
+    public static readonly Guid ApplicantWithApproveOwnOnly = Guid.Parse("f1000000-0000-0000-0000-0000000000f1");
     /// <summary>老板权限 + Finance.Adjust.Create（老板给自己勾上建单）。</summary>
     public static readonly Guid BossWithCreate = Guid.Parse("c1000000-0000-0000-0000-0000000000c1");
     /// <summary>边界组合：Ledger.View + Scope.Agent（无 Scope.All）——读路径切片的受测主体。</summary>
     public static readonly Guid AgentWithLedgerView = Guid.Parse("d2000000-0000-0000-0000-0000000000d2");
     /// <summary>切片 + Reconcile.Run：验证 Run 面对切片持有者 fail-closed（NV-02 残余收口）。</summary>
     public static readonly Guid AgentWithRun = Guid.Parse("d3000000-0000-0000-0000-0000000000d3");
+    public static readonly Guid AgentWithAllData = Guid.Parse("d4000000-0000-0000-0000-0000000000d4");
 
     /// <summary>读路径切片受测权限组 = 会计的 Ledger.View + 代理的 Scope.Agent。</summary>
     public static readonly string[] AgentWithLedgerViewPerms =
@@ -156,9 +158,11 @@ public class TestPermissionChecker : IPermissionChecker
         [TestUsers.Agent] = TestUsers.AgentPerms.ToHashSet(),
         [TestUsers.Nobody] = new HashSet<string>(),
         [TestUsers.AccountantSelfApprover] = TestUsers.Accountant.Append(FinancePermissions.Adjust.ApproveOwn).ToHashSet(),
+        [TestUsers.ApplicantWithApproveOwnOnly] = [FinancePermissions.Adjust.Create, FinancePermissions.Adjust.Submit, FinancePermissions.Adjust.ApproveOwn],
         [TestUsers.BossWithCreate] = TestUsers.BossPerms.Append(FinancePermissions.Adjust.Create).ToHashSet(),
         [TestUsers.AgentWithLedgerView] = TestUsers.AgentWithLedgerViewPerms.ToHashSet(),
         [TestUsers.AgentWithRun] = TestUsers.AgentWithRunPerms.ToHashSet(),
+        [TestUsers.AgentWithAllData] = TestUsers.AgentPerms.Append(FinancePermissions.Scope.All).ToHashSet(),
     };
 
     private readonly ICurrentPrincipalAccessor _principalAccessor;
@@ -178,7 +182,7 @@ public class TestPermissionChecker : IPermissionChecker
             return Task.FromResult(false);
         }
 
-        // Scope.Agent 是「收窄」权限：只给代理，管理员默认不带（否则会被强制按自己过滤）
+        // 测试管理员持 Scope.All，便于单独覆盖全量数据权限。
         if (id == TestUsers.Admin)
         {
             return Task.FromResult(name != FinancePermissions.Scope.Agent && name != FinancePermissions.Adjust.ApproveOwn);

@@ -4,7 +4,11 @@ using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Domain.ClientErrors;
 using AbpAdmin.Imaging;
+using AbpAdmin.Ledger.Integration.Contracts;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
+using Volo.Abp;
 using Xunit;
 
 namespace AbpAdmin.ClientErrors;
@@ -30,6 +34,28 @@ namespace AbpAdmin.ClientErrors;
 /// </remarks>
 public class ClientErrorCompatibilityTests
 {
+    [RequiresHostDatabaseFact]
+    public async Task Manual_Adjustment_Self_Review_Denial_Projects_A_Public_403()
+    {
+        var app = await HostTestBed.HostTask;
+        using var scope = app.Services.CreateScope();
+        var projector = scope.ServiceProvider.GetRequiredService<IClientErrorHttpProjector>();
+        var rejection = new BusinessException(FinanceErrorCodes.AdjustSelfApproveNotAllowed)
+            .WithData("AdjustId", Guid.NewGuid());
+        var projection = await projector.ProjectAsync(new ClientErrorHttpProjectionContext
+        {
+            HttpContext = new DefaultHttpContext { RequestServices = scope.ServiceProvider },
+            EffectiveAudience = ClientErrorAudience.Public,
+            Exception = rejection
+        });
+
+        projection.ShouldNotBeNull();
+        projection.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        projection.Body.Kind.ShouldBe(PublicErrorKind.Forbidden);
+        projection.Body.PublicCode.ShouldBe(ClientErrorCodes.Forbidden);
+        projection.Body.Data.ContainsKey("AdjustId").ShouldBeFalse();
+    }
+
     /// <summary>
     /// 验证图片繁忙异常的 RetryAfterSeconds 属性被正确初始化。
     /// 测试 AbpAdminImageProcessingBusyException 的构造函数行为。

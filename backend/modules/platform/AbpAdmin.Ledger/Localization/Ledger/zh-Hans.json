@@ -1,6 +1,15 @@
 {
   "culture": "zh-Hans",
   "texts": {
+    "Usage:ManualAdjustments": "手工调账",
+    "Usage:Reconciliation": "账务对账",
+    "Usage:ApproveOwn": "持有相应审批权限时，可批准或驳回本人提交的待审调账单。",
+    "Usage:Run": "在账务对账页发起试算核对，还需查看账本权限和当前租户的全量对账数据范围。",
+    "Usage:DataScope": "财务数据范围",
+    "Usage:Agent": "账簿和凭证查询限本人代理数据，平台汇总与对账受限。保留查询权时，撤销唯一的代理限制可能扩大可见范围；全量数据权限优先。",
+    "Usage:All": "持有查询权时，覆盖代理数据限制，允许查询当前租户上下文中的全量财务数据。",
+    "Usage:ExportCompatibility": "账本导出兼容权限",
+    "Usage:Export": "保留此键供已接入的扩展核查和撤销授权。当前框架没有使用它的账本导出页面或接口。",
     "Permission:Finance": "财务",
     "Permission:Finance.Ledger.View": "查看账本",
     "Permission:Finance.Ledger.Export": "导出账本",

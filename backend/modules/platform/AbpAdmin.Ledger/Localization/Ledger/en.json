@@ -1,6 +1,15 @@
 {
   "culture": "en",
   "texts": {
+    "Usage:ManualAdjustments": "Manual adjustments",
+    "Usage:Reconciliation": "Ledger reconciliation",
+    "Usage:ApproveOwn": "Allows approval or rejection of one's own pending manual adjustments when the corresponding review permission is also granted.",
+    "Usage:Run": "Starts a reconciliation run. Viewing the ledger and access to unscoped reconciliation data are also required.",
+    "Usage:DataScope": "Financial data scope",
+    "Usage:Agent": "Restricts ledger and voucher queries to the current agent and limits access to aggregate reports and reconciliation. Removing the only agent restriction can broaden existing read access. Full data access takes precedence.",
+    "Usage:All": "Overrides the agent restriction on authorized financial queries within the current tenant context.",
+    "Usage:ExportCompatibility": "Legacy ledger export permission",
+    "Usage:Export": "Retained so existing grants used by extensions can be reviewed and revoked. No built-in ledger export page or endpoint uses this permission.",
     "Permission:Finance": "Finance",
     "Permission:Finance.Ledger.View": "View ledger",
     "Permission:Finance.Ledger.Export": "Export ledger",

@@ -1,4 +1,5 @@
 import { request } from '@umijs/max';
+import type { AppInitialState } from '@/app';
 import { type GridQuery, postGridQuery } from './gridQuery';
 import { STORAGE_KEYS } from './storageKeys';
 /**
@@ -19,7 +20,7 @@ import { STORAGE_KEYS } from './storageKeys';
  * - 错误码在 `error.code`，附加数据在 `error.data`（Code / ParentId / Id / Field…）。
  * - 科目 NotFound：认 `Finance:AccountNotFound` 与兼容态 `Finance:Account:NotFound`。
  * - 调账五态：Draft → Pending → Posted|Rejected；Posted → Reversed；术语与 ADJUST_STATUS_LABEL 一致。
- * - 自批禁止：真码 `Finance:Adjust:SelfApproveNotAllowed`（403）；Legacy 仅兼容旧 mock。
+ * - 本人调账缺少自审权限时，公开响应为 HTTP 403 / `Client:Forbidden`，页面显示服务端的权限不足提示。
  */
 
 export type PagedResultDto<T> = { totalCount: number; items: T[] };
@@ -256,12 +257,12 @@ export const API = {
 } as const;
 
 /**
- * 与后端 `FinanceErrorCodes` 对齐的错误码常量（取自响应 `error.code`）。
+ * 财务模块和本地 mock 的错误码。服务端可将内部错误投影为公开码。
  * 展示文案走 `accountErrorText` / `financeErrorText`，页面不要直接把码弹给用户。
  * 后端若改码：先改这里再改映射函数；A2 NotFound 两种码都要继续认。
  */
 export const FINANCE_ERROR = {
-  /** 自批禁止（现行真码，通常 HTTP 403）；旧 SelfApproveForbidden 码后端已废弃不再发 */
+  /** 兼容旧响应中的自审拒绝码。 */
   SelfApproveForbidden: 'Finance:Adjust:SelfApproveNotAllowed',
   SubmitDenied: 'Finance:Adjust:SubmitDenied',
   RejectDenied: 'Finance:Adjust:RejectDenied',
@@ -842,8 +843,7 @@ function abpError(code: string, message: string, status = 400): never {
 }
 
 /**
- * 错误码 → 中文提示。码以后端 FinanceErrorCodes 为准（error.code）；
- * 自批是 Finance:Adjust:SelfApproveNotAllowed（403）。
+ * 映射明确的业务码。公开的 Client:Forbidden 有多种原因，沿用服务端文案。
  */
 function mapFinanceErrorMessage(code?: string, fallback?: string) {
   switch (code) {
@@ -1490,22 +1490,12 @@ function fromLiveAdjust(raw: Record<string, unknown>): FinManualAdjustDto {
   };
 }
 
-export async function createAdjust(
-  input: CreateUpdateFinManualAdjustInput & {
-    summary?: string;
-    lines?: FinManualAdjustDto['lines'];
-    applicantId?: string;
-    applicantName?: string;
-  },
-): Promise<FinManualAdjustDto> {
-  if (!isMock()) {
-    const raw = await livePost<Record<string, unknown>>(
-      API.manualAdjust,
-      toLiveAdjustBody(input),
-      ADJUST_REQ,
-    );
-    return fromLiveAdjust(raw);
-  }
+type DemoActor = { id: string; name: string };
+
+function createDemoAdjust(
+  input: CreateUpdateFinManualAdjustInput,
+  applicant: DemoActor,
+) {
   const debitCode =
     input.debitAccountCode || input.lines?.[0]?.accountCode || '1002';
   const creditCode =
@@ -1518,8 +1508,8 @@ export async function createAdjust(
     amount: input.amount,
     currency: input.currency || 'CNY',
     summary: reason,
-    applicantId: input.applicantId || MOCK_FINANCE_USER_ID,
-    applicantName: input.applicantName || 'accountant',
+    applicantId: applicant.id,
+    applicantName: applicant.name,
     creationTime: new Date().toISOString(),
     lines: input.lines || [
       {
@@ -1612,33 +1602,44 @@ export async function submitAdjust(id: string): Promise<FinManualAdjustDto> {
   return mockAdjusts[i];
 }
 
-export async function approveAdjust(
-  id: string,
-  auditor: { id: string; name: string },
-): Promise<FinManualAdjustDto> {
-  if (!isMock()) {
-    const raw = await livePost<Record<string, unknown>>(
-      `${API.manualAdjust}/${id}/approve`,
-      undefined,
-      ADJUST_REQ,
+const liveAdjustmentClient = {
+  async create(input: CreateUpdateFinManualAdjustInput) {
+    return fromLiveAdjust(
+      await livePost<Record<string, unknown>>(
+        API.manualAdjust,
+        toLiveAdjustBody(input),
+        ADJUST_REQ,
+      ),
     );
-    return fromLiveAdjust(raw);
-  }
-  const i = findAdjust(id);
+  },
+  async approve(id: string) {
+    return fromLiveAdjust(
+      await livePost<Record<string, unknown>>(
+        `${API.manualAdjust}/${id}/approve`,
+        undefined,
+        ADJUST_REQ,
+      ),
+    );
+  },
+  async reject(id: string, rejectReason: string) {
+    return fromLiveAdjust(
+      await livePost<Record<string, unknown>>(
+        `${API.manualAdjust}/${id}/reject`,
+        { rejectReason },
+        ADJUST_REQ,
+      ),
+    );
+  },
+};
+
+const demoAdjustmentDenialCodes = {
+  Create: FINANCE_ERROR.CreateDenied,
+  Approve: FINANCE_ERROR.ApproveDenied,
+  Reject: FINANCE_ERROR.RejectDenied,
+};
+
+function postDemoAdjustment(i: number, auditor: DemoActor) {
   const cur = mockAdjusts[i];
-  if (cur.status !== 'Pending') {
-    abpError(
-      FINANCE_ERROR.InvalidStatus,
-      mapFinanceErrorMessage(FINANCE_ERROR.InvalidStatus),
-    );
-  }
-  if (cur.applicantId === auditor.id) {
-    abpError(
-      FINANCE_ERROR.SelfApproveForbidden,
-      mapFinanceErrorMessage(FINANCE_ERROR.SelfApproveForbidden),
-      403,
-    );
-  }
   const voucher: FinVoucherDto = {
     id: uid('v'),
     voucherNo: `V-ADJ-${cur.adjustNo}`,
@@ -1673,48 +1674,70 @@ export async function approveAdjust(
   return mockAdjusts[i];
 }
 
-export async function rejectAdjust(
-  id: string,
-  auditor: { id: string; name: string },
-  rejectReason: string,
-): Promise<FinManualAdjustDto> {
-  if (!isMock()) {
-    const raw = await livePost<Record<string, unknown>>(
-      `${API.manualAdjust}/${id}/reject`,
-      { rejectReason },
-      ADJUST_REQ,
-    );
-    return fromLiveAdjust(raw);
-  }
-  if (!rejectReason?.trim()) {
-    abpError(
-      FINANCE_ERROR.RejectReasonRequired,
-      mapFinanceErrorMessage(FINANCE_ERROR.RejectReasonRequired),
-    );
-  }
-  const i = findAdjust(id);
-  const cur = mockAdjusts[i];
-  if (cur.status !== 'Pending') {
-    abpError(
-      FINANCE_ERROR.InvalidStatus,
-      mapFinanceErrorMessage(FINANCE_ERROR.InvalidStatus),
-    );
-  }
-  if (cur.applicantId === auditor.id) {
-    abpError(
-      FINANCE_ERROR.SelfApproveForbidden,
-      mapFinanceErrorMessage(FINANCE_ERROR.SelfApproveForbidden),
-      403,
-    );
-  }
-  mockAdjusts[i] = {
-    ...cur,
-    status: 'Rejected',
-    auditorId: auditor.id,
-    auditorName: auditor.name,
-    rejectReason: rejectReason.trim(),
+/** 真实接口由服务端识别操作人；演示单据使用当前会话身份和已授予权限。 */
+export function getAdjustmentClient(
+  session: Pick<AppInitialState, 'currentUser' | 'grantedPolicies'> | undefined,
+): typeof liveAdjustmentClient {
+  if (!isMock()) return liveAdjustmentClient;
+  const actor = {
+    id: resolveFinanceUserId(session?.currentUser),
+    name:
+      session?.currentUser?.name ||
+      session?.currentUser?.userName ||
+      '当前用户',
   };
-  return mockAdjusts[i];
+  const policies = session?.grantedPolicies;
+  function requireDemoAction(action: keyof typeof demoAdjustmentDenialCodes) {
+    if (policies?.[`Finance.Adjust.${action}`] === true) return;
+    const code = demoAdjustmentDenialCodes[action];
+    abpError(code, mapFinanceErrorMessage(code), 403);
+  }
+
+  function pendingForReview(id: string, action: 'Approve' | 'Reject') {
+    requireDemoAction(action);
+    const i = findAdjust(id);
+    const adjustment = mockAdjusts[i];
+    if (adjustment.status !== 'Pending') {
+      abpError(
+        FINANCE_ERROR.InvalidStatus,
+        mapFinanceErrorMessage(FINANCE_ERROR.InvalidStatus),
+      );
+    }
+    if (
+      adjustment.applicantId === actor.id &&
+      policies?.['Finance.Adjust.ApproveOwn'] !== true
+    ) {
+      abpError('Client:Forbidden', '没有权限执行此操作。', 403);
+    }
+    return i;
+  }
+  return {
+    async create(input) {
+      requireDemoAction('Create');
+      return createDemoAdjust(input, actor);
+    },
+    async approve(id) {
+      return postDemoAdjustment(pendingForReview(id, 'Approve'), actor);
+    },
+    async reject(id, rejectReason) {
+      const reason = rejectReason.trim();
+      if (!reason) {
+        abpError(
+          FINANCE_ERROR.RejectReasonRequired,
+          mapFinanceErrorMessage(FINANCE_ERROR.RejectReasonRequired),
+        );
+      }
+      const i = pendingForReview(id, 'Reject');
+      mockAdjusts[i] = {
+        ...mockAdjusts[i],
+        status: 'Rejected',
+        auditorId: actor.id,
+        auditorName: actor.name,
+        rejectReason: reason,
+      };
+      return mockAdjusts[i];
+    },
+  };
 }
 
 /**

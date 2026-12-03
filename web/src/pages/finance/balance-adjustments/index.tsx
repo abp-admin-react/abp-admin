@@ -32,6 +32,7 @@ import {
 import { businessGridQueries, gridScope } from '@/abp/businessGrid';
 import type { GridQuery } from '@/abp/gridQuery';
 import { getUser, type IdentityUserDto } from '@/abp/identity';
+import { userOptionLabel } from '@/abp/userNickname';
 import {
   toGridColumns,
   useSearchableRemoteGrid,
@@ -368,8 +369,7 @@ export default function BalanceAdjustmentsPage() {
         )}
         {targetUser && targetUser.id === targetUserId && (
           <Typography.Paragraph>
-            调整对象：{targetUser.userName}
-            {targetUser.email ? `（${targetUser.email}）` : ''}
+            调整对象：{userOptionLabel(targetUser)}
           </Typography.Paragraph>
         )}
         <ProFormText
