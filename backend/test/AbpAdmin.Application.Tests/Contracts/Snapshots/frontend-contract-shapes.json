@@ -1283,6 +1283,10 @@
         "type": "string",
         "nullable": false
       },
+      "ConfirmAddress": {
+        "type": "string",
+        "nullable": true
+      },
       "NetworkId": {
         "type": "Guid?",
         "nullable": true
