@@ -35,7 +35,7 @@ import {
   RuntimeStatus,
   VersionDropdown,
 } from '@/components';
-import renderPinnedSidebarMenu from '@/components/PinnedSidebarMenu';
+import renderSidebarMenu from '@/components/PinnedSidebarMenu';
 import { ModuleAvailabilityContext } from '@/hooks/useModuleAvailability';
 import { queryClient } from '@/queryClient';
 import { setNotificationInstance } from '@/requestErrorConfig';
@@ -263,7 +263,8 @@ export const layout: RunTimeLayoutConfig = ({
     },
     menuDataRender: (items) =>
       items.filter((item) => item.runtimeMenu || item.path === '/welcome'),
-    menuContentRender: pinSidebarMenus ? renderPinnedSidebarMenu : undefined,
+    menuContentRender: (_, defaultMenu) =>
+      renderSidebarMenu(defaultMenu, pinSidebarMenus),
     // 目录无路由，面包屑只剩当前页时仍用它显示页头标题。
     breadcrumbProps: { minLength: 1 },
     menuItemRender: (item, dom) => {
