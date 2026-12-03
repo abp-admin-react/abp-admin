@@ -129,6 +129,7 @@ services:
       # 后端自身不再对外。与 migrator 的回调地址种入值同源（WEB_PUBLIC_URL）
       AuthServer__Authority: ${WEB_PUBLIC_URL:-http://localhost:8000}
       App__SelfUrl: ${WEB_PUBLIC_URL:-http://localhost:8000}
+      App__SpaUrl: ${WEB_PUBLIC_URL:-http://localhost:8000}
       # 创建租户时 Host 也会执行 OIDC 种子，需要沿用迁移器的回调地址。
       OpenIddict__Applications__AbpAdmin_App__RootUrl: ${WEB_PUBLIC_URL:-http://localhost:8000}
       OpenIddict__Applications__AbpAdmin_Swagger__RootUrl: ${WEB_PUBLIC_URL:-http://localhost:8000}
@@ -152,9 +153,7 @@ services:
       # （对外入口只暴露业务路径）。确需经前端访问 Swagger：给本服务加
       # App__EnableSwaggerInProduction=true 并在 web/nginx.conf + web/config/proxy.ts
       # 的路径清单同步加 /swagger/（两处都要）
-      # 租户子域名通配回调（*.localhost:8000）在非 Development 环境默认关闭（安全默认，
-      # 见 AbpAdminHttpApiHostModule 的 EnableWildcardDomainSupport 门控）；本地体验栈
-      # 需要租户子域名登录，显式打开
+      # 本地体验栈允许 *.localhost 租户回调，协议和端口取自上面的 SPA 客户端原点。
       App__EnableWildcardDomainSupport: "true"
       # 迁移已由 migrator 完成；宿主自迁移开关关掉（多实例生产姿势）。想让 host 单独
       # 自给自足（不跑 migrator）：删掉本键与 depends_on.migrator 段即可，默认值会自己建表

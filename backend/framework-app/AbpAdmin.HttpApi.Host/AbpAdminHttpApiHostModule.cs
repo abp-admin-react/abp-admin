@@ -170,21 +170,8 @@ public class AbpAdminHttpApiHostModule : AbpModule
             options.SelectAccountPage = "/Account/SelectAccount";
         });
 
-        // 租户子域名通配回调（*.localhost:8000）默认只在开发环境启用；
-        // 通配域会把 redirect_uri 的接受面扩大到任意子域，生产回调白名单必须精确匹配。
-        // 本地 compose 体验栈需要租户子域名登录，经 App:EnableWildcardDomainSupport=true 显式打开。
-        if (hostingEnvironment.IsDevelopment() ||
-            configuration.GetValue<bool>("App:EnableWildcardDomainSupport"))
-        {
-            PreConfigure<AbpOpenIddictWildcardDomainOptions>(options =>
-            {
-                options.EnableWildcardDomainSupport = true;
-                options.WildcardDomainsFormat.Add("http://{0}.localhost:8000");
-                options.WildcardDomainsFormat.Add("https://{0}.localhost:8000");
-                options.WildcardDomainsFormat.Add("http://{0}.localhost:8000/user/callback");
-                options.WildcardDomainsFormat.Add("http://{0}.localhost:8000/user/login");
-            });
-        }
+        PreConfigure<AbpOpenIddictWildcardDomainOptions>(options =>
+            ConfigureLocalTenantCallbacks(options, configuration, hostingEnvironment.IsDevelopment()));
 
         // 注册无密码登录与模拟登录扩展授权类型；LinkAccounts: 关联账号切换
         PreConfigure<OpenIddictServerBuilder>(serverBuilder =>
@@ -901,12 +888,50 @@ public class AbpAdminHttpApiHostModule : AbpModule
         });
     }
 
+    internal static void ConfigureLocalTenantCallbacks(
+        AbpOpenIddictWildcardDomainOptions options, IConfiguration configuration, bool isDevelopment)
+    {
+        if (!isDevelopment && !configuration.GetValue<bool>("App:EnableWildcardDomainSupport"))
+        {
+            return;
+        }
+
+        // OIDC 种子与租户回调共用 SPA 原点。独立开发服务器还可使用配置的租户子域模板。
+        var origins = new HashSet<string>(StringComparer.Ordinal);
+        AddLoopbackOrigin(configuration["OpenIddict:Applications:AbpAdmin_App:RootUrl"]);
+        if (isDevelopment && configuration["App:SpaUrl"] is { } template &&
+            template.Contains("://{0}.localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            AddLoopbackOrigin(template.Replace("://{0}.", "://", StringComparison.Ordinal));
+        }
+
+        foreach (var origin in origins)
+        {
+            options.EnableWildcardDomainSupport = true;
+            options.WildcardDomainsFormat.Add(origin);
+            options.WildcardDomainsFormat.Add(origin + "/user/callback");
+            options.WildcardDomainsFormat.Add(origin + "/user/login");
+        }
+
+        void AddLoopbackOrigin(string? value)
+        {
+            if (Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) &&
+                (uri.Host == "localhost" || uri.Host == "127.0.0.1" || uri.Host == "[::1]") &&
+                uri.UserInfo.Length == 0 && uri.PathAndQuery == "/" && uri.Fragment.Length == 0)
+            {
+                var port = uri.IsDefaultPort ? "" : $":{uri.Port}";
+                origins.Add($"{uri.Scheme}://{{0}}.localhost{port}");
+            }
+        }
+    }
+
     private void ConfigureUrls(IConfiguration configuration)
     {
         Configure<AppUrlOptions>(options =>
         {
             options.Applications["MVC"].RootUrl = configuration["App:SelfUrl"];
-            options.Applications["SPA"].RootUrl = configuration["App:SpaUrl"] ?? "http://{0}.localhost:8000";
+            options.Applications["SPA"].RootUrl = configuration["App:SpaUrl"] ?? configuration["OpenIddict:Applications:AbpAdmin_App:RootUrl"];
             options.RedirectAllowedUrls.AddRange(configuration["App:RedirectAllowedUrls"]?.Split(',') ?? Array.Empty<string>());
         });
     }
