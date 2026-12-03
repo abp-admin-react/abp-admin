@@ -87,6 +87,18 @@ public class MenuManager : DomainService, ITransientDependency
         _templateContributors = templateContributors;
     }
 
+    /// <summary>只读当前侧栏配置，剔除租户快照中的宿主专属节点。初始化由调用方按需执行。</summary>
+    public virtual async Task<List<Menu>> GetNavigationMenusAsync()
+    {
+        var tenantId = CurrentTenant.Id;
+        var menus = await _menuRepository.GetListAsync(menu => menu.TenantId == tenantId);
+        if (tenantId.HasValue)
+        {
+            menus.RemoveAll(menu => menu.IsHostOnlyTemplate() || MenuTemplateDefinition.IsHostOnlyPath(menu.Path));
+        }
+        return menus;
+    }
+
     /// <summary>补齐宿主默认菜单，已有节点按已发布模板基线升级。</summary>
     public virtual Task SeedHostTemplateAsync() => ApplyTemplateAsync(null);
 

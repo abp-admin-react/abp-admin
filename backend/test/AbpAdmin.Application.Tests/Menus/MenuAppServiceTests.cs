@@ -597,7 +597,7 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
                 result.Result[name] = grantedPermissions.Contains(name) ? PermissionGrantResult.Granted : PermissionGrantResult.Prohibited;
             return Task.FromResult(result);
         });
-        return new MyMenuAppService(_menuRepository, _menuManager, checker)
+        return new MyMenuAppService(_menuManager, checker)
         {
             LazyServiceProvider = GetRequiredService<IAbpLazyServiceProvider>()
         };
@@ -986,7 +986,7 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             }
             return Task.FromResult(grants);
         });
-        var service = new MyMenuAppService(_menuRepository, _menuManager, checker)
+        var service = new MyMenuAppService(_menuManager, checker)
         {
             LazyServiceProvider = GetRequiredService<IAbpLazyServiceProvider>()
         };
@@ -1065,7 +1065,7 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
 
             return Task.FromResult(grants);
         });
-        var service = new MyMenuAppService(_menuRepository, _menuManager, checker)
+        var service = new MyMenuAppService(_menuManager, checker)
         {
             LazyServiceProvider = GetRequiredService<IAbpLazyServiceProvider>()
         };
