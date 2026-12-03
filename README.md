@@ -2,11 +2,11 @@
 
 基于 [ABP Framework](https://abp.io)(vNext 10.7.1 / .NET 10)+ Ant Design Pro v6(React 19 · Umi Max)的中后台管理**模板主仓库**。
 
-**定位**:这是我的"框架底座"仓库——只放框架层与公共能力,不带任何业务。新项目从这里派生:业务代码在各项目仓库中以独立模块工程开发;框架的修复与升级在本仓库进行,派生项目通过 git 血缘合并跟随,长期低成本同步。
+本仓库维护管理端框架，以及随框架发布的收款、账本、订单、代币网关和 Webhooks 平台模块。派生项目在自己的仓库中开发专属业务模块，通过上游合并接收框架修复与升级。
 
 | 角色 | 仓库 | 职责 |
 | --- | --- | --- |
-| 上游(本仓库,公开) | `github.com/abp-admin-react/abp-admin` | 框架层、公共模块、开发规范;只发通用版本,不收业务 |
+| 上游(本仓库,公开) | `github.com/abp-admin-react/abp-admin` | 框架、可复用的平台模块、业务模块样板和开发规范 |
 | 派生项目(私有) | 各项目自己的仓库 | 业务模块、项目配置;`origin` 指向自己,`upstream` 指向本仓库 |
 
 ---
@@ -32,26 +32,17 @@
 
 ## 仓库结构
 
-ABP 官方 Layered 模板的 **Host + 独立 SPA 变体**(以 `HttpApi.Host` 承载 API / 认证,前端独立在 `web/`,没有 `.Web` 项目);各层内部按 feature 文件夹组织(如 `AbpAdmin.Application/Identity/`),与官方 BookStore 教程一致。
+打开 [后端解决方案](backend/AbpAdmin.slnx) 可查看完整项目清单。API、OIDC 和 SignalR 由 [HttpApi.Host](backend/framework-app/AbpAdmin.HttpApi.Host) 承载，数据库迁移及种子由 [DbMigrator](backend/framework-app/AbpAdmin.DbMigrator) 执行。浏览器访问独立的 [Web 管理端](web)。
 
-```
-├── backend/                              # 后端解决方案(.NET;VS 打开 backend/AbpAdmin.slnx)
-│   ├── src/                              # 10 个项目
-│   │   ├── AbpAdmin.Domain.Shared        # 常量 / 枚举 / 本地化资源(依赖链根)
-│   │   ├── AbpAdmin.Domain               # 实体 / 领域服务 / 仓储接口
-│   │   ├── AbpAdmin.Application.Contracts # 应用服务接口 + DTO + 权限定义
-│   │   ├── AbpAdmin.Application          # 应用服务实现
-│   │   ├── AbpAdmin.EntityFrameworkCore  # DbContext / 仓储实现 / Sql 脚本迁移
-│   │   ├── AbpAdmin.Biz.Template         # 自包含业务模块样板(复制改名即新业务)
-│   │   ├── AbpAdmin.HttpApi              # 少量定制 Controller(Auto API 为主)
-│   │   ├── AbpAdmin.HttpApi.Client       # C# 动态客户端代理
-│   │   ├── AbpAdmin.HttpApi.Host         # API / OIDC 宿主
-│   │   └── AbpAdmin.DbMigrator           # 迁移 / 种子数据
-│   ├── test/                             # 9 个测试项目(含随模块复制的 AbpAdmin.Biz.Template.Tests)
-│   └── etc/                              # nginx / quartz / 初始化脚本 / ip2region
-├── web/                                  # 前端(Ant Design Pro v6 · Umi Max · pnpm)
-└── docs/                                 # 设计文档与测试记录
-```
+| 要做的事 | 从哪里开始 |
+| --- | --- |
+| 修改可独立复用的查询库或 Elasticsearch 接入 | [框架库](backend/framework) |
+| 修改身份、授权、菜单、API 或宿主数据库 | [框架应用](backend/framework-app)，按领域、应用契约、应用服务、HTTP 和 EF Core 分层 |
+| 修改随底座发布的平台能力 | [平台模块](backend/modules/platform)，各模块维护自己的业务规则、设置和迁移 |
+| 给派生项目新增专属业务 | [业务模块](backend/modules/biz)，从 [Biz.Template 样板](backend/modules/biz/AbpAdmin.Biz.Template) 起步 |
+| 为对应改动找测试 | [框架与宿主测试](backend/test)、[平台模块测试](backend/test/modules/platform)、[业务模块测试](backend/test/modules/biz) |
+
+第一次跟请求，可以从操作日志页的网格查询，经过前端请求函数，读到后端的 `OperationLogAppService.QueryAsync`。[页面](web/src/pages/operation-logs/index.tsx) · [客户端](web/src/abp/operationLogs.ts) · [应用服务](backend/framework-app/AbpAdmin.Application/OperationLogs/OperationLogAppService.cs)
 
 ---
 
@@ -62,13 +53,14 @@ ABP 官方 Layered 模板的 **Host + 独立 SPA 变体**(以 `HttpApi.Host` 承
 直接运行后端前，创建本地 PostgreSQL 数据库，将宿主 `Configuration/Database.json.example` 复制为同目录的 `Database.json` 并填写连接串。也可设置环境变量 `ConnectionStrings__Default`。
 
 ```bash
-# 1) 后端(backend/ 为解决方案根目录)
-cd backend
-dotnet build
-cd framework-app/AbpAdmin.DbMigrator && dotnet run && cd ../..   # 迁移 + 种子（库需已存在，见 docs/pg-migration-runbook.md）
-cd framework-app/AbpAdmin.HttpApi.Host && dotnet run             # API: https://localhost:44395/swagger
+# 1) 从仓库根目录启动后端（新库初始化模式见下文）
+dotnet build backend/AbpAdmin.slnx
+cd backend/framework-app/AbpAdmin.DbMigrator
+dotnet run
+cd ../AbpAdmin.HttpApi.Host
+dotnet run                                              # https://localhost:44395/swagger
 
-# 2) 前端
+# 2) 另开终端，从仓库根目录启动前端
 cd web
 pnpm install
 pnpm start                                             # http://localhost:8000
@@ -147,7 +139,7 @@ docker compose down                # 停栈(数据卷保留); -v 连数据一起
 
 新增业务三步:
 
-1. 复制 `backend/modules/biz/AbpAdmin.Biz.Template` 这一个工程(测试工程一并复制到 `backend/test/modules/`),替换 `BizTemplate` 词根(工程名/目录/RootNamespace/常量)
+1. 复制 `backend/modules/biz/AbpAdmin.Biz.Template`，在 `backend/test/modules/biz/` 下复制相应测试工程，再替换 `BizTemplate` 词根（工程名、目录、RootNamespace 和常量）
 2. 改表时执行 `dotnet ef migrations add`(命令同上,`--project` 指向模块工程、`--context BizTemplateDbContext`),不要改已经应用的迁移
 3. 宿主接线:`AbpAdmin.HttpApi.Host` 与 `AbpAdmin.DbMigrator` 各加一行 csproj 引用 + `DependsOn` 一行
 

@@ -23,6 +23,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Check README project structure
+        run: pwsh scripts/check-readme-structure.ps1
       - name: Dockerfile restore COPY closure gate
         run: pwsh scripts/check-docker-restore.ps1
       - name: Setup .NET
