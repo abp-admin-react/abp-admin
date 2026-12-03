@@ -2,11 +2,12 @@ import {
   PageContainer,
   ProCard,
   ProForm,
+  type ProFormInstance,
   ProFormText,
 } from '@ant-design/pro-components';
 import { useModel } from '@umijs/max';
 import { App, Space } from 'antd';
-import React, { useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import {
   changeMyPassword,
   getMyProfile,
@@ -23,14 +24,29 @@ import PasskeysTab from './tabs/PasskeysTab';
 import PersonalDataTab from './tabs/PersonalDataTab';
 import SecuritySettingsTab from './tabs/SecuritySettingsTab';
 
-/**
- * 个人中心（重构报告问题 4：原先 887 行 / 8 个组件挤在单文件，
- * 已按 Tab 拆分到 ./tabs/，本文件只负责个人资料/修改密码两个内联表单与 Tab 组装）。
- */
+const profileFields = [
+  'userName',
+  'email',
+  'name',
+  'surname',
+  'phoneNumber',
+] as const;
+
+function profileFormFields(profile: ProfileDto) {
+  return {
+    userName: profile.userName ?? '',
+    email: profile.email ?? '',
+    name: profile.name ?? '',
+    surname: profile.surname ?? '',
+    phoneNumber: profile.phoneNumber ?? '',
+  };
+}
+
 const AccountCenter: React.FC = () => {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const { initialState, setInitialState } = useModel('@@initialState');
-  const profileFormRef = useRef<any>(undefined);
+  const profileFormKey = useId();
+  const profileFormRef = useRef<ProFormInstance<ProfileDto>>(undefined);
   const [profile, setProfile] = useState<ProfileDto>();
   // 资料保存成功后递增，通知联系方式确认面板重拉确认状态
   const [contactRefreshKey, setContactRefreshKey] = useState(0);
@@ -39,6 +55,22 @@ const AccountCenter: React.FC = () => {
     settings['Abp.Identity.User.IsUserNameUpdateEnabled'] !== 'false';
   const canUpdateEmail =
     settings['Abp.Identity.User.IsEmailUpdateEnabled'] !== 'false';
+
+  function reloadAfterConflict() {
+    modal.confirm({
+      title: '个人资料已更新',
+      content: '载入最新资料会替换表单中未保存的输入。',
+      okText: '载入最新资料',
+      cancelText: '保留当前输入',
+      focusable: { autoFocusButton: 'cancel' },
+      onOk: async () => {
+        const latest = await getMyProfile();
+        profileFormRef.current?.setFieldsValue(profileFormFields(latest));
+        setProfile(latest);
+        setContactRefreshKey((key) => key + 1);
+      },
+    });
+  }
 
   return (
     <PageContainer>
@@ -55,7 +87,8 @@ const AccountCenter: React.FC = () => {
                   style={{ width: '100%' }}
                 >
                   <AvatarUpload />
-                  <ProForm
+                  <ProForm<ProfileDto>
+                    formKey={profileFormKey}
                     formRef={profileFormRef}
                     request={async () => {
                       const current = await getMyProfile();
@@ -63,16 +96,46 @@ const AccountCenter: React.FC = () => {
                       return current;
                     }}
                     submitter={{ searchConfig: { submitText: '保存资料' } }}
+                    onReset={() => {
+                      if (profile) {
+                        profileFormRef.current?.setFieldsValue(
+                          profileFormFields(profile),
+                        );
+                      }
+                    }}
                     onFinish={async (values) => {
-                      const current = await getMyProfile();
-                      await updateMyProfile({
-                        userName: values.userName,
-                        email: values.email,
-                        name: values.name,
-                        surname: values.surname,
-                        phoneNumber: values.phoneNumber,
-                        concurrencyStamp: current.concurrencyStamp,
-                      });
+                      if (!profile) return false;
+                      let saved: ProfileDto;
+                      try {
+                        const current = await getMyProfile();
+                        // 联系方式确认和安全设置也会更新并发戳。只有资料仍与表单快照相同时才使用新戳。
+                        if (
+                          profileFields.some(
+                            (key) =>
+                              (current[key] ?? '') !== (profile[key] ?? ''),
+                          )
+                        ) {
+                          reloadAfterConflict();
+                          return false;
+                        }
+                        saved = await updateMyProfile({
+                          userName: values.userName,
+                          email: values.email,
+                          name: values.name,
+                          surname: values.surname,
+                          phoneNumber: values.phoneNumber,
+                          concurrencyStamp: current.concurrencyStamp,
+                        });
+                      } catch (error) {
+                        if (
+                          (error as { response?: { status?: number } } | null)
+                            ?.response?.status === 409
+                        ) {
+                          reloadAfterConflict();
+                        }
+                        return false;
+                      }
+                      setProfile(saved);
                       message.success('资料已保存');
                       setContactRefreshKey((k) => k + 1);
                       setInitialState((state) => ({
