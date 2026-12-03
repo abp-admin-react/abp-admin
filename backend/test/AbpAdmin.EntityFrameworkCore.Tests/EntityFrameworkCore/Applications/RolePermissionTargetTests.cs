@@ -49,6 +49,7 @@ public class RolePermissionTargetTests : AbpAdminEntityFrameworkCoreTestBase
         {
             var result = await GetRequiredService<IRolePermissionAppService>().GetAsync(role.Id, role.Name);
             result.Groups.SelectMany(group => group.Permissions).ShouldContain(p => p.Name == IdentityPermissions.Roles.Default);
+            result.MenuTree.ShouldBeEmpty();
             (await GetRequiredService<MenuManager>().GetNavigationMenusAsync()).ShouldBeEmpty();
             await read.CompleteAsync();
         }
@@ -63,6 +64,49 @@ public class RolePermissionTargetTests : AbpAdminEntityFrameworkCoreTestBase
         else
         {
             (await sidebar.GetAsync()).Items.ShouldHaveSingleItem().Path.ShouldBe(template.Path);
+        }
+    }
+
+    [Fact]
+    public async Task Get_Uses_Only_Current_Tenant_Navigation_And_Excludes_Host_Only_Snapshots()
+    {
+        var tenantId = Guid.NewGuid();
+        var tenant = GetRequiredService<ICurrentTenant>();
+        var units = GetRequiredService<UnitOfWorkManager>();
+        var dbProvider = GetRequiredService<IDbContextProvider<AbpAdminDbContext>>();
+        Menu Page(Guid? owner, string path, Guid? parent = null) => new(Guid.NewGuid(), owner, parent,
+            MenuTypeEnum.Menu, "租户角色", path: path, permissionName: IdentityPermissions.Roles.Default);
+
+        var role = new IdentityRole(Guid.NewGuid(), "menu-reviewer", tenantId);
+        var visible = Page(tenantId, "/custom/review");
+        var markedHostOnly = Page(tenantId, "/old/host-only");
+        markedHostOnly.SetProperty("TemplateHostOnly", true);
+        var oldHostOnlyRoute = Page(tenantId, "/administration/modules?old=1");
+        using (tenant.Change(tenantId))
+        using (var seed = units.Begin(new AbpUnitOfWorkOptions { IsTransactional = true }, requiresNew: true))
+        {
+            var db = await dbProvider.GetDbContextAsync();
+            db.Roles.Add(role);
+            db.Menus.AddRange(visible, markedHostOnly, Page(tenantId, "/old/child", markedHostOnly.Id),
+                oldHostOnlyRoute, Page(tenantId, "/old/child2", oldHostOnlyRoute.Id));
+            await seed.CompleteAsync();
+        }
+        using (var seed = units.Begin(new AbpUnitOfWorkOptions { IsTransactional = true }, requiresNew: true))
+        {
+            var db = await dbProvider.GetDbContextAsync();
+            db.Menus.AddRange(Page(null, "/host-review"), Page(Guid.NewGuid(), "/other-review"));
+            await seed.CompleteAsync();
+        }
+        using (tenant.Change(tenantId))
+        using (var read = units.Begin(new AbpUnitOfWorkOptions { IsTransactional = true }, requiresNew: true))
+        {
+            var result = await GetRequiredService<IRolePermissionAppService>().GetAsync(role.Id, role.Name);
+            result.Groups.SelectMany(group => group.Permissions).ShouldContain(p => p.Name == IdentityPermissions.Roles.Default);
+            var item = result.MenuTree.ShouldHaveSingleItem();
+            item.Id.ShouldBe(visible.Id);
+            item.PermissionNames.ShouldBe(new[] { IdentityPermissions.Roles.Default });
+            item.Children.ShouldBeEmpty();
+            await read.CompleteAsync();
         }
     }
 

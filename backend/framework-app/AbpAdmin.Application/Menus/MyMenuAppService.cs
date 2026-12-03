@@ -63,10 +63,8 @@ public class MyMenuAppService : AbpAdminAppService, IMyMenuAppService
     // constraints only while it still targets that function, including its deep links.
     private static bool IsTemplateRoute(Menu menu, string key, string route)
     {
-        if (menu.GetTemplateKey() != key || menu.Path == null) return false;
-        var suffix = menu.Path.IndexOfAny(['?', '#']);
-        var path = suffix >= 0 ? menu.Path[..suffix] : menu.Path;
-        return string.Equals(path.TrimEnd('/'), route, StringComparison.OrdinalIgnoreCase);
+        return menu.GetTemplateKey() == key &&
+               string.Equals(MenuVisibilityCalculator.MenuRoute(menu.Path), route, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>去重后批量检查菜单绑定的 ABP 权限，减少逐项调用权限提供器。</summary>

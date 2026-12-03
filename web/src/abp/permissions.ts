@@ -31,6 +31,31 @@ export type PermissionListResult = {
   groups: PermissionGroup[];
 };
 
+export type RolePermissionMenu = {
+  id: string;
+  title: string;
+  isCustomTitle: boolean;
+  templateKey: string | null;
+  name: string | null;
+  path: string | null;
+  icon: string | null;
+  permissionNames: string[];
+  children: RolePermissionMenu[];
+};
+
+export type RolePermissionUsage = {
+  name: string;
+  section: string;
+  description: string;
+  individualOnly: boolean;
+};
+
+export type RolePermissionListResult = PermissionListResult & {
+  /** Optional while an older host is still serving the legacy group layout. */
+  menuTree?: RolePermissionMenu[];
+  permissionUsages?: RolePermissionUsage[];
+};
+
 export type PermissionRequestContext = {
   tenantId?: string;
   userId: string;
@@ -51,7 +76,7 @@ export function getRolePermissions(
   role: RoleTarget,
   context: PermissionRequestContext,
 ) {
-  return request<PermissionListResult>(rolePermissionsPath(role), {
+  return request<RolePermissionListResult>(rolePermissionsPath(role), {
     method: 'GET',
     ...roleRequestOptions(context),
     params: { ExpectedRoleName: role.name },

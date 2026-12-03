@@ -7,6 +7,7 @@ type UpdateInitialState = (
 ) => Promise<void> | void;
 
 let latestRefresh = 0;
+let latestSessionGeneration = 0;
 
 /** 修改本人持有的角色后，重新读取有效授权；菜单通过 rolePermissionRevision 感知这次刷新。 */
 export async function refreshRolePermissionSession(
@@ -16,7 +17,7 @@ export async function refreshRolePermissionSession(
 ) {
   const user = initialState?.currentUser;
   if (
-    !initialState ||
+    !initialState?.sessionGeneration ||
     initialState.tenantMissing ||
     !user?.userid ||
     !user.roles?.includes(roleName)
@@ -29,6 +30,9 @@ export async function refreshRolePermissionSession(
   // 共享存储的租户可能已被其他标签页切换，而此页模型仍是旧租户。
   if (requestTenantId && requestTenantId !== tenantId) return;
 
+  // An old save may finish after the replacement session has already requested its permissions.
+  if (initialState.sessionGeneration < latestSessionGeneration) return;
+  latestSessionGeneration = initialState.sessionGeneration;
   const refresh = ++latestRefresh;
   const configuration = await getApplicationConfiguration();
   const refreshedUser = configuration.currentUser;
@@ -48,13 +52,12 @@ export async function refreshRolePermissionSession(
 
   const policies = configuration.auth?.grantedPolicies ?? {};
   await setInitialState((current) => {
-    // 同一账号退出后重新登录，用户和租户 ID 都可能相同；新 initialState 有自己的 fetchUserInfo。
     if (
       refresh !== latestRefresh ||
       !current ||
       current.tenantMissing ||
       current.currentUser?.userid !== user.userid ||
-      current.fetchUserInfo !== initialState.fetchUserInfo ||
+      current.sessionGeneration !== initialState.sessionGeneration ||
       (current.currentTenant?.id ?? undefined) !== tenantId ||
       getTenantId() !== requestTenantId
     ) {

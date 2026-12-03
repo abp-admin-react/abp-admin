@@ -99,6 +99,10 @@ public class MenuManager : DomainService, ITransientDependency
         return menus;
     }
 
+    /// <summary>已装配模块的页面定义；租户改过的导航条件只代表入口可见性。</summary>
+    public List<MenuDefinition> GetPageDefinitions() =>
+        MenuTemplateDefinition.Build(_templateContributors.SelectMany(contributor => contributor.GetMenus()));
+
     /// <summary>补齐宿主默认菜单，已有节点按已发布模板基线升级。</summary>
     public virtual Task SeedHostTemplateAsync() => ApplyTemplateAsync(null);
 
@@ -114,7 +118,7 @@ public class MenuManager : DomainService, ITransientDependency
             {
                 return;
             }
-            var definitions = MenuTemplateDefinition.Build(_templateContributors.SelectMany(contributor => contributor.GetMenus()));
+            var definitions = GetPageDefinitions();
             var definitionsByKey = definitions.ToDictionary(item => item.Key);
             var previousLayouts = new Dictionary<int, Dictionary<string, MenuDefinition>>
             {

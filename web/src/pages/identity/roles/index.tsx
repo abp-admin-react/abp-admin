@@ -18,7 +18,7 @@ import {
   Space,
   Tag,
 } from 'antd';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   createRole,
   deleteRole,
@@ -26,6 +26,7 @@ import {
   queryRoles,
   updateRole,
 } from '@/abp/identity';
+import { usesPinnedSidebar } from '@/abp/menuPresentation';
 import { refreshRolePermissionSession } from '@/abp/rolePermissionSession';
 import ClaimModal from '@/components/ClaimModal';
 import DataScopeModal from '@/components/DataScopeModal';
@@ -114,12 +115,18 @@ const RoleForm: React.FC<{
   );
 };
 
-const RolesPage: React.FC = () => {
+const RolesPage: React.FC<
+  Pick<React.ComponentProps<typeof RolePermissionEditor>, 'permissionGuidance'>
+> = ({ permissionGuidance }) => {
   const { message, modal } = App.useApp();
   const { initialState, setInitialState } = useModel('@@initialState');
   const tenant = initialState?.currentTenant;
   const userId = initialState?.currentUser?.userid;
-  const sessionKey = JSON.stringify([tenant?.id, userId]);
+  const sessionKey = JSON.stringify([
+    tenant?.id,
+    userId,
+    initialState?.sessionGeneration,
+  ]);
   const [permissionTarget, setPermissionTarget] = useState<{
     role: IdentityRoleDto;
     sessionKey: string;
@@ -128,6 +135,13 @@ const RolesPage: React.FC = () => {
   const [usersTarget, setUsersTarget] = useState<IdentityRoleDto>();
   const [dataScopeTarget, setDataScopeTarget] = useState<IdentityRoleDto>();
   const access = useAccess();
+  const permissionRoleId = permissionTarget?.role.id;
+  const closePermissionEditor = useCallback(() => {
+    setPermissionTarget(undefined);
+    if (!permissionRoleId) return;
+    const triggerId = `role-permissions-${permissionRoleId}`;
+    requestAnimationFrame(() => document.getElementById(triggerId)?.focus());
+  }, [permissionRoleId]);
 
   useEffect(() => {
     setPermissionTarget((target) =>
@@ -264,15 +278,12 @@ const RolesPage: React.FC = () => {
           key={permissionTarget.role.id}
           role={permissionTarget.role}
           userId={userId}
+          chainEnabled={initialState?.moduleAvailability?.states.Chain}
+          pinSidebarMenus={usesPinnedSidebar(initialState?.settings)}
+          permissionGuidance={permissionGuidance}
           tenantId={tenant?.id ?? undefined}
           tenantName={tenant?.name ?? undefined}
-          onClose={() => {
-            setPermissionTarget(undefined);
-            const triggerId = `role-permissions-${permissionTarget.role.id}`;
-            requestAnimationFrame(() =>
-              document.getElementById(triggerId)?.focus(),
-            );
-          }}
+          onClose={closePermissionEditor}
           onStaleRole={() => grid.refresh()}
           onSaved={() => {
             void refreshRolePermissionSession(

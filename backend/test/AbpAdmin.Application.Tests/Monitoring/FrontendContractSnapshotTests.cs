@@ -54,6 +54,7 @@ public class FrontendContractSnapshotTests
         typeof(AbpAdmin.AuditLogs.EntityRestoreResultDto),
         // 用户动态搜索（可用字段元数据 + 结果行；Masked 字段所在 DTO）
         typeof(AbpAdmin.Identity.DynamicSearchFieldDto),
+        typeof(AbpAdmin.Identity.RolePermissionListResultDto),
         typeof(AbpAdmin.Identity.UpdateRolePermissionsDto),
         typeof(AbpAdmin.Identity.IdentityUserSearchItemDto),
         typeof(AbpAdmin.Identity.IdentityUserGridRowDto),

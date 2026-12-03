@@ -1,4 +1,4 @@
-import { history } from '@umijs/max';
+import { history, useIntl } from '@umijs/max';
 import { Alert, App, Button, Empty, Modal, Space, Spin, Tag } from 'antd';
 import { createStyles } from 'antd-style';
 import React, {
@@ -11,8 +11,10 @@ import React, {
 import type { IdentityRoleDto } from '@/abp/identity';
 import {
   getRolePermissions,
+  type PermissionGrantInfo,
   type PermissionGroup,
   type PermissionRequestContext,
+  type RolePermissionListResult,
   updateRolePermissions,
 } from '@/abp/permissions';
 import { getTenantId } from '@/abp/tenant';
@@ -21,12 +23,24 @@ import {
   RequestSessionContextChangedError,
 } from '@/requestErrorConfig';
 import RolePermissionEditorBody from './RolePermissionEditorBody';
+import { buildPermissionNavigation } from './rolePermissionNavigation';
 
 type Props = {
   role: IdentityRoleDto;
   userId: string;
   tenantId?: string;
   tenantName?: string;
+  chainEnabled?: boolean;
+  pinSidebarMenus?: boolean;
+  permissionGuidance?: {
+    Notice: React.ComponentType<{
+      permissions: ReadonlyMap<string, PermissionGrantInfo>;
+      changes: ReadonlyMap<string, boolean>;
+      disabled: boolean;
+      onChange: (updates: GrantChange[]) => void;
+    }>;
+    description: (name: string) => string | undefined;
+  };
   onClose: () => void;
   onSaved: () => void;
   onStaleRole?: () => void;
@@ -49,14 +63,14 @@ const useStyles = createStyles(({ css }) => ({
     flex-direction: column;
     block-size: 85dvh;
     max-block-size: 85dvh;
-    overflow: hidden;
+    overflow: clip;
   `,
   body: css`
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
     min-block-size: 0;
-    overflow: hidden;
+    overflow: clip;
   `,
   shell: css`
     display: flex;
@@ -64,7 +78,7 @@ const useStyles = createStyles(({ css }) => ({
     flex: 1 1 auto;
     gap: 12px;
     min-block-size: 0;
-    overflow: hidden;
+    overflow: clip;
     block-size: 100%;
   `,
 }));
@@ -112,13 +126,18 @@ const RolePermissionEditor: React.FC<Props> = ({
   userId,
   tenantId,
   tenantName,
+  chainEnabled,
+  pinSidebarMenus = true,
+  permissionGuidance,
   onClose,
   onSaved,
   onStaleRole,
 }) => {
   const { styles } = useStyles();
+  const intl = useIntl();
   const { modal, message } = App.useApp();
-  const [groups, setGroups] = useState<PermissionGroup[]>([]);
+  const [permissionList, setPermissionList] =
+    useState<RolePermissionListResult>();
   const [changes, setChanges] = useState(new Map<string, boolean>());
   const [phase, setPhase] = useState<Phase>('loading');
   const [notice, setNotice] = useState('');
@@ -128,7 +147,30 @@ const RolePermissionEditor: React.FC<Props> = ({
     userId,
     tenantId: getTenantId(),
   }));
-  const permissions = useMemo(() => indexPermissions(groups), [groups]);
+  const permissions = useMemo(
+    () => indexPermissions(permissionList?.groups ?? []),
+    [permissionList],
+  );
+  const usages = useMemo(
+    () =>
+      permissionList?.permissionUsages &&
+      new Map(
+        permissionList.permissionUsages.map((usage) => [usage.name, usage]),
+      ),
+    [permissionList],
+  );
+  const navigation = useMemo(
+    () =>
+      buildPermissionNavigation(
+        permissionList?.groups ?? [],
+        permissionList?.menuTree,
+        (id, defaultMessage) => intl.formatMessage({ id, defaultMessage }),
+        chainEnabled,
+        pinSidebarMenus,
+        usages,
+      ),
+    [permissionList, intl, chainEnabled, pinSidebarMenus, usages],
+  );
   const busy = phase === 'saving';
   const awaitingVerification = phase === 'submitted' || phase === 'unknown';
 
@@ -150,7 +192,7 @@ const RolePermissionEditor: React.FC<Props> = ({
     readCurrentGroups()
       .then((result) => {
         if (cancelled || !result) return;
-        setGroups(result);
+        setPermissionList(result);
         setPhase('ready');
       })
       .catch((error) => {
@@ -161,25 +203,41 @@ const RolePermissionEditor: React.FC<Props> = ({
     };
   }, [role.id, role.name, loadAttempt, tenantId, requestContext]);
 
+  const hasChanges = changes.size > 0;
+
   useEffect(() => {
-    if (!changes.size) return;
+    if (!hasChanges) return;
+    let confirmation: ReturnType<typeof modal.confirm> | undefined;
     const unblock = history?.block?.((transition) => {
-      if (
-        transition.location.pathname !== '/user/login' &&
-        (busy ||
-          !window.confirm(
-            awaitingVerification
-              ? '结束本次核对并离开？'
-              : '放弃当前角色未保存的权限变更并离开？',
-          ))
-      )
+      if (transition.location.pathname === '/user/login') {
+        unblock?.();
+        onClose();
+        transition.retry();
         return;
-      unblock?.();
-      onClose();
-      transition.retry();
+      }
+      if (busy || confirmation) return;
+      confirmation = modal.confirm({
+        title: awaitingVerification
+          ? '结束本次核对并离开？'
+          : '放弃当前角色未保存的权限变更并离开？',
+        okText: awaitingVerification ? '结束核对' : '放弃变更',
+        cancelText: awaitingVerification ? '继续核对' : '继续编辑',
+        focusable: { autoFocusButton: 'cancel' },
+        afterClose: () => {
+          confirmation = undefined;
+        },
+        onOk: () => {
+          unblock?.();
+          onClose();
+          transition.retry();
+        },
+      });
     });
-    return () => unblock?.();
-  }, [changes.size, busy, awaitingVerification, onClose]);
+    return () => {
+      unblock?.();
+      confirmation?.destroy();
+    };
+  }, [hasChanges, busy, awaitingVerification, onClose, modal]);
 
   function edit(updates: GrantChange[]) {
     if (phase !== 'ready') return;
@@ -239,7 +297,7 @@ const RolePermissionEditor: React.FC<Props> = ({
     if (!checkContext()) return;
     const result = await getRolePermissions(role, requestContext);
     if (!checkContext()) return;
-    return result.groups.filter((group) => group.permissions.length);
+    return result;
   }
 
   function finish() {
@@ -257,8 +315,8 @@ const RolePermissionEditor: React.FC<Props> = ({
     try {
       const fresh = await readCurrentGroups();
       if (!fresh) return;
-      const { pending, unavailable } = rebase(fresh, desired);
-      setGroups(fresh);
+      const { pending, unavailable } = rebase(fresh.groups, desired);
+      setPermissionList(fresh);
       setChanges(pending);
       if (!acknowledged) onSaved();
       if (!pending.size && !unavailable.length) {
@@ -297,9 +355,9 @@ const RolePermissionEditor: React.FC<Props> = ({
     try {
       const fresh = await readCurrentGroups();
       if (!fresh) return;
-      const { pending, unavailable } = rebase(fresh, changes);
+      const { pending, unavailable } = rebase(fresh.groups, changes);
       desired = pending;
-      setGroups(fresh);
+      setPermissionList(fresh);
       setChanges(pending);
       if (unavailable.length) {
         setPhase('ready');
@@ -362,8 +420,8 @@ const RolePermissionEditor: React.FC<Props> = ({
     <Modal
       open
       centered
-      width="min(1120px, 100vw)"
-      style={{ maxWidth: '100vw', marginInline: 'auto' }}
+      width="min(1120px, 100%)"
+      style={{ maxWidth: '100%', marginInline: 'auto' }}
       classNames={{ container: styles.container, body: styles.body }}
       title={
         <Space wrap>
@@ -418,13 +476,27 @@ const RolePermissionEditor: React.FC<Props> = ({
               </Button>
             }
           />
-        ) : groups.length ? (
+        ) : permissions.size && permissionList ? (
           <RolePermissionEditorBody
-            groups={groups}
+            groups={permissionList.groups}
+            navigation={
+              permissionList.menuTree || usages ? navigation : undefined
+            }
+            usages={usages}
+            fallbackDescription={permissionGuidance?.description}
             changes={changes}
             disabled={phase !== 'ready'}
             onChange={edit}
-          />
+          >
+            {permissionGuidance && (
+              <permissionGuidance.Notice
+                permissions={permissions}
+                changes={changes}
+                disabled={phase !== 'ready'}
+                onChange={edit}
+              />
+            )}
+          </RolePermissionEditorBody>
         ) : (
           phase !== 'stale' && <Empty description="没有可配置的权限" />
         )}

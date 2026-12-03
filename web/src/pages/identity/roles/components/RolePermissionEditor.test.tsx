@@ -17,7 +17,13 @@ const api = vi.hoisted(() => ({
   updateRolePermissions: vi.fn(),
   block: vi.fn(),
 }));
-vi.mock('@umijs/max', () => ({ history: { block: api.block } }));
+vi.mock('@umijs/max', () => ({
+  history: { block: api.block },
+  useIntl: () => ({
+    formatMessage: ({ defaultMessage }: { defaultMessage: string }) =>
+      defaultMessage,
+  }),
+}));
 vi.mock('@/abp/permissions', () => ({
   getRolePermissions: api.getRolePermissions,
   updateRolePermissions: api.updateRolePermissions,
@@ -99,21 +105,29 @@ function renderEditor() {
   const onClose = vi.fn();
   const onSaved = vi.fn();
   const onStaleRole = vi.fn();
-  render(
+  const tree = (open: boolean) => (
     <ConfigProvider theme={{ token: { motion: false } }}>
       <App>
-        <RolePermissionEditor
-          role={role}
-          userId={requestContext.userId}
-          tenantName="华东"
-          onClose={onClose}
-          onSaved={onSaved}
-          onStaleRole={onStaleRole}
-        />
+        {open && (
+          <RolePermissionEditor
+            role={role}
+            userId={requestContext.userId}
+            tenantName="华东"
+            onClose={onClose}
+            onSaved={onSaved}
+            onStaleRole={onStaleRole}
+          />
+        )}
       </App>
-    </ConfigProvider>,
+    </ConfigProvider>
   );
-  return { onClose, onSaved, onStaleRole };
+  const { rerender } = render(tree(true));
+  return {
+    onClose,
+    onSaved,
+    onStaleRole,
+    removeEditor: () => rerender(tree(false)),
+  };
 }
 
 const permission = (name: string) => screen.getByRole('checkbox', { name });
@@ -344,7 +358,7 @@ describe('角色功能权限编辑', () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
-  it('同页导航取消时保留草稿，确认离开时关闭编辑器', async () => {
+  it('重复导航仅打开一个确认框，取消时保留草稿', async () => {
     const { onClose } = renderEditor();
     fireEvent.click(await screen.findByRole('checkbox', { name: '编辑订单' }));
     const navigate = api.block.mock.lastCall?.[0];
@@ -355,19 +369,45 @@ describe('角色功能权限编辑', () => {
       },
       retry: vi.fn(),
     };
-    vi.stubGlobal(
-      'confirm',
-      vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true),
-    );
-    try {
-      act(() => navigate(transition));
-      expect(onClose).not.toHaveBeenCalled();
-      expect(transition.retry).not.toHaveBeenCalled();
-      act(() => navigate(transition));
-      expect(onClose).toHaveBeenCalledTimes(1);
-      expect(transition.retry).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    const nextTransition = {
+      location: { ...transition.location, search: '?page=3' },
+      retry: vi.fn(),
+    };
+    act(() => {
+      navigate(transition);
+      navigate(nextTransition);
+    });
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '继续编辑' })).toBeNull();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(transition.retry).not.toHaveBeenCalled();
+    expect(nextTransition.retry).not.toHaveBeenCalled();
+    expect(permission('编辑订单')).toBeChecked();
+
+    act(() => navigate(transition));
+    fireEvent.click(await screen.findByRole('button', { name: '放弃变更' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(transition.retry).toHaveBeenCalledTimes(1);
+    expect(nextTransition.retry).not.toHaveBeenCalled();
+  });
+
+  it('编辑器卸载时取消导航确认和拦截', async () => {
+    const unblock = vi.fn();
+    api.block.mockReturnValue(unblock);
+    const { removeEditor } = renderEditor();
+    fireEvent.click(await screen.findByRole('checkbox', { name: '编辑订单' }));
+    const navigate = api.block.mock.lastCall?.[0];
+    const retry = vi.fn();
+    act(() => navigate({ location: { pathname: '/welcome' }, retry }));
+    await screen.findByRole('button', { name: '继续编辑' });
+
+    removeEditor();
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '继续编辑' })).toBeNull();
+    });
+    expect(unblock).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
   });
 });

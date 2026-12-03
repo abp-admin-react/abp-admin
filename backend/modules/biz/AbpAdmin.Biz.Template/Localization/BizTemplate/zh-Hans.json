@@ -1,6 +1,15 @@
 {
   "culture": "zh-Hans",
   "texts": {
+    "Usage:ProjectApi": "业务模板项目管理 API",
+    "Usage:ViewProjects": "通过管理接口查询项目列表和详情。写入还需相应的操作权限。",
+    "Usage:CreateProject": "通过项目管理接口创建项目，还需项目管理权限。",
+    "Usage:UpdateProject": "通过项目管理接口编辑项目，还需项目管理权限。",
+    "Usage:DeleteProject": "通过项目管理接口删除项目，还需项目管理权限。",
+    "Usage:DataScope": "业务数据范围扩展",
+    "Usage:ManageDemo": "管理业务数据范围示例记录。角色帮助中的“业务数据范围扩展”链接通向该页面。",
+    "Usage:DevTools": "客户接口开发样例",
+    "Usage:ClientSample": "允许调用已在开发或测试环境开启的客户错误样例接口。",
     "Permission:BizTemplate": "业务模板模块",
     "Permission:Projects": "项目管理",
     "Permission:Create": "新建",

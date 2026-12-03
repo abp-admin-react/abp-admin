@@ -1764,6 +1764,89 @@
       }
     }
   },
+  "AbpAdmin.Identity.RolePermissionListResultDto": {
+    "kind": "dto",
+    "properties": {
+      "EntityDisplayName": {
+        "type": "string",
+        "nullable": false
+      },
+      "Groups": {
+        "type": "List\u003CPermissionGroupDto\u003E",
+        "nullable": false
+      },
+      "MenuTree": {
+        "type": "List\u003CRolePermissionMenuItemDto\u003E",
+        "nullable": false
+      },
+      "PermissionUsages": {
+        "type": "List\u003CRolePermissionUsageDto\u003E",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Identity.RolePermissionMenuItemDto": {
+    "kind": "dto",
+    "properties": {
+      "Children": {
+        "type": "List\u003CRolePermissionMenuItemDto\u003E",
+        "nullable": false
+      },
+      "Icon": {
+        "type": "string",
+        "nullable": true
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "IsCustomTitle": {
+        "type": "bool",
+        "nullable": false
+      },
+      "Name": {
+        "type": "string",
+        "nullable": true
+      },
+      "Path": {
+        "type": "string",
+        "nullable": true
+      },
+      "PermissionNames": {
+        "type": "string[]",
+        "nullable": false
+      },
+      "TemplateKey": {
+        "type": "string",
+        "nullable": true
+      },
+      "Title": {
+        "type": "string",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Identity.RolePermissionUsageDto": {
+    "kind": "dto",
+    "properties": {
+      "Description": {
+        "type": "string",
+        "nullable": false
+      },
+      "IndividualOnly": {
+        "type": "bool",
+        "nullable": false
+      },
+      "Name": {
+        "type": "string",
+        "nullable": false
+      },
+      "Section": {
+        "type": "string",
+        "nullable": false
+      }
+    }
+  },
   "AbpAdmin.Identity.UpdateRolePermissionsDto": {
     "kind": "dto",
     "properties": {

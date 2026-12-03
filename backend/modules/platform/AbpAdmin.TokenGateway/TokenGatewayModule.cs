@@ -2,6 +2,7 @@ using AbpAdmin.Data;
 using AbpAdmin.EntityFrameworkCore;
 using AbpAdmin.TokenGateway.Core;
 using AbpAdmin.TokenGateway.Data;
+using AbpAdmin.TokenGateway.Localization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
@@ -10,8 +11,10 @@ using Microsoft.Extensions.Options;
 using Volo.Abp;
 using Volo.Abp.AspNetCore.Mvc;
 using Volo.Abp.Identity;
+using Volo.Abp.Localization;
 using Volo.Abp.Modularity;
 using Volo.Abp.Security.Encryption;
+using Volo.Abp.VirtualFileSystem;
 
 namespace AbpAdmin.TokenGateway;
 
@@ -25,6 +28,9 @@ public class AbpAdminTokenGatewayModule : AbpModule
         var services = context.Services;
         var configuration = services.GetConfiguration();
         services.Configure<TokenGatewayOptions>(configuration.GetSection(TokenGatewayOptions.Section));
+        Configure<AbpVirtualFileSystemOptions>(options => options.FileSets.AddEmbedded<AbpAdminTokenGatewayModule>());
+        Configure<AbpLocalizationOptions>(options =>
+            options.Resources.Add<TokenGatewayResource>("en").AddVirtualJson("/Localization/TokenGateway"));
 
         services.AddDbContextFactory<TokenGatewayDbContext>((sp, b) =>
             TokenGatewayDbContext.ConfigureNpgsql(b,

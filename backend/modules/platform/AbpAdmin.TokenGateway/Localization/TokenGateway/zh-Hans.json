@@ -1,0 +1,11 @@
+{
+  "culture": "zh-Hans",
+  "texts": {
+    "Permission:TokenGateway": "代币网关",
+    "Permission:Plans": "代币套餐",
+    "Permission:ManagePlans": "管理套餐价目",
+    "Usage:PlanApi": "代币套餐管理 API",
+    "Usage:Plans": "套餐管理权限的父项。宿主价目接口实际检查“管理套餐价目”。",
+    "Usage:ManagePlans": "查询宿主套餐价表，调整代币数与标价，并控制套餐上下架。"
+  }
+}

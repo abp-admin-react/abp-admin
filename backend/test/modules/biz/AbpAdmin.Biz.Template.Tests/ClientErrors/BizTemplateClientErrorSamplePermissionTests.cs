@@ -1,7 +1,9 @@
 using System.Linq;
 using System.Threading.Tasks;
+using AbpAdmin.Biz.Template.Configuration;
 using AbpAdmin.Biz.Template.Permissions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Shouldly;
 using Volo.Abp.Authorization.Permissions;
 using Xunit;
@@ -11,7 +13,7 @@ namespace AbpAdmin.Biz.Template.ClientErrors;
 public class BizTemplateClientErrorSamplePermissionTests : BizTemplateTestBase
 {
     [Fact]
-    public async Task ClientErrorSample_Permission_Should_Be_Defined_Without_Children()
+    public async Task Disabled_Sample_Keeps_An_Inactive_Permission_Definition()
     {
         var manager = ServiceProvider.GetRequiredService<IPermissionDefinitionManager>();
         var groups = await manager.GetGroupsAsync();
@@ -22,5 +24,19 @@ public class BizTemplateClientErrorSamplePermissionTests : BizTemplateTestBase
 
         permission.ShouldNotBeNull();
         permission!.Children.ShouldBeEmpty();
+        permission.IsEnabled.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Enabling_The_Sample_Also_Enables_The_Permission_Definition()
+    {
+        var context = new PermissionDefinitionContext(ServiceProvider);
+        new BizTemplatePermissionDefinitionProvider(Options.Create(new BizTemplateOptions
+        {
+            EnableClientErrorSample = true
+        })).Define(context);
+
+        var permission = context.GetPermissionOrNull(BizTemplatePermissions.ClientErrorSample.Default);
+        permission.ShouldNotBeNull().IsEnabled.ShouldBeTrue();
     }
 }

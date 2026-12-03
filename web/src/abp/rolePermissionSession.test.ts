@@ -24,12 +24,14 @@ function configuration(
   };
 }
 
+let generation = 0;
+
 function session() {
   const initialState: AppInitialState = {
     currentUser: { userid: 'user-a', roles: ['Auditor'], avatar: '/avatar' },
     currentTenant: { id: 'tenant-a' },
     grantedPolicies: { Before: true },
-    fetchUserInfo: async () => undefined,
+    sessionGeneration: ++generation,
   };
   let current: AppInitialState | undefined = initialState;
   const setInitialState = vi.fn<
@@ -145,5 +147,54 @@ describe('refreshRolePermissionSession', () => {
 
     expect(store.getCurrent()?.grantedPolicies).toEqual({ New: true });
     expect(store.getCurrent()?.rolePermissionRevision).toBe(1);
+  });
+
+  it('ignores a save from the previous login while the new login refreshes', async () => {
+    const previous = session();
+    const active = session();
+    const pending = Promise.withResolvers<AbpApplicationConfiguration>();
+    mocks.getApplicationConfiguration.mockReturnValueOnce(pending.promise);
+    const refresh = refreshRolePermissionSession(
+      'Auditor',
+      active.initialState,
+      active.setInitialState,
+    );
+    await refreshRolePermissionSession(
+      'Auditor',
+      previous.initialState,
+      active.setInitialState,
+    );
+    pending.resolve(configuration({ Active: true }));
+    await refresh;
+
+    expect(mocks.getApplicationConfiguration).toHaveBeenCalledTimes(1);
+    expect(active.getCurrent()?.grantedPolicies).toEqual({ Active: true });
+  });
+
+  it('discards a response from another account and a response arriving after logout', async () => {
+    const store = session();
+    mocks.getApplicationConfiguration.mockResolvedValueOnce({
+      ...configuration({ OtherAccount: true }),
+      currentUser: { id: 'user-b', isAuthenticated: true },
+    });
+    await refreshRolePermissionSession(
+      'Auditor',
+      store.initialState,
+      store.setInitialState,
+    );
+    expect(store.setInitialState).not.toHaveBeenCalled();
+
+    const pending = Promise.withResolvers<AbpApplicationConfiguration>();
+    mocks.getApplicationConfiguration.mockReturnValueOnce(pending.promise);
+    const refresh = refreshRolePermissionSession(
+      'Auditor',
+      store.initialState,
+      store.setInitialState,
+    );
+    const signedOut: AppInitialState = {};
+    store.replace(signedOut);
+    pending.resolve(configuration({ Stale: true }));
+    await refresh;
+    expect(store.getCurrent()).toBe(signedOut);
   });
 });

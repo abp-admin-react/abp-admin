@@ -48,7 +48,7 @@ vi.mock('@/abp/finance', async (original) => ({
     vouchers: mocks.getVouchers,
     adjustments: mocks.getAdjusts,
   },
-  approveAdjust: mocks.approveAdjust,
+  getAdjustmentClient: () => ({ approve: mocks.approveAdjust }),
   updateAdjust: mocks.updateAdjust,
 }));
 vi.mock('@/requestErrorConfig', () => ({ isNotFound: () => false }));
@@ -264,13 +264,37 @@ describe('会计凭证的提现单链接', () => {
     const confirmation = await screen.findByRole('tooltip');
     fireEvent.click(within(confirmation).getByRole('button', { name: 'OK' }));
     await waitFor(() =>
-      expect(mocks.approveAdjust).toHaveBeenCalledExactlyOnceWith(
-        'adjustment',
-        { id: 'operator', name: '审批员' },
-      ),
+      expect(mocks.approveAdjust).toHaveBeenCalledExactlyOnceWith('adjustment'),
     );
     expect(mocks.getVouchers).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [true, true, false, false, false],
+    [true, false, true, true, false],
+    [false, true, true, false, true],
+  ])(
+    '本人调账分别检查自审和每项操作权限',
+    (approve, reject, own, showApprove, showReject) => {
+      mocks.access.mockReturnValue({
+        canApproveFinanceAdjust: approve,
+        canRejectFinanceAdjust: reject,
+        canApproveOwnFinanceAdjust: own,
+      });
+      mocks.location.mockReturnValue({ search: '' });
+      render(vouchers());
+      const row = render(
+        actionCell(mocks.table.mock.lastCall?.[0], {
+          id: 'adjustment',
+          status: 'Pending',
+          applicantId: 'operator',
+        }),
+      );
+      expect(!!row.queryByText('审批')).toBe(showApprove);
+      expect(!!row.queryByText('驳回')).toBe(showReject);
+      expect(!!row.queryByText('本人发起')).toBe(!own);
+    },
+  );
 
   it('编辑已存在的账簿调账会保留借贷科目和归属', async () => {
     mocks.access.mockReturnValue({ canCreateFinanceAdjust: true });

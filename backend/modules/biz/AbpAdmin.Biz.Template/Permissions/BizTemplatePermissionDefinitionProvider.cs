@@ -1,4 +1,6 @@
+using AbpAdmin.Biz.Template.Configuration;
 using AbpAdmin.Biz.Template.Localization;
+using Microsoft.Extensions.Options;
 using Volo.Abp.Authorization.Permissions;
 using Volo.Abp.Localization;
 
@@ -8,7 +10,7 @@ namespace AbpAdmin.Biz.Template.Permissions;
 /// 模块自带权限定义：不往框架 AbpAdminPermissionDefinitionProvider 里加业务权限，
 /// 权限显示名随模块本地化资源走（业务归业务）。
 /// </summary>
-public class BizTemplatePermissionDefinitionProvider : PermissionDefinitionProvider
+public class BizTemplatePermissionDefinitionProvider(IOptions<BizTemplateOptions> options) : PermissionDefinitionProvider
 {
     public override void Define(IPermissionDefinitionContext context)
     {
@@ -22,10 +24,11 @@ public class BizTemplatePermissionDefinitionProvider : PermissionDefinitionProvi
         // 数据权限示例：消费框架数据范围基建的最小业务面（见 BizDataScopeDemoAppService）
         group.AddPermission(BizTemplatePermissions.DataScopeDemo.Default, L("Permission:DataScopeDemo"));
 
-        // 客户错误样例：定义始终在；授权只在 EnableClientErrorSample=true 时由种子授给 admin。
+        // 样例端点和权限定义使用同一部署开关。
         group.AddPermission(
             BizTemplatePermissions.ClientErrorSample.Default,
-            L("Permission:ClientErrorSample"));
+            L("Permission:ClientErrorSample"),
+            isEnabled: options.Value.EnableClientErrorSample);
     }
 
     private static LocalizableString L(string name)

@@ -1,0 +1,11 @@
+{
+  "culture": "en",
+  "texts": {
+    "Permission:TokenGateway": "Token gateway",
+    "Permission:Plans": "Token plans",
+    "Permission:ManagePlans": "Manage plan prices",
+    "Usage:PlanApi": "Token plan administration API",
+    "Usage:Plans": "Groups plan administration permissions. The host price list endpoints check the manage plan prices permission.",
+    "Usage:ManagePlans": "Reads host plan prices, adjusts token amounts and prices, and publishes or withdraws plans."
+  }
+}

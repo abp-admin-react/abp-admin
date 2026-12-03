@@ -1,19 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AbpAdmin.Identity;
 
 namespace AbpAdmin.Menus;
 
 /// <summary>
-/// 用户可见菜单计算器（纯函数）。
-/// 输入：当前租户菜单 + 已授予的 ABP 权限集；
-/// 输出：组装后的 <see cref="MyMenuItemDto"/> 树。
-/// 与 <see cref="MenuTreeBuilder"/>（Application 层）互为补充：管理端全量树用后者，
-/// 用户端可见性过滤树用本类——两套遍历语义各集中一处，避免漂移。
-/// <para>可见性判定：IsEnabled 且非 IsHide，且（未绑定权限或 ABP 权限已授予）；
-/// 停用节点整棵子树剔除；
-/// 隐藏节点自身不出现、子节点上浮到最近的可见祖先；目录子级全灭则整组折叠。</para>
-/// <para>三个内部方法（ComputeVisibleIds / BuildChildrenMap / Assemble）均为可单测的纯函数。</para>
+/// 组装用户侧栏和角色授权的导航树。两者复用排序、隐藏上浮、停用剔除及空目录折叠规则。
 /// </summary>
 public static class MenuVisibilityCalculator
 {
@@ -27,8 +20,6 @@ public static class MenuVisibilityCalculator
         IReadOnlyCollection<Menu> menus,
         ISet<string> grantedPermissions)
     {
-        var byId = menus.ToDictionary(x => x.Id);
-
         bool ConstraintPassed(Menu menu)
         {
             var anyPermissions = menu.GetAnyPermissionNames();
@@ -36,16 +27,122 @@ public static class MenuVisibilityCalculator
                    (anyPermissions.Length == 0 || anyPermissions.Any(grantedPermissions.Contains));
         }
 
-        // 1) 可见集合：自身启用 + 祖先链完整且全启用 + 约束通过（断链视作不可见，保守）
-        var visibleIds = ComputeVisibleIds(menus, byId, ConstraintPassed);
+        return BuildTree<MyMenuItemDto>(menus, ConstraintPassed, (menu, children) => new MyMenuItemDto
+        {
+            Title = menu.Title,
+            IsCustomTitle = MenuTemplateDefinition.UsesCustomTitle(menu),
+            TemplateKey = menu.GetTemplateKey(),
+            Name = menu.Name,
+            Path = menu.Path,
+            Icon = menu.Icon,
+            Children = children
+        });
+    }
 
-        // 2) 输出节点 = 可见且未隐藏；隐藏/被过滤的祖先视作透明，子节点上浮
-        var childrenByParentId = BuildChildrenMap(menus, byId, visibleIds);
+    /// <summary>仅投影 ABP 本次返回的权限。模块声明优先，普通子操作可沿 ABP 父链复用菜单入口。</summary>
+    public static List<RolePermissionMenuItemDto> BuildRolePermissionTree(
+        IReadOnlyCollection<Menu> menus, IReadOnlyDictionary<string, string?> availablePermissions,
+        IReadOnlyCollection<MenuDefinition> pageDefinitions, IEnumerable<RolePermissionPageBinding>? pageBindings = null,
+        IReadOnlySet<string>? describedPermissions = null)
+    {
+        var pageNames = (pageBindings ?? []).SelectMany(binding => binding.PagePaths
+            .Select(path => (Path: MenuRoute(path), binding.PermissionName)))
+            .ToLookup(item => item.Path, item => item.PermissionName, StringComparer.OrdinalIgnoreCase);
+        var defaultGuards = pageDefinitions.Where(page => page.Type == MenuTypeEnum.Menu && page.Path != null)
+            .SelectMany(page => (page.AnyPermissionNames ?? []).Prepend(page.PermissionName).OfType<string>()
+                .Select(name => (Path: MenuRoute(page.Path), Name: name)))
+            .ToLookup(item => item.Path, item => item.Name, StringComparer.OrdinalIgnoreCase);
+        var direct = new Dictionary<string, List<Guid>>(StringComparer.Ordinal);
+        var entries = new Dictionary<string, List<Guid>>(StringComparer.Ordinal);
+        var assigned = new Dictionary<Guid, List<string>>();
+        var catalogIds = new HashSet<Guid>();
 
-        // 3) 自顶向下组装并折叠空目录
-        return Assemble(
-            childrenByParentId.TryGetValue(RootKey, out var rootMenus) ? rootMenus : new List<Menu>(),
-            childrenByParentId);
+        static void Bind(Dictionary<string, List<Guid>> index, string name, Guid menuId)
+        {
+            if (!index.TryGetValue(name, out var ids)) index[name] = ids = [];
+            ids.Add(menuId);
+        }
+
+        var tree = BuildTree<RolePermissionMenuItemDto>(menus, static _ => true, (menu, children) =>
+        {
+            var guards = menu.GetAnyPermissionNames().Prepend(menu.PermissionName).OfType<string>()
+                .Where(name => describedPermissions?.Contains(name) != true).Distinct(StringComparer.Ordinal).ToArray();
+            var pagePath = MenuRoute(menu.Path);
+            // 编辑过的导航条件仍控制入口。子操作只跟随实际页面，不能被旧模板 Key 或自定义门槛带走。
+            var pageGuards = defaultGuards[pagePath]
+                .Where(name => describedPermissions?.Contains(name) != true).Distinct(StringComparer.Ordinal).ToArray();
+            foreach (var name in pageGuards)
+                Bind(entries, name, menu.Id);
+            foreach (var name in guards.Concat(pageGuards).Concat(pageNames[pagePath]).Distinct(StringComparer.Ordinal))
+                Bind(direct, name, menu.Id);
+            if (menu.Type == MenuTypeEnum.Catalog) catalogIds.Add(menu.Id);
+            return new RolePermissionMenuItemDto
+            {
+                Id = menu.Id, Title = menu.Title, IsCustomTitle = MenuTemplateDefinition.UsesCustomTitle(menu),
+                TemplateKey = menu.GetTemplateKey(), Name = menu.Name, Path = menu.Path, Icon = menu.Icon,
+                Children = children
+            };
+        });
+
+        foreach (var (name, parentName) in availablePermissions)
+        {
+            IEnumerable<Guid>? locations = null;
+            if (direct.TryGetValue(name, out var exact))
+            {
+                locations = exact;
+            }
+            else if (describedPermissions?.Contains(name) != true)
+            {
+                // 仅继承菜单入口；另一操作的展示位置不能证明其子权限也在同一页面生效。
+                var seen = new HashSet<string>(StringComparer.Ordinal) { name };
+                var parent = parentName;
+                while (parent != null && seen.Add(parent) && describedPermissions?.Contains(parent) != true)
+                {
+                    if (entries.TryGetValue(parent, out var inherited))
+                    {
+                        locations = availablePermissions.ContainsKey(parent) ? inherited : inherited.Take(1);
+                        break;
+                    }
+                    availablePermissions.TryGetValue(parent, out parent);
+                }
+            }
+
+            if (locations == null) continue;
+            foreach (var id in locations)
+            {
+                if (!assigned.TryGetValue(id, out var names)) assigned[id] = names = [];
+                names.Add(name);
+            }
+        }
+
+        bool Prune(RolePermissionMenuItemDto node)
+        {
+            node.Children.RemoveAll(Prune);
+            node.PermissionNames = assigned.TryGetValue(node.Id, out var names) ? names.ToArray() : [];
+            return node.Children.Count == 0 && (node.PermissionNames.Length == 0 || catalogIds.Contains(node.Id));
+        }
+        tree.RemoveAll(Prune);
+        return tree;
+    }
+
+    internal static string MenuRoute(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return string.Empty;
+        var suffix = path.IndexOfAny(['?', '#']);
+        return (suffix < 0 ? path : path[..suffix]).TrimEnd('/');
+    }
+
+    private static List<T> BuildTree<T>(
+        IReadOnlyCollection<Menu> menus, Func<Menu, bool> include, Func<Menu, List<T>, T?> project) where T : class
+    {
+        return Assemble(RootKey, GetChildrenByParent(menus, include), project);
+    }
+
+    private static Dictionary<Guid, List<Menu>> GetChildrenByParent(IReadOnlyCollection<Menu> menus, Func<Menu, bool> include)
+    {
+        var byId = menus.ToDictionary(x => x.Id);
+        var visibleIds = ComputeVisibleIds(menus, byId, include);
+        return BuildChildrenMap(menus, byId, visibleIds);
     }
 
     /// <summary>
@@ -100,31 +197,26 @@ public static class MenuVisibilityCalculator
     }
 
     /// <summary>组装 DTO 树：OrderNo 升序 + Title 序数；目录节点的子级全灭则整组折叠。</summary>
-    internal static List<MyMenuItemDto> Assemble(
-        List<Menu> items,
-        IReadOnlyDictionary<Guid, List<Menu>> childrenByParentId)
+    private static List<T> Assemble<T>(Guid parentId, IReadOnlyDictionary<Guid, List<Menu>> childrenByParentId,
+        Func<Menu, List<T>, T?> project) where T : class
     {
-        var result = new List<MyMenuItemDto>();
+        var result = new List<T>();
+        if (!childrenByParentId.TryGetValue(parentId, out var items))
+        {
+            return result;
+        }
         foreach (var menu in items.OrderBy(x => x.OrderNo).ThenBy(x => x.Title, StringComparer.Ordinal))
         {
-            var children = childrenByParentId.TryGetValue(menu.Id, out var kids)
-                ? Assemble(kids, childrenByParentId)
-                : new List<MyMenuItemDto>();
+            var children = Assemble(menu.Id, childrenByParentId, project);
             if (menu.Type == MenuTypeEnum.Catalog && children.Count == 0)
             {
                 continue;
             }
 
-            result.Add(new MyMenuItemDto
+            if (project(menu, children) is { } item)
             {
-                Title = menu.Title,
-                IsCustomTitle = MenuTemplateDefinition.UsesCustomTitle(menu),
-                TemplateKey = menu.GetTemplateKey(),
-                Name = menu.Name,
-                Path = menu.Path,
-                Icon = menu.Icon,
-                Children = children
-            });
+                result.Add(item);
+            }
         }
 
         return result;

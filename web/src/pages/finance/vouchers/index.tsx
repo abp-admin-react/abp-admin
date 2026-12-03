@@ -21,19 +21,11 @@ import {
   Space,
   Tag,
 } from 'antd';
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { gridScope } from '@/abp/businessGrid';
 import {
   ADJUST_STATUS_LABEL,
   type AdjustStatus,
-  approveAdjust,
-  createAdjust,
   deleteAdjust,
   FINANCE_ERROR,
   type FinManualAdjustDto,
@@ -43,8 +35,8 @@ import {
   financeErrorText,
   financeGridQueries,
   finOwnerTypeName,
+  getAdjustmentClient,
   getVoucher,
-  rejectAdjust,
   reopenAdjust,
   resolveFinanceUserId,
   reverseAdjust,
@@ -103,7 +95,7 @@ const VouchersPage: React.FC = () => {
     | { id?: string; userid?: string; userName?: string; name?: string }
     | undefined;
   const meId = resolveFinanceUserId(currentUser);
-  const meName = currentUser?.name || currentUser?.userName || '当前用户';
+  const adjustments = getAdjustmentClient(initialState);
 
   const voucherRef = useRef<{ reload: () => void }>(undefined);
   const draftRef = useRef<{ reload: () => void }>(undefined);
@@ -155,8 +147,6 @@ const VouchersPage: React.FC = () => {
   const canViewDeposit =
     access.canViewWeb3Operations &&
     (access.canViewCollections || access.canAdminNetwork);
-
-  const auditor = useMemo(() => ({ id: meId, name: meName }), [meId, meName]);
 
   const reloadAdjusts = () => {
     draftRef.current?.reload();
@@ -385,7 +375,7 @@ const VouchersPage: React.FC = () => {
                   title="审批通过将生成凭证并过账，确认？"
                   onConfirm={async () => {
                     try {
-                      await approveAdjust(r.id, auditor);
+                      await adjustments.approve(r.id);
                       message.success('已审批并过账');
                       reloadAdjusts();
                     } catch (e) {
@@ -799,7 +789,7 @@ const VouchersPage: React.FC = () => {
               setEditingAdjust(undefined);
               message.success('已保存');
             } else {
-              await createAdjust(payload);
+              await adjustments.create(payload);
               message.success('已创建');
               setCreateOpen(false);
               setTab('drafts');
@@ -876,11 +866,7 @@ const VouchersPage: React.FC = () => {
         onFinish={async (values) => {
           if (!rejecting) return false;
           try {
-            await rejectAdjust(
-              rejecting.id,
-              auditor,
-              values.rejectReason.trim(),
-            );
+            await adjustments.reject(rejecting.id, values.rejectReason.trim());
             message.success('已驳回');
             setRejecting(undefined);
             reloadAdjusts();

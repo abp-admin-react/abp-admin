@@ -6,7 +6,6 @@ using AbpAdmin.Identity;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Volo.Abp.Identity;
-using Volo.Abp.PermissionManagement;
 using Volo.Abp.Uow;
 
 namespace AbpAdmin.Controllers;
@@ -18,7 +17,7 @@ public class RolePermissionController(IRolePermissionAppService permissions, IUn
 {
     [HttpGet]
     [UnitOfWork(IsDisabled = true)]
-    public async Task<GetPermissionListResultDto> GetAsync(Guid id, [FromQuery, Required] string expectedRoleName)
+    public async Task<RolePermissionListResultDto> GetAsync(Guid id, [FromQuery, Required] string expectedRoleName)
     {
         // A GET may already have a non-transactional UoW. Hold the role's shared lock in a new
         // transaction until ABP finishes reading the permissions keyed by its name.

@@ -1,6 +1,15 @@
 {
   "culture": "en",
   "texts": {
+    "Usage:ProjectApi": "Business template project API",
+    "Usage:ViewProjects": "Reads project lists and details through the administration API. Writes also require the corresponding action permission.",
+    "Usage:CreateProject": "Creates a project through the administration API. Project management permission is also required.",
+    "Usage:UpdateProject": "Updates a project through the administration API. Project management permission is also required.",
+    "Usage:DeleteProject": "Deletes a project through the administration API. Project management permission is also required.",
+    "Usage:DataScope": "Business data scope extension",
+    "Usage:ManageDemo": "Manages the example records on the business data scope extension page linked from role help.",
+    "Usage:DevTools": "Customer API development sample",
+    "Usage:ClientSample": "Allows calls to the client error sample endpoint when it is enabled in development or testing.",
     "Permission:BizTemplate": "Biz Template",
     "Permission:Projects": "Project management",
     "Permission:Create": "Create",
