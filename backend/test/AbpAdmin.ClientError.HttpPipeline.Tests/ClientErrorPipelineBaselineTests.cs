@@ -84,6 +84,23 @@ public class ClientErrorPipelineBaselineTests
         body.ShouldNotContain(ClientErrorFaultController.Marker);
     }
 
+    [Theory]
+    [InlineData(false, HttpStatusCode.NotFound, ClientErrorCodes.NotFound)]
+    [InlineData(true, HttpStatusCode.Forbidden, ClientErrorCodes.Forbidden)]
+    public async Task Missing_Entity_Uses_The_Explicit_Code_Or_Public_NotFound(
+        bool withExplicitCode, HttpStatusCode status, string code)
+    {
+        var (_, client) = await ClientErrorPipelineHost.HostTask;
+        using var response = await client.GetAsync($"{ClientErrorFaultController.MissingEntityPath}?withExplicitCode={withExplicitCode}");
+        var body = await response.Content.ReadAsStringAsync();
+
+        response.StatusCode.ShouldBe(status);
+        using var envelope = System.Text.Json.JsonDocument.Parse(body);
+        envelope.RootElement.GetProperty("error").GetProperty("code").GetString().ShouldBe(code);
+        body.ShouldNotContain(ClientErrorFaultController.Marker);
+        body.ShouldNotContain(nameof(ClientErrorFaultController));
+    }
+
     [Fact]
     public async Task Uncaught_Api_Exception_Should_Use_Request_Culture()
     {

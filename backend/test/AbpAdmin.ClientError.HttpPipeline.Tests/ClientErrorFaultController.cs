@@ -7,6 +7,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Volo.Abp;
+using Volo.Abp.Domain.Entities;
+using Volo.Abp.ExceptionHandling;
 using Volo.Abp.Validation;
 
 namespace AbpAdmin.ClientErrors;
@@ -26,6 +28,7 @@ public sealed class ClientErrorFaultController : ControllerBase
     public const string StringFailurePath = "/api/client-error-test/string-failure";
     public const string RegisteredPath = "/api/client-error-test/registered";
     public const string ValidationPath = "/api/client-error-test/validation";
+    public const string MissingEntityPath = "/api/client-error-test/missing-entity";
     public const string Marker = "INTERNAL_ONLY_MARKER";
 
     [HttpGet(BoomPath)]
@@ -48,6 +51,21 @@ public sealed class ClientErrorFaultController : ControllerBase
     public IActionResult Validation()
     {
         throw new AbpValidationException(Marker, [new ValidationResult(Marker, [Marker])]);
+    }
+
+    [HttpGet(MissingEntityPath)]
+    public IActionResult MissingEntity(bool withExplicitCode)
+    {
+        EntityNotFoundException exception = withExplicitCode
+            ? new CodedMissingEntity()
+            : new EntityNotFoundException(typeof(ClientErrorFaultController), Marker);
+        exception.Data[Marker] = Marker;
+        throw exception;
+    }
+
+    private sealed class CodedMissingEntity() : EntityNotFoundException(typeof(ClientErrorFaultController), Marker), IHasErrorCode
+    {
+        public string Code => ClientErrorCodes.Forbidden;
     }
 
     [HttpGet(FailureResultPath)]

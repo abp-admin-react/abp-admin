@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Volo.Abp;
 using Volo.Abp.DependencyInjection;
+using Volo.Abp.Domain.Entities;
 using Volo.Abp.ExceptionHandling;
 using Volo.Abp.Tracing;
 using Volo.Abp.Validation;
@@ -129,10 +130,15 @@ public class ClientErrorHttpProjector : IClientErrorHttpProjector, ITransientDep
             else
             {
                 internalCode ??= (context.Exception as IHasErrorCode)?.Code;
-                // ABP 校验异常无错误码时使用公开的校验分类，异常文本不参与投影。
-                if (string.IsNullOrEmpty(internalCode) && context.Exception is AbpValidationException)
+                // Framework exceptions without an explicit code use the safe public envelope for their type.
+                if (string.IsNullOrEmpty(internalCode))
                 {
-                    internalCode = ClientErrorCodes.ValidationFailed;
+                    internalCode = context.Exception switch
+                    {
+                        AbpValidationException => ClientErrorCodes.ValidationFailed,
+                        EntityNotFoundException => ClientErrorCodes.NotFound,
+                        _ => internalCode
+                    };
                 }
             }
         }
