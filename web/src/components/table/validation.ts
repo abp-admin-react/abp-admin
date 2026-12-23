@@ -1,4 +1,5 @@
 import type { GridQuery } from '@/abp/gridQuery';
+import { uuidPattern } from '@/utils/uuid';
 
 export type ColumnKind =
   | 'text'
@@ -7,18 +8,17 @@ export type ColumnKind =
   | 'number'
   | 'decimal'
   | 'date'
-  | 'boolean'
-  | 'display';
+  | 'boolean';
 
-interface FilterColumn {
-  colId?: string;
-  field?: string;
-  headerName?: string;
+export interface FilterColumn {
+  field: string;
+  label?: string;
+  choices?: Record<string, string>;
   kind?: ColumnKind;
 }
 
 function lookup(columns: FilterColumn[], field: string) {
-  return columns.find((col) => (col.colId ?? col.field) === field);
+  return columns.find((col) => col.field === field);
 }
 
 const hints: Partial<Record<ColumnKind, string>> = {
@@ -29,15 +29,21 @@ const hints: Partial<Record<ColumnKind, string>> = {
 };
 
 function hint(column: FilterColumn) {
-  return `「${column.headerName ?? column.field}」筛选值无效。${hints[column.kind ?? 'text'] ?? '请修改或清除此列条件。'}`;
+  return `「${column.label ?? column.field}」筛选值无效。${hints[column.kind ?? 'text'] ?? '请修改或清除此列条件。'}`;
 }
 
-const formats: Partial<Record<ColumnKind, RegExp>> = {
-  uuid: /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i,
-  decimal: /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/,
+const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+const formats: Partial<Record<ColumnKind, (value: string) => boolean>> = {
+  uuid: (v) => uuidPattern.test(v),
+  decimal: (v) => decimal.test(v),
+  number: (v) => decimal.test(v) && Number.isFinite(Number(v)),
 };
 
-export function inputHint(query: GridQuery, columns: FilterColumn[]) {
+export function inputHint(
+  query: Pick<GridQuery, 'filters'>,
+  columns: FilterColumn[],
+) {
   for (const group of query.filters) {
     const column = lookup(columns, group.field);
     const format = column?.kind && formats[column.kind];
@@ -45,7 +51,7 @@ export function inputHint(query: GridQuery, columns: FilterColumn[]) {
       format &&
       group.conditions.some(
         ({ value, valueTo }) =>
-          !format.test(value) || (valueTo != null && !format.test(valueTo)),
+          !format(value) || (valueTo != null && !format(valueTo)),
       )
     ) {
       return hint(column);
@@ -54,7 +60,6 @@ export function inputHint(query: GridQuery, columns: FilterColumn[]) {
   return undefined;
 }
 
-/** 管理端 skipErrorHandler 保留 Axios 的 ABP 信封。只用校验成员定位列，不展示服务端异常详情。 */
 export function serverHint(error: unknown, columns: FilterColumn[]) {
   const response = (
     error as {

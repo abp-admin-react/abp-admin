@@ -1,8 +1,8 @@
 import { history, request } from '@umijs/max';
 import { LOGIN_RETRY_PATH } from '@/utils/redirect';
-import type { PagedResult } from './identity';
+import type { PagedResult } from './types';
 
-export type GridFilterOperation =
+type GridFilterOperation =
   | 'eq'
   | 'ne'
   | 'contains'
@@ -28,14 +28,30 @@ export interface GridQuery {
   filters: { field: string; join: 'and' | 'or'; conditions: GridCondition[] }[];
   sort: { field: string; direction: 'asc' | 'desc' }[];
 }
-/** 表格自行展示筛选与网络错误，登录失效仍按管理端约定返回登录页。 */
-export async function postGridQuery<T>(
-  url: string,
+
+export function withGridScope(
   input: GridQuery,
-  signal: AbortSignal,
-) {
+  scope: Record<string, string | undefined>,
+): GridQuery {
+  const filters = [...input.filters];
+  for (const [field, value] of Object.entries(scope)) {
+    if (value) {
+      filters.push({
+        field,
+        join: 'and',
+        conditions: [{ op: 'eq', value: String(value) }],
+      });
+    }
+  }
+  return { ...input, filters };
+}
+
+export async function postGridQuery<
+  T,
+  Result extends PagedResult<T> = PagedResult<T>,
+>(url: string, input: GridQuery, signal: AbortSignal) {
   try {
-    return await request<PagedResult<T>>(url, {
+    return await request<Result>(url, {
       method: 'POST',
       data: input,
       signal,
