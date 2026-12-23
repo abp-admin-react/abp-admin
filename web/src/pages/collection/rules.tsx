@@ -120,7 +120,10 @@ function Web3RuleForm({
     };
   }, [section, scope, revision]);
 
-  const reload = () => setRevision((value) => value + 1);
+  const reload = () => {
+    setLoading(true);
+    setRevision((value) => value + 1);
+  };
   if (loading) return <Spin aria-label="加载规则" />;
   if (failed) {
     return (

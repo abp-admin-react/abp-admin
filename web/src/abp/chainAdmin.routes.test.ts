@@ -19,9 +19,10 @@ import {
   setDepositPolicy,
 } from './chainAdmin';
 
-// 链网运维写端点的 URL 形状锁（E2E 实测：单 Guid 参数端点 ?id= 形态 302 假成功，必须路径段）
 describe('chainAdmin write endpoint URL shapes', () => {
-  beforeEach(() => request.mockReset().mockResolvedValue(undefined));
+  beforeEach(() => {
+    request.mockReset().mockResolvedValue(undefined);
+  });
 
   it('approveLargeDeposit 使用路径段', async () => {
     await approveLargeDeposit('d1');
@@ -159,14 +160,34 @@ describe('chainAdmin write endpoint URL shapes', () => {
 
 it('充值和归集查询都可以按归集任务 ID 精确匹配', async () => {
   request.mockReset().mockResolvedValue({ items: [], totalCount: 0 });
-  await getDepositOrders({ skipCount: 0, maxResultCount: 20, sweepTaskId: 'task-1' });
+  await getDepositOrders({
+    skipCount: 0,
+    maxResultCount: 20,
+    sweepTaskId: 'task-1',
+  });
   expect(request).toHaveBeenLastCalledWith(
     '/api/app/collection-network-admin/deposit-orders',
-    { params: expect.objectContaining({ SkipCount: 0, MaxResultCount: 20, SweepTaskId: 'task-1' }) },
+    {
+      params: expect.objectContaining({
+        SkipCount: 0,
+        MaxResultCount: 20,
+        SweepTaskId: 'task-1',
+      }),
+    },
   );
-  await getSweepTasks({ skipCount: 0, maxResultCount: 1, sweepTaskId: 'task-1' });
+  await getSweepTasks({
+    skipCount: 0,
+    maxResultCount: 1,
+    sweepTaskId: 'task-1',
+  });
   expect(request).toHaveBeenLastCalledWith(
     '/api/app/collection-network-admin/sweep-tasks',
-    { params: expect.objectContaining({ SkipCount: 0, MaxResultCount: 1, SweepTaskId: 'task-1' }) },
+    {
+      params: expect.objectContaining({
+        SkipCount: 0,
+        MaxResultCount: 1,
+        SweepTaskId: 'task-1',
+      }),
+    },
   );
 });

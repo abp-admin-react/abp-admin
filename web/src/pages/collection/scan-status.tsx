@@ -1,4 +1,3 @@
-import { AgGridReact } from 'ag-grid-react';
 import {
   Alert,
   Button,
@@ -8,6 +7,8 @@ import {
   Select,
   Space,
   Spin,
+  Table,
+  type TableColumnsType,
   Tag,
   Typography,
 } from 'antd';
@@ -19,7 +20,8 @@ import {
   type NetworkStatusDto,
   type TokenStatusDto,
 } from '@/abp/chainAdmin';
-import { toGridColumns, useSearchableLocalGrid } from '@/components/remoteGrid';
+import { localSorter } from '@/components/table/localValues';
+import { useLocalRows } from '@/components/table/useLocalRows';
 
 const formatBlock = (value?: number | null) => value?.toLocaleString() ?? '—';
 const formatTime = (value?: string | null) =>
@@ -65,77 +67,85 @@ function NetworkScanDetails({ networkId }: { networkId: string }) {
     };
   }, [networkId]);
 
-  const detailGrid1 = useSearchableLocalGrid<TokenStatusDto>({
-    ariaLabel: '代币状态',
-    rowData: status?.tokens,
+  const tokenColumns: TableColumnsType<TokenStatusDto> = [
+    { sorter: localSorter('symbol'), title: '代币', dataIndex: 'symbol' },
+    {
+      sorter: localSorter('isEnabled', 'boolean'),
+      title: '状态',
+      dataIndex: 'isEnabled',
+      render: (enabled: boolean) => (
+        <Tag color={enabled ? 'success' : 'default'}>
+          {enabled ? '已启用' : '已停用'}
+        </Tag>
+      ),
+    },
+    {
+      sorter: localSorter('lastScannedBlock', 'number'),
+      title: '已扫描至区块',
+      dataIndex: 'lastScannedBlock',
+      render: formatBlock,
+    },
+    {
+      sorter: localSorter('blocksBehind', 'number'),
+      title: '落后块数',
+      dataIndex: 'blocksBehind',
+      render: formatBlock,
+    },
+    {
+      sorter: localSorter('lastScanAt', 'date'),
+      title: '最近扫描',
+      dataIndex: 'lastScanAt',
+      render: formatTime,
+    },
+    {
+      sorter: localSorter('lastScanProvider'),
+      title: '最近成功来源',
+      dataIndex: 'lastScanProvider',
+      render: (_, row) =>
+        row.lastScanProvider ? (
+          <Space orientation="vertical" size={4}>
+            {row.lastScanProvider}
+            <Typography.Text type="secondary">
+              {formatTime(row.lastScanProviderAt)}
+            </Typography.Text>
+          </Space>
+        ) : (
+          '—'
+        ),
+    },
+    {
+      sorter: localSorter('lastScanFailure'),
+      title: '扫链异常',
+      dataIndex: 'lastScanFailure',
+      render: (_, row) =>
+        row.lastScanFailure || row.scanReplayFromBlock != null ? (
+          <Space orientation="vertical" size={4}>
+            {row.lastScanFailure && (
+              <Tag color="warning">
+                {scanFailureLabels[row.lastScanFailure] ?? '查询失败'}
+              </Tag>
+            )}
+            {row.scanReplayFromBlock != null && (
+              <Typography.Text type="secondary">
+                待从区块 {formatBlock(row.scanReplayFromBlock)} 复扫
+              </Typography.Text>
+            )}
+          </Space>
+        ) : (
+          '—'
+        ),
+    },
+  ];
+  const tokenList = useLocalRows<TokenStatusDto>(status?.tokens, {
+    name: '代币状态',
+    columns: tokenColumns,
+    kinds: {
+      isEnabled: 'boolean',
+      blocksBehind: 'number',
+      lastScannedBlock: 'number',
+      lastScanAt: 'date',
+    },
     keywordFields: ['symbol', 'lastScanProvider', 'lastScanFailure'],
-    pagination: false,
-    getRowId: ({ data }) => String(data.id),
-    columnDefs: toGridColumns<TokenStatusDto>(
-      [
-        { title: '代币', dataIndex: 'symbol' },
-        {
-          title: '状态',
-          dataIndex: 'isEnabled',
-          render: (enabled: boolean) => (
-            <Tag color={enabled ? 'success' : 'default'}>
-              {enabled ? '已启用' : '已停用'}
-            </Tag>
-          ),
-        },
-        {
-          title: '已扫描至区块',
-          dataIndex: 'lastScannedBlock',
-          render: formatBlock,
-        },
-        { title: '落后块数', dataIndex: 'blocksBehind', render: formatBlock },
-        { title: '最近扫描', dataIndex: 'lastScanAt', render: formatTime },
-        {
-          title: '最近成功来源',
-          dataIndex: 'lastScanProvider',
-          render: (_, row) =>
-            row.lastScanProvider ? (
-              <Space orientation="vertical" size={4}>
-                {row.lastScanProvider}
-                <Typography.Text type="secondary">
-                  {formatTime(row.lastScanProviderAt)}
-                </Typography.Text>
-              </Space>
-            ) : (
-              '—'
-            ),
-        },
-        {
-          title: '扫链异常',
-          dataIndex: 'lastScanFailure',
-          render: (_, row) =>
-            row.lastScanFailure || row.scanReplayFromBlock != null ? (
-              <Space orientation="vertical" size={4}>
-                {row.lastScanFailure && (
-                  <Tag color="warning">
-                    {scanFailureLabels[row.lastScanFailure] ?? '查询失败'}
-                  </Tag>
-                )}
-                {row.scanReplayFromBlock != null && (
-                  <Typography.Text type="secondary">
-                    待从区块 {formatBlock(row.scanReplayFromBlock)} 复扫
-                  </Typography.Text>
-                )}
-              </Space>
-            ) : (
-              '—'
-            ),
-        },
-      ],
-      {
-        kinds: {
-          isEnabled: 'boolean',
-          blocksBehind: 'number',
-          lastScannedBlock: 'number',
-          lastScanAt: 'date',
-        },
-      },
-    ),
   });
   if (failed && !status)
     return (
@@ -177,8 +187,16 @@ function NetworkScanDetails({ networkId }: { networkId: string }) {
           },
         ]}
       />
-      {detailGrid1.searchBox}
-      <AgGridReact<TokenStatusDto> {...detailGrid1.gridProps} />
+      {tokenList.searchBox}
+      <Table<TokenStatusDto>
+        size="middle"
+        scroll={{ x: 'max-content' }}
+        aria-label="代币状态"
+        rowKey="id"
+        columns={tokenColumns}
+        dataSource={tokenList.dataSource}
+        pagination={false}
+      />
     </Space>
   );
 }

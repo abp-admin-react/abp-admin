@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { App } from 'antd';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getWeb3ConfigurationSections } from './config';
@@ -152,6 +158,10 @@ describe('Web3 配置', () => {
       canManageSettings: true,
       canUpdateSettings: true,
     });
+    const save = Promise.withResolvers<void>();
+    const reset = Promise.withResolvers<void>();
+    mocks.setSettingValues.mockReturnValueOnce(save.promise);
+    mocks.resetSettingValues.mockReturnValueOnce(reset.promise);
     const select = renderRules();
     expect(
       getWeb3ConfigurationSections(mocks.useAccess()).map(({ key }) => key),
@@ -170,9 +180,13 @@ describe('Web3 配置', () => {
         [walletWatchInterval]: '1',
       }),
     );
-    fireEvent.click(
-      await screen.findByRole('button', { name: '重置为默认值' }),
+    expect(screen.getByRole('button', { name: '重置为默认值' })).toBeDisabled();
+    expect(screen.getByLabelText(minWithdrawAmount)).toBeDisabled();
+    await act(async () => save.resolve());
+    await waitFor(() =>
+      expect(screen.getByLabelText(minWithdrawAmount)).toHaveValue('1'),
     );
+    fireEvent.click(screen.getByRole('button', { name: '重置为默认值' }));
     fireEvent.click(await screen.findByRole('button', { name: /^重\s*置$/ }));
     await waitFor(() =>
       expect(mocks.resetSettingValues).toHaveBeenCalledWith(
@@ -180,6 +194,8 @@ describe('Web3 配置', () => {
       ),
     );
     expect(mocks.resetSettingValues.mock.calls[0][0]).toHaveLength(2);
+    expect(screen.getByRole('button', { name: /^保\s*存$/ })).toBeDisabled();
+    await act(async () => reset.resolve());
     select('Chain', 'deposit');
     expect(await screen.findByLabelText(confirmationSetting)).toHaveValue('1');
     expect(screen.queryByLabelText(scanInterval)).toBeNull();

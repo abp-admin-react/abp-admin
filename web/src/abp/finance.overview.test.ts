@@ -5,9 +5,6 @@ vi.mock('@umijs/max', () => ({ request: (...a: unknown[]) => request(...a) }));
 
 import { getFinanceOverview } from './finance';
 
-// OCR E2E 回归锁：live overview 字段归一（该缺陷曾让 live 页面全 0 且恒显「借贷不平衡」告警）。
-// 后端 todayIncome/isBalanced/unearnedTotal/... → UI todayIn/balanced/prepaymentTotal/...，
-// 与 finance.voucher.test.ts 的凭证归一锁同根因同套路。
 describe('overview live DTO normalization', () => {
   beforeEach(() => {
     request.mockReset().mockResolvedValue({

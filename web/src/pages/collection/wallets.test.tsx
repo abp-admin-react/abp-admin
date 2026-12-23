@@ -79,6 +79,29 @@ describe('收款钱包', () => {
         'selected-network',
       ),
     );
+    await waitFor(() => expect(screen.getByLabelText('私钥')).toHaveValue(''));
+  });
+
+  it('保存失败时允许重试，保存成功即清空私钥，即使后续刷新失败', async () => {
+    render(<CollectionWalletsPage />, { wrapper: App });
+    await screen.findByText('归集加油钱包');
+    const titles = screen.getAllByText('提现打款钱包');
+    fireEvent.click(titles[titles.length - 1]);
+    fireEvent.change(await screen.findByLabelText('打款地址'), {
+      target: { value: `0x${'2'.repeat(40)}` },
+    });
+    const field = screen.getByLabelText('私钥');
+    fireEvent.change(field, { target: { value: 'test-only-draft' } });
+    const save = screen.getByRole('button', { name: '保存提现钱包' });
+    api.setWithdrawVault.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(save);
+    await waitFor(() => expect(api.setWithdrawVault).toHaveBeenCalledTimes(1));
+    expect(field).toHaveValue('test-only-draft');
+    api.getWalletStatus.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(save);
+    await screen.findByText('刷新钱包配置失败');
+    expect(api.setWithdrawVault).toHaveBeenCalledTimes(2);
+    expect(field).toHaveValue('');
   });
 
   it('仅提现权限时保留提现配置，隐藏网络密钥和平台地址编辑', async () => {
@@ -310,6 +333,37 @@ describe('收款钱包', () => {
     );
     expect(screen.getByText(updatedAddress)).toBeTruthy();
     expect(screen.queryByText('BNB 999')).toBeNull();
+  });
+
+  it('刷新后首次展开配置时显示最新的收款地址和打款地址', async () => {
+    const original = await api.getWalletStatus();
+    render(
+      <App>
+        <CollectionWalletsPage />
+      </App>,
+    );
+    await screen.findByText('归集加油钱包');
+    expect(screen.queryByLabelText('收款地址')).toBeNull();
+    expect(screen.queryByLabelText('打款地址')).toBeNull();
+
+    const vaultAddress = `0x${'3'.repeat(40)}`;
+    const withdrawAddress = `0x${'4'.repeat(40)}`;
+    api.getWalletStatus.mockResolvedValue({
+      ...original,
+      balancesAvailable: true,
+      withdrawAddress,
+      tokens: [{ ...original.tokens[0], vaultAddress }],
+    });
+    fireEvent.click(screen.getByRole('button', { name: '查询钱包余额' }));
+    await screen.findByText(vaultAddress);
+    fireEvent.click(screen.getByText('平台收款地址'));
+    expect(await screen.findByLabelText('收款地址')).toHaveValue(vaultAddress);
+    const titles = screen.getAllByText('提现打款钱包');
+    fireEvent.click(titles[titles.length - 1]);
+    expect(await screen.findByLabelText('打款地址')).toHaveValue(
+      withdrawAddress,
+    );
+    expect(screen.getByLabelText('私钥')).toHaveValue('');
   });
 
   it('其他管理员换地址后，余额和展示地址保持对应并保留编辑草稿', async () => {

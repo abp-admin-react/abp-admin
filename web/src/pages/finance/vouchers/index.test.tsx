@@ -1,4 +1,3 @@
-import { actionCell, fetchGridBlock } from '@root/tests/gridInteraction';
 import {
   fireEvent,
   render,
@@ -6,7 +5,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
-import { App } from 'antd';
+import { App, ConfigProvider } from 'antd';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModuleAvailabilityContext } from '@/hooks/useModuleAvailability';
@@ -15,7 +14,6 @@ import VouchersPage from './index';
 const mocks = vi.hoisted(() => ({
   access: vi.fn(),
   location: vi.fn(),
-  table: vi.fn(),
   getAdjusts: vi.fn(),
   getVoucher: vi.fn(),
   getVouchers: vi.fn(),
@@ -33,17 +31,9 @@ vi.mock('@umijs/max', () => ({
     <a href={to}>{children}</a>
   ),
 }));
-vi.mock('ag-grid-react', () => ({
-  AgGridReact: (props: unknown) => {
-    mocks.table(props);
-    return null;
-  },
-}));
 vi.mock('@/abp/finance', async (original) => ({
   ...(await original<typeof import('@/abp/finance')>()),
-  getAdjusts: mocks.getAdjusts,
   getVoucher: mocks.getVoucher,
-  getVouchers: mocks.getVouchers,
   financeGridQueries: {
     vouchers: mocks.getVouchers,
     adjustments: mocks.getAdjusts,
@@ -58,9 +48,11 @@ const withdrawalPath = `/collection/withdrawals?status=all&withdrawalId=${withdr
 
 function vouchers() {
   return (
-    <App>
-      <VouchersPage />
-    </App>
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <App>
+        <VouchersPage />
+      </App>
+    </ConfigProvider>
   );
 }
 
@@ -82,8 +74,7 @@ describe('会计凭证的提现单链接', () => {
       search: `?bizType=withdraw&bizRefId=${withdrawalId.toUpperCase()}`,
     });
     const view = render(vouchers());
-    const table = mocks.table.mock.lastCall?.[0];
-    await fetchGridBlock(table);
+    await waitFor(() => expect(mocks.getVouchers).toHaveBeenCalledOnce());
     expect(mocks.getVouchers).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ skipCount: 0, maxResultCount: 20 }),
       expect.any(AbortSignal),
@@ -100,25 +91,34 @@ describe('会计凭证的提现单链接', () => {
 
     mocks.location.mockReturnValue({ search: '' });
     view.rerender(vouchers());
-    const unfilteredTable = mocks.table.mock.lastCall?.[0];
     expect(screen.queryByRole('link', { name: '返回提现单' })).toBeNull();
-    await fetchGridBlock(unfilteredTable, {
-      filterModel: {
-        bizRefId: { filterType: 'text', type: 'equals', filter: 'order' },
-      },
-    });
-    expect(mocks.getVouchers).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        filters: [
-          {
-            field: 'bizRefId',
-            join: 'and',
-            conditions: [{ op: 'eq', value: 'order' }],
-          },
-        ],
+    fireEvent.click(screen.getByRole('button', { name: /^筛\s*选$/ }));
+    fireEvent.mouseDown(
+      await screen.findByRole('combobox', { name: '业务单号匹配方式' }),
+    );
+    fireEvent.click(
+      await screen.findByText('等于', {
+        selector: '.ant-select-item-option-content',
       }),
-      expect.any(AbortSignal),
-      '',
+    );
+    fireEvent.change(screen.getByLabelText('业务单号'), {
+      target: { value: 'order' },
+    });
+    fireEvent.click(screen.getByText('应用筛选'));
+    await waitFor(() =>
+      expect(mocks.getVouchers).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filters: [
+            {
+              field: 'bizRefId',
+              join: 'and',
+              conditions: [{ op: 'eq', value: 'order' }],
+            },
+          ],
+        }),
+        expect.any(AbortSignal),
+        '',
+      ),
     );
   });
 
@@ -141,8 +141,7 @@ describe('会计凭证的提现单链接', () => {
       search: `?bizType=deposit&bizRefId=${withdrawalId.toUpperCase()}`,
     });
     render(vouchers());
-    const table = mocks.table.mock.lastCall?.[0];
-    await fetchGridBlock(table);
+    await waitFor(() => expect(mocks.getVouchers).toHaveBeenCalledOnce());
     expect(mocks.getVouchers).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ skipCount: 0, maxResultCount: 20 }),
       expect.any(AbortSignal),
@@ -161,7 +160,8 @@ describe('会计凭证的提现单链接', () => {
     render(vouchers());
     expect(screen.getByText('提现凭证链接无效')).toBeTruthy();
     expect(screen.queryByRole('link', { name: '返回提现单' })).toBeNull();
-    expect(mocks.table).not.toHaveBeenCalled();
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(mocks.getVouchers).not.toHaveBeenCalled();
     expect(mocks.getVoucher).not.toHaveBeenCalled();
   });
 
@@ -202,12 +202,9 @@ describe('会计凭证的提现单链接', () => {
       mocks.location.mockReturnValue({ search: '?voucherId=voucher' });
       render(vouchers());
 
-      expect(
-        screen.getByRole('tab', { name: label, selected: true }),
-      ).toBeTruthy();
-      expect(screen.queryByRole('tab', { name: '凭证列表' })).toBeNull();
-      const table = mocks.table.mock.lastCall?.[0];
-      await fetchGridBlock(table);
+      expect(screen.getByText(label)).toBeInTheDocument();
+      expect(screen.queryByRole('tab')).toBeNull();
+      await waitFor(() => expect(mocks.getAdjusts).toHaveBeenCalledOnce());
       expect(mocks.getAdjusts).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ skipCount: 0, maxResultCount: 20 }),
         expect.any(AbortSignal),
@@ -221,27 +218,50 @@ describe('会计凭证的提现单链接', () => {
   it.each([
     ['canReverseFinanceAdjust', false],
     ['canReverseFinanceVouchers', true],
-  ])('凭证红冲动作按 %s 对应的服务端权限显示', (permission, visible) => {
+  ])('凭证红冲动作按 %s 对应的服务端权限显示', async (permission, visible) => {
     mocks.access.mockReturnValue({
       canViewFinanceVouchers: true,
       [permission]: true,
     });
     mocks.location.mockReturnValue({ search: '' });
-    render(vouchers());
-
-    const table = mocks.table.mock.lastCall?.[0];
-    const actions = actionCell(table, {
-      id: 'voucher',
-      status: 'Posted',
-      bizType: 'manual-adjust',
+    mocks.getVouchers.mockResolvedValue({
+      items: [
+        {
+          id: 'voucher',
+          voucherNo: 'V-1',
+          status: 'Posted',
+          bizType: 'manual-adjust',
+        },
+      ],
+      totalCount: 1,
     });
-    const row = render(actions);
-    expect(!!row.queryByText('红冲')).toBe(visible);
+    render(vouchers());
+    await screen.findByText('V-1');
+    expect(!!screen.queryByText('红冲')).toBe(visible);
   });
 
   it('停用财务后仍可审批他人的待审调账，且不需要凭证查看授权', async () => {
     mocks.access.mockReturnValue({ canApproveFinanceAdjust: true });
     mocks.location.mockReturnValue({ search: '' });
+    mocks.getAdjusts.mockResolvedValue({
+      items: [
+        {
+          id: 'adjustment',
+          adjustNo: 'ADJ-1',
+          status: 'Pending',
+          amount: 15,
+          currency: 'USD',
+          summary: '示例',
+          creationTime: '2026-12-01T12:01:00Z',
+          applicantId: 'other',
+          lines: [
+            { accountCode: '1001', debit: 15, credit: 0 },
+            { accountCode: '2201', debit: 0, credit: 15 },
+          ],
+        },
+      ],
+      totalCount: 1,
+    });
     render(
       <ModuleAvailabilityContext.Provider
         value={{ version: 1, initialized: true, states: { Finance: false } }}
@@ -250,19 +270,16 @@ describe('会计凭证的提现单链接', () => {
       </ModuleAvailabilityContext.Provider>,
     );
     expect(screen.getByText('财务工作区已停止受理新调账')).toBeTruthy();
-    const table = mocks.table.mock.lastCall?.[0];
-    const row = render(
-      <App>
-        {actionCell(table, {
-          id: 'adjustment',
-          status: 'Pending',
-          applicantId: 'other',
-        })}
-      </App>,
-    );
-    fireEvent.click(row.getByText('审批'));
+    expect(screen.queryByRole('button', { name: /审\s*批/ })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: /详\s*情/ }));
+    const entries = await screen.findByRole('table', { name: '调账分录' });
+    expect(entries).toHaveTextContent('1001');
+    expect(entries).toHaveTextContent('2201');
+    fireEvent.click(await screen.findByRole('button', { name: /审\s*批/ }));
     const confirmation = await screen.findByRole('tooltip');
-    fireEvent.click(within(confirmation).getByRole('button', { name: 'OK' }));
+    fireEvent.click(
+      within(confirmation).getByRole('button', { name: /确\s*定/ }),
+    );
     await waitFor(() =>
       expect(mocks.approveAdjust).toHaveBeenCalledExactlyOnceWith('adjustment'),
     );
@@ -275,49 +292,124 @@ describe('会计凭证的提现单链接', () => {
     [false, true, true, false, true],
   ])(
     '本人调账分别检查自审和每项操作权限',
-    (approve, reject, own, showApprove, showReject) => {
+    async (approve, reject, own, showApprove, showReject) => {
       mocks.access.mockReturnValue({
         canApproveFinanceAdjust: approve,
         canRejectFinanceAdjust: reject,
         canApproveOwnFinanceAdjust: own,
       });
       mocks.location.mockReturnValue({ search: '' });
+      mocks.getAdjusts.mockResolvedValue({
+        items: [
+          {
+            id: 'adjustment',
+            adjustNo: 'ADJ-1',
+            status: 'Pending',
+            amount: 15,
+            currency: 'USD',
+            summary: '示例',
+            creationTime: '2026-12-01T12:01:00Z',
+            applicantId: 'operator',
+          },
+        ],
+        totalCount: 1,
+      });
       render(vouchers());
-      const row = render(
-        actionCell(mocks.table.mock.lastCall?.[0], {
-          id: 'adjustment',
-          status: 'Pending',
-          applicantId: 'operator',
-        }),
+      await screen.findByText('ADJ-1');
+      fireEvent.click(await screen.findByRole('button', { name: /详\s*情/ }));
+      expect(!!screen.queryByRole('button', { name: /^审\s*批$/ })).toBe(
+        showApprove,
       );
-      expect(!!row.queryByText('审批')).toBe(showApprove);
-      expect(!!row.queryByText('驳回')).toBe(showReject);
-      expect(!!row.queryByText('本人发起')).toBe(!own);
+      expect(!!screen.queryByRole('button', { name: /^驳\s*回$/ })).toBe(
+        showReject,
+      );
+      expect(!!screen.queryByText('本人发起')).toBe(!own);
+    },
+  );
+
+  it.each(['驳回', '自批'])(
+    '打开本人调账驳回表单后收回%s权限，确认框关闭且不恢复',
+    async (lost) => {
+      const access = {
+        canRejectFinanceAdjust: true,
+        canApproveOwnFinanceAdjust: true,
+        canApproveFinanceAdjust: true,
+      };
+      mocks.access.mockReturnValue(access);
+      mocks.location.mockReturnValue({ search: '' });
+      mocks.getAdjusts.mockResolvedValue({
+        items: [
+          {
+            id: 'a',
+            adjustNo: 'ADJ-9',
+            status: 'Pending',
+            amount: 2,
+            currency: 'USD',
+            applicantId: 'operator',
+          },
+        ],
+        totalCount: 1,
+      });
+      const view = render(vouchers());
+      await screen.findByText('ADJ-9');
+      fireEvent.click(await screen.findByRole('button', { name: /详\s*情/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /驳\s*回/ }));
+      expect(await screen.findByLabelText('驳回意见')).toBeInTheDocument();
+      mocks.access.mockReturnValue({
+        ...access,
+        canRejectFinanceAdjust: lost !== '驳回',
+        canApproveOwnFinanceAdjust: lost !== '自批',
+      });
+      view.rerender(vouchers());
+      await waitFor(
+        () => expect(screen.queryByLabelText('驳回意见')).toBeNull(),
+        { timeout: 2200 },
+      );
+      mocks.access.mockReturnValue(access);
+      view.rerender(vouchers());
+      expect(screen.queryByLabelText('驳回意见')).toBeNull();
     },
   );
 
   it('编辑已存在的账簿调账会保留借贷科目和归属', async () => {
-    mocks.access.mockReturnValue({ canCreateFinanceAdjust: true });
+    mocks.access.mockReturnValue({
+      canCreateFinanceAdjust: true,
+      canViewFinanceVouchers: true,
+      canApproveFinanceAdjust: true,
+    });
     mocks.location.mockReturnValue({ search: '' });
-    render(vouchers());
-    const table = mocks.table.mock.lastCall?.[0];
-    const row = render(
-      actionCell(table, {
-        id: 'adjustment',
-        adjustNo: 'ADJ-1',
-        status: 'Draft',
-        applicantId: 'operator',
-        amount: 15,
-        currency: 'USD',
-        summary: '原摘要',
-        debitOwnerType: 'Platform',
-        debitOwnerId: '',
-        creditOwnerType: 'User',
-        creditOwnerId: 'customer',
-        lines: [{ accountCode: '1002' }, { accountCode: '2002' }],
-      }),
+    mocks.getAdjusts.mockImplementation(async (_input, _signal, scope) =>
+      scope === '?status=Pending'
+        ? { items: [], totalCount: 0 }
+        : {
+            items: [
+              {
+                id: 'adjustment',
+                adjustNo: 'ADJ-1',
+                status: 'Draft',
+                applicantId: 'operator',
+                amount: 15,
+                currency: 'USD',
+                summary: '原摘要',
+                debitOwnerType: 'Platform',
+                debitOwnerId: '',
+                creditOwnerType: 'User',
+                creditOwnerId: 'customer',
+                lines: [{ accountCode: '1002' }, { accountCode: '2002' }],
+              },
+            ],
+            totalCount: 1,
+          },
     );
-    fireEvent.click(row.getByText('编辑'));
+    render(vouchers());
+    await waitFor(() => expect(mocks.getVouchers).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('tab', { name: '账簿调账待审批' }));
+    await waitFor(() => expect(mocks.getAdjusts).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('tab', { name: '账簿调账草稿' }));
+    const more = await screen.findByRole('button', { name: '更多操作 ADJ-1' });
+    expect(screen.queryByText('编辑')).toBeNull();
+    fireEvent.click(more);
+    fireEvent.click(await screen.findByText('编辑'));
     const dialog = await screen.findByRole('dialog');
     expect(
       within(dialog).getByLabelText('贷方科目编码（可空，默认 3101）'),
@@ -331,6 +423,7 @@ describe('会计凭证的提现单链接', () => {
         'adjustment',
         expect.objectContaining({
           debitAccountCode: '1002',
+          currency: 'USD',
           debitOwnerType: 'Platform',
           debitOwnerId: '',
           creditAccountCode: '2002',
@@ -339,5 +432,12 @@ describe('会计凭证的提现单链接', () => {
         }),
       ),
     );
+    await waitFor(() => expect(mocks.getAdjusts).toHaveBeenCalledTimes(3));
+    expect(mocks.getAdjusts.mock.calls.map((call) => call[2])).toEqual([
+      '?status=Pending',
+      '?status=Draft%2CRejected',
+      '?status=Draft%2CRejected',
+    ]);
+    expect(mocks.getVouchers).toHaveBeenCalledOnce();
   });
 });

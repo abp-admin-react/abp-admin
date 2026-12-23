@@ -1,4 +1,3 @@
-import { actionCell, fetchGridBlock } from '@root/tests/gridInteraction';
 import {
   act,
   fireEvent,
@@ -11,7 +10,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import TransactionsPage from './index';
 
 const mocks = vi.hoisted(() => ({
-  table: vi.fn(),
   list: vi.fn(),
   detail: vi.fn(),
   location: vi.fn(),
@@ -24,14 +22,7 @@ vi.mock('@umijs/max', () => ({
   useAccess: mocks.access,
   useLocation: mocks.location,
 }));
-vi.mock('ag-grid-react', () => ({
-  AgGridReact: (props: unknown) => {
-    mocks.table(props);
-    return null;
-  },
-}));
 vi.mock('@/abp/finance', () => ({
-  getVouchers: mocks.list,
   financeGridQueries: { vouchers: mocks.list },
   getVoucher: mocks.detail,
   financeErrorText: () => '加载失败',
@@ -45,14 +36,39 @@ describe('分录查询页', () => {
     mocks.access.mockReturnValue({ canViewFinanceVouchers: true });
     mocks.location.mockReturnValue({ search: '' });
     mocks.list.mockResolvedValue({ items: [], totalCount: 0 });
+    mocks.detail.mockReset();
   });
 
-  it('按用户、邮箱、事务和业务条件查询', async () => {
+  it('跨页后提交业务范围返回首页，列条件和业务范围一起查询', async () => {
+    mocks.list.mockImplementation(
+      async ({ skipCount, filters }, _signal, scope) => ({
+        items: [
+          {
+            id: 'v',
+            voucherNo: filters.length
+              ? '已筛选'
+              : scope
+                ? '范围内'
+                : `凭证-${skipCount}`,
+            creationTime: '2026-11-13T00:00:00Z',
+          },
+        ],
+        totalCount: scope ? 1 : 21,
+      }),
+    );
     render(
       <AntdApp>
         <TransactionsPage />
       </AntdApp>,
     );
+    await screen.findByText('凭证-0');
+    fireEvent.click(screen.getByText('2', { selector: 'a' }));
+    await waitFor(() =>
+      expect(mocks.list.mock.calls.map(([q]) => q.skipCount)).toEqual([0, 20]),
+    );
+    await screen.findByText('凭证-20');
+    expect(screen.getByLabelText('凭证 ID')).not.toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '查询范围' }));
     fireEvent.change(screen.getByLabelText('凭证 ID'), {
       target: { value: 'voucher' },
     });
@@ -62,28 +78,39 @@ describe('分录查询页', () => {
     const form = screen.getByLabelText('用户邮箱').closest('form');
     if (!form) throw new Error('缺少分录查询表单');
     await act(async () => fireEvent.submit(form));
-    const table = mocks.table.mock.lastCall?.[0];
-    const text = (filter: string) => ({
-      filterType: 'text',
-      type: 'equals',
-      filter,
-    });
-    const filterModel = {
-      userId: text('user'),
-      bizRefId: text('deposit-id'),
-      phase: text('pay'),
-      creationTime: {
-        filterType: 'date',
-        type: 'inRange',
-        dateFrom: '2026-11-01',
-        dateTo: '2026-11-02',
-      },
+    await screen.findByText('范围内');
+    expect(screen.queryByTitle('2')).toBeNull();
+    expect(mocks.list.mock.calls.map(([q]) => q.skipCount)).toEqual([0, 20, 0]);
+    fireEvent.click(screen.getByRole('button', { name: /^筛\s*选$/ }));
+    await screen.findByText('应用筛选');
+    const equals = (name: string) => {
+      const combo = screen.getByRole('combobox', { name: `${name}匹配方式` });
+      fireEvent.mouseDown(combo);
+      fireEvent.keyDown(combo, { key: 'ArrowDown', keyCode: 40 });
+      fireEvent.keyDown(combo, { key: 'Enter', keyCode: 13 });
     };
-    await fetchGridBlock(table, { startRow: 10, endRow: 20, filterModel });
+    const enter = (name: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    equals('用户 ID');
+    enter('用户 ID', 'user');
+    equals('业务单号');
+    enter('业务单号', 'deposit-id');
+    equals('业务阶段');
+    enter('业务阶段', 'pay');
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '时间匹配方式' }));
+    fireEvent.click(
+      await screen.findByText('介于', {
+        selector: '.ant-select-item-option-content',
+      }),
+    );
+    enter('时间', '2026-11-01');
+    enter('时间上限', '2026-11-02');
+    fireEvent.click(screen.getByText('应用筛选'));
+    await screen.findByText('已筛选');
     expect(mocks.list).toHaveBeenCalledWith(
       expect.objectContaining({
-        skipCount: 10,
-        maxResultCount: 10,
+        skipCount: 0,
+        maxResultCount: 20,
         filters: expect.arrayContaining([
           {
             field: 'userId',
@@ -94,6 +121,11 @@ describe('分录查询页', () => {
             field: 'bizRefId',
             join: 'and',
             conditions: [{ op: 'eq', value: 'deposit-id' }],
+          },
+          {
+            field: 'phase',
+            join: 'and',
+            conditions: [{ op: 'eq', value: 'pay' }],
           },
           {
             field: 'creationTime',
@@ -130,11 +162,22 @@ describe('分录查询页', () => {
         {
           seq: 1,
           accountCode: '2201',
+          ownerType: 'User',
           ownerId: 'user',
+          userDisplayName: '财务小林',
           bucket: '',
           debitText: '0',
           creditText: '0.000000000000000001',
           balanceAfterText: '10.000000000000000001',
+        },
+        {
+          seq: 2,
+          accountCode: '1001',
+          ownerType: 'Agent',
+          ownerId: 'AG-123',
+          userDisplayName: '不应显示的代理人名',
+          debitText: '0.000000000000000001',
+          creditText: '0',
         },
       ],
     });
@@ -143,14 +186,12 @@ describe('分录查询页', () => {
         <TransactionsPage />
       </AntdApp>,
     );
-    await waitFor(() =>
-      expect(
-        mocks.table.mock.calls.some(
-          ([props]) =>
-            props.rowData?.[0]?.balanceAfterText === '10.000000000000000001',
-        ),
-      ).toBe(true),
-    );
+    expect(await screen.findByText('10.000000000000000001')).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: '复制用户 ID（财务小林）' }),
+    ).toBeVisible();
+    expect(screen.getByText('AG-123')).toBeVisible();
+    expect(screen.queryByText('不应显示的代理人名')).toBeNull();
     expect(mocks.detail).toHaveBeenCalledWith('linked');
     expect(screen.getByRole('link', { name: 'linked' })).toHaveAttribute(
       'href',
@@ -160,19 +201,24 @@ describe('分录查询页', () => {
       'href',
       '/finance/balance-adjustments?adjustmentId=adjustment',
     );
-    const detailTable = mocks.table.mock.calls.find(
-      ([props]) => props.rowData,
-    )?.[0];
     expect(
-      detailTable.columnDefs.map((column: { field: string }) => column.field),
-    ).toContain('bucket');
+      screen.getByRole('columnheader', { name: /余额桶/ }),
+    ).toBeInTheDocument();
     expect(
-      detailTable.columnDefs.map((column: { field: string }) => column.field),
-    ).toContain('balanceAfterText');
+      screen.getByRole('columnheader', { name: /变动后余额/ }),
+    ).toBeInTheDocument();
   });
 
   it('只展示最后选中的流水，忽略迟到的链接或表格请求', async () => {
     mocks.location.mockReturnValue({ search: '?voucherId=linked' });
+    mocks.list.mockResolvedValue({
+      items: ['first', 'second'].map((id) => ({
+        id,
+        voucherNo: `凭证-${id}`,
+        creationTime: '2026-11-13T00:00:00Z',
+      })),
+      totalCount: 2,
+    });
     const replies: Record<string, (value: unknown) => void> = {};
     mocks.detail.mockImplementation(
       (id: string) =>
@@ -186,13 +232,12 @@ describe('分录查询页', () => {
       </AntdApp>,
     );
     await waitFor(() => expect(replies.linked).toBeTruthy());
-    const table = mocks.table.mock.calls[0][0];
-    const first = render(actionCell(table, { id: 'first' }));
-    fireEvent.click(first.getByRole('button', { name: '查看分录' }));
-    first.unmount();
-    const second = render(actionCell(table, { id: 'second' }));
-    fireEvent.click(second.getByRole('button', { name: '查看分录' }));
-    second.unmount();
+    const [first, second] = await screen.findAllByRole('button', {
+      name: '查看分录',
+    });
+    fireEvent.click(first);
+    fireEvent.click(second);
+    await waitFor(() => expect(replies.second).toBeTruthy());
     const result = (id: string) => ({
       id,
       bizType: 'wallet-adjust',

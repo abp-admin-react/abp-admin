@@ -1,6 +1,9 @@
-import { PageContainer } from '@ant-design/pro-components';
+import {
+  PageContainer,
+  type ProColumns,
+  ProTable,
+} from '@ant-design/pro-components';
 import { Link, useAccess, useModel } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
 import {
   Alert,
   App,
@@ -13,13 +16,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import {
-  useCallback,
-  useEffect,
-  useRef as useGridRef,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { businessGridQueries, gridScope } from '@/abp/businessGrid';
 import {
   approveLargeDeposit,
@@ -28,19 +25,15 @@ import {
   depositStatusLabel,
   getDepositOrders,
 } from '@/abp/chainAdmin';
-import {
-  type ChainConnState,
-  onChainConnState,
-  onChainDepositChanged,
-} from '@/abp/chainSignalR';
-import {
-  toGridColumns,
-  useSearchableLocalGrid,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
-import { useScopedGridQuery } from '@/hooks/useScopedGridQuery';
+import { onChainDepositChanged } from '@/abp/chainSignalR';
+import { formatUtc } from '@/components/table/fields';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+import { userIdColumn } from '@/components/UserNameWithId';
+
 import { depositVouchersUrl } from '@/pages/finance/vouchers/navigation';
-import { isValidRecordId, RecordFocus } from './record-focus';
+import ChainConnectionTag from './ChainConnectionTag';
+import { uuidPattern } from '@/utils/uuid';
+import { RecordFocus } from './record-focus';
 import {
   depositRecordUrl,
   memberFundsUrl,
@@ -52,9 +45,6 @@ import { useChainRecordRefresh } from './use-chain-record-refresh';
 const { Text } = Typography;
 const DEPOSIT_LIST_PATH = '/operations/payments?view=deposits';
 
-/**
- * 充值记录：接收链上推送，并定时核对最终状态。
- */
 export default function DepositsPage({
   embedded = false,
   depositId,
@@ -72,179 +62,142 @@ export default function DepositsPage({
   const access = useAccess();
   const { initialState } = useModel('@@initialState');
   const currentUserId = initialState?.currentUser?.userid;
-  const refreshGrid = useGridRef<(preserveRows?: boolean) => void>(undefined);
   const [data, setData] = useState<DepositOrderListDto[]>([]);
   const focused = depositId !== undefined;
-  const invalidId = focused && !isValidRecordId(depositId);
+  const invalidId = focused && !uuidPattern.test(depositId);
   const invalidSweepId =
-    !focused && sweepTaskId !== undefined && !isValidRecordId(sweepTaskId);
+    !focused && sweepTaskId !== undefined && !uuidPattern.test(sweepTaskId);
   const [loading, setLoading] = useState(focused && !invalidId);
   const [loadFailed, setLoadFailed] = useState(false);
   const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [symbolFilter, setSymbolFilter] = useState<string | undefined>();
-  const [connState, setConnState] = useState<ChainConnState>('disconnected');
   const latestRequest = useRef(0);
 
-  const reload = useCallback(
-    async (background = false) => {
-      refreshGrid.current?.(background);
-      if (!focused || invalidId || invalidSweepId) return;
-      const request = ++latestRequest.current;
-      if (!background) setLoading(true);
-      try {
-        const result = await getDepositOrders({
-          skipCount: 0,
-          maxResultCount: 1,
-          depositId,
-        });
-        if (request !== latestRequest.current) return;
-        const rows = focused
-          ? result.items.filter(
-              (item) => item.id.toLowerCase() === depositId.toLowerCase(),
-            )
-          : result.items;
-        setData(rows);
-
-        setLoadFailed(false);
-      } catch {
-        if (focused && !background && request === latestRequest.current) {
-          setData([]);
-          setLoadFailed(true);
-        }
-      } finally {
-        if (request === latestRequest.current) setLoading(false);
-      }
-    },
-    [depositId, focused, invalidId, invalidSweepId],
-  );
-
-  useEffect(() => {
-    if (focused) void reload();
-  }, [focused, reload]);
-  useChainRecordRefresh(reload, onChainDepositChanged);
-  useEffect(() => onChainConnState(setConnState), []);
-
-  const connView =
-    connState === 'connected'
-      ? { color: 'success' as const, text: '实时推送：已连接' }
-      : connState === 'connecting'
-        ? { color: 'warning' as const, text: '连接中…' }
-        : { color: 'error' as const, text: '已断开，重连中' };
-
-  const renderStatus = (_value: string, row: DepositOrderListDto) => {
+  const renderStatus = (row: DepositOrderListDto) => {
     const config = depositStatusLabel(row);
     return <Tag color={config.color}>{config.text}</Tag>;
   };
 
-  const columns = [
+  const columns: ProColumns<DepositOrderListDto>[] = [
     ...(!focused
       ? [
           {
+            sorter: { multiple: 100 },
             title: '充值单号',
             dataIndex: 'id',
             width: 120,
-            render: (id: string) => (
-              <Link to={depositRecordUrl(id)} aria-label={`查看充值单 ${id}`}>
-                {id.slice(0, 8)}…
+            render: (_: unknown, row: DepositOrderListDto) => (
+              <Link
+                to={depositRecordUrl(row.id)}
+                aria-label={`查看充值单 ${row.id}`}
+              >
+                {row.id.slice(0, 8)}…
               </Link>
             ),
           },
         ]
       : []),
     {
+      sorter: { multiple: 99 },
       title: '交易哈希',
       dataIndex: 'txHash',
       width: 180,
       ellipsis: true,
-      render: (v: string) => (
-        <Tooltip title={v}>
+      render: (_, row) => (
+        <Tooltip title={row.txHash}>
           <Text
-            copyable={{ text: v }}
+            copyable={{ text: row.txHash }}
             style={{ fontFamily: 'monospace', fontSize: 12 }}
-          >{`${v.slice(0, 12)}...${v.slice(-6)}`}</Text>
+          >{`${row.txHash.slice(0, 12)}...${row.txHash.slice(-6)}`}</Text>
         </Tooltip>
       ),
     },
     {
+      sorter: { multiple: 98 },
       title: 'Log#',
       dataIndex: 'logIndex',
       width: 60,
       align: 'center' as const,
     },
+    userIdColumn(97),
     {
-      title: '用户',
-      dataIndex: 'userId',
-      width: 120,
-      ellipsis: true,
-      render: (v: string) => (
-        <Text
-          style={{ fontFamily: 'monospace', fontSize: 11 }}
-        >{`${v.slice(0, 8)}...`}</Text>
-      ),
-    },
-    {
+      sorter: { multiple: 96 },
       title: '网络',
       dataIndex: 'networkName',
       width: 80,
-      render: (v: string) => <Tag color="cyan">{v}</Tag>,
+      render: (_, row) => <Tag color="cyan">{row.networkName}</Tag>,
     },
-    { title: '代币', dataIndex: 'symbol', width: 70 },
     {
+      sorter: { multiple: 95 },
+      title: '代币',
+      dataIndex: 'symbol',
+      search: false,
+      width: 70,
+    },
+    {
+      sorter: { multiple: 94 },
       title: '毛额',
       dataIndex: 'amount',
       width: 110,
       align: 'right' as const,
-      render: (v: string | null, row: DepositOrderListDto) =>
-        v ?? (
+      render: (_, row) =>
+        row.amount ?? (
           <Tooltip title={row.rawAmount}>
             <Tag color="warning">超精度</Tag>
           </Tooltip>
         ),
     },
     {
+      sorter: { multiple: 93 },
       title: '手续费',
       dataIndex: 'fee',
       width: 90,
       align: 'right' as const,
-      render: (v?: string) => v ?? '-',
+      render: (_, row) => row.fee ?? '-',
     },
     {
+      sorter: { multiple: 92 },
       title: '净额',
       dataIndex: 'actualAmount',
       width: 110,
       align: 'right' as const,
-      // 快照两列同写同无（后端契约）——无快照的历史单直接回退毛额展示
-      render: (v?: string, row?: DepositOrderListDto) => v ?? row?.amount,
+      render: (_, row) => row.actualAmount ?? row?.amount,
     },
     {
+      sorter: { multiple: 91 },
       title: '状态',
       dataIndex: 'status',
+      search: false,
       width: 120,
-      render: renderStatus,
+      render: (_, row) => renderStatus(row),
     },
     {
+      sorter: { multiple: 90 },
       title: '区块',
       dataIndex: 'blockNumber',
       width: 100,
-      render: (v: number) => (
+      render: (_, row) => (
         <Text style={{ fontFamily: 'monospace' }}>
-          {Number(v).toLocaleString()}
+          {Number(row.blockNumber).toLocaleString()}
         </Text>
       ),
     },
     {
+      sorter: { multiple: 89 },
       title: '充值地址',
       dataIndex: 'toAddress',
       width: 140,
       ellipsis: true,
-      render: (v: string) => (
+      render: (_, row) => (
         <Text
           style={{ fontFamily: 'monospace', fontSize: 11 }}
-        >{`${v.slice(0, 8)}...${v.slice(-6)}`}</Text>
+        >{`${row.toAddress.slice(0, 8)}...${row.toAddress.slice(-6)}`}</Text>
       ),
     },
     {
-      title: '创建时间',
+      sorter: { multiple: 88 },
+      render: (_, row) => formatUtc(row.creationTime),
+      title: '创建时间（UTC）',
       dataIndex: 'creationTime',
       width: 180,
     },
@@ -266,9 +219,7 @@ export default function DepositsPage({
                       await approveLargeDeposit(row.id);
                       message.success('已放行入队');
                       reload();
-                    } catch {
-                      /* 全局拦截器提示（链网运维写路径错误码已本地化） */
-                    }
+                    } catch {}
                   }}
                 >
                   <Button size="small" type="primary">
@@ -295,69 +246,68 @@ export default function DepositsPage({
     status: focused ? undefined : statusFilter,
     symbol: focused ? undefined : symbolFilter,
   });
-  const recordColumns = toGridColumns<DepositOrderListDto>(columns, {
-    utcDateFields: ['creationTime'],
-    kinds: {
-      amount: 'decimal',
-      fee: 'decimal',
-      actualAmount: 'decimal',
-      blockNumber: 'number',
-      logIndex: 'number',
+
+  const depositsGrid = useProQuery<DepositOrderListDto>(
+    businessGridQueries.deposits,
+    {
+      scope: depositsGridScope,
+      name: '充值记录',
+      remember: true,
+      columns,
+      kinds: {
+        creationTime: 'date',
+        amount: 'decimal',
+        fee: 'decimal',
+        actualAmount: 'decimal',
+        blockNumber: 'number',
+        logIndex: 'number',
+      },
+
+      enabled: !focused && !invalidSweepId,
     },
-  });
-  const depositsGrid = useSearchableRemoteGrid<DepositOrderListDto>({
-    ariaLabel: '充值记录',
-    getRowId: ({ data }) => String(data.id),
-    query: useScopedGridQuery(businessGridQueries.deposits, depositsGridScope),
-    columnDefs: recordColumns,
-  });
-  const focusedGrid = useSearchableLocalGrid<DepositOrderListDto>({
-    ariaLabel: '充值记录',
-    getRowId: ({ data }) => String(data.id),
-    pagination: false,
-    rowData: data,
-    columnDefs: recordColumns,
-    keywordFields: ['txHash', 'toAddress', 'userId', 'symbol'],
-  });
-  const visibleGrid = focused ? focusedGrid : depositsGrid;
-  refreshGrid.current = (background) => background ? depositsGrid.refreshCachedRows() : depositsGrid.refresh();
-  const content = (
-    <Card
-      extra={
-        <Space>
-          <Tag color={connView.color}>{connView.text}</Tag>
-          {!focused && !invalidSweepId && (
-            <>
-              <Select
-                placeholder="状态"
-                allowClear
-                style={{ width: 140 }}
-                value={statusFilter}
-                onChange={(v) => {
-                  setStatusFilter(v);
-                }}
-                options={Object.entries(DEPOSIT_STATUS_LABELS).map(
-                  ([value, cfg]) => ({ value, label: cfg.text }),
-                )}
-              />
-              <Select
-                placeholder="代币"
-                allowClear
-                style={{ width: 100 }}
-                value={symbolFilter}
-                onChange={(v) => {
-                  setSymbolFilter(v);
-                }}
-                options={[
-                  { value: 'USDT', label: 'USDT' },
-                  { value: 'USDC', label: 'USDC' },
-                ]}
-              />
-            </>
-          )}
-        </Space>
+  );
+
+  const { refresh } = depositsGrid;
+  const reload = useCallback(
+    async (background = false) => {
+      if (invalidId || invalidSweepId) return;
+      if (!focused) return refresh();
+      const request = ++latestRequest.current;
+      if (!background) setLoading(true);
+      try {
+        const result = await getDepositOrders({
+          skipCount: 0,
+          maxResultCount: 1,
+          depositId,
+        });
+        if (request !== latestRequest.current) return;
+        const rows = focused
+          ? result.items.filter(
+              (item) => item.id.toLowerCase() === depositId.toLowerCase(),
+            )
+          : result.items;
+        setData(rows);
+
+        setLoadFailed(false);
+      } catch {
+        if (focused && !background && request === latestRequest.current) {
+          setData([]);
+          setLoadFailed(true);
+        }
+      } finally {
+        if (request === latestRequest.current) setLoading(false);
       }
-    >
+    },
+    [refresh, depositId, focused, invalidId, invalidSweepId],
+  );
+
+  useEffect(() => {
+    if (focused) void reload();
+  }, [focused, reload]);
+  useChainRecordRefresh(reload, onChainDepositChanged);
+
+  const content = (
+    <Card title="充值记录" extra={<ChainConnectionTag />}>
       {focused && (
         <RecordFocus
           kind="充值"
@@ -375,7 +325,7 @@ export default function DepositsPage({
                     ? `超精度 ${record.symbol}`
                     : `${record.amount} ${record.symbol}`}
                 </Text>
-                {renderStatus(record.status, record)}
+                {renderStatus(record)}
                 <Text copyable>充值单号 {record.id}</Text>
                 {record.balanceTxnId &&
                   (access.canViewMemberFunds ? (
@@ -442,8 +392,46 @@ export default function DepositsPage({
       )}
       {!invalidSweepId && (!focused || record) && (
         <>
-          {visibleGrid.searchBox}
-          <AgGridReact<DepositOrderListDto> {...visibleGrid.gridProps} />
+          <div className="admin-table-toolbar">
+            {!focused && depositsGrid.searchBox}
+            {!focused && (
+              <Space wrap>
+                <Select
+                  aria-label="充值状态"
+                  placeholder="状态"
+                  allowClear
+                  style={{ width: 140 }}
+                  value={statusFilter}
+                  onChange={setStatusFilter}
+                  options={Object.entries(DEPOSIT_STATUS_LABELS).map(
+                    ([value, cfg]) => ({ value, label: cfg.text }),
+                  )}
+                />
+                <Select
+                  aria-label="充值代币"
+                  placeholder="代币"
+                  allowClear
+                  style={{ width: 100 }}
+                  value={symbolFilter}
+                  onChange={setSymbolFilter}
+                  options={[
+                    { value: 'USDT', label: 'USDT' },
+                    { value: 'USDC', label: 'USDC' },
+                  ]}
+                />
+              </Space>
+            )}
+          </div>
+          <ProTable<DepositOrderListDto>
+            {...listDefaults}
+            aria-label="充值记录"
+            rowKey="id"
+            columns={columns}
+            key={depositId}
+            {...(focused
+              ? { dataSource: data, pagination: false as const }
+              : depositsGrid.queryProps)}
+          />
         </>
       )}
     </Card>

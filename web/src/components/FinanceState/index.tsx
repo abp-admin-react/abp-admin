@@ -1,11 +1,6 @@
-/**
- * 财务页通用边界状态（页面清单 v1 §2.0）：
- * - 无权限：接口 403 → 「没有权限查看此页面」，不显示任何数据和按钮
- * - 报错：「加载失败」+「重试」；业务错误码按 §1.2 映射，其余显示后端 message
- * - 空状态：各页通过 emptyText 传入
- */
 import { Button, Empty, Result } from 'antd';
-import React, { useCallback, useState } from 'react';
+import type React from 'react';
+import { useCallback, useState } from 'react';
 import { financeErrorText, isFinanceForbidden } from '@/abp/finance';
 
 export type FinanceLoadState = 'ok' | 'forbidden' | 'error';

@@ -3,34 +3,52 @@ import {
   getChainProgressReplay,
   onChainConnState,
   onChainDepositChanged,
+  onChainHotWalletChanged,
   onChainScanProgress,
+  onChainSweepChanged,
+  onChainVaultCheck,
 } from './chainSignalR';
 
 const fake = vi.hoisted(() => {
   class Hub {
     state = 'Disconnected';
-    events = new Map<string, (value: unknown) => void>();
+    events = new Map<string, (value?: unknown) => void>();
     start = vi.fn(() => Promise.resolve());
     stop = vi.fn(() => Promise.resolve());
     closed = () => {};
-    onclose(fn: () => void) { this.closed = fn; }
+    onclose(fn: () => void) {
+      this.closed = fn;
+    }
     onreconnected() {}
     onreconnecting() {}
-    on(name: string, fn: (value: unknown) => void) { this.events.set(name, fn); }
+    on(name: string, fn: (value: unknown) => void) {
+      this.events.set(name, fn);
+    }
   }
   return {
-    Hub, hubs: [] as Hub[], session: vi.fn<(listener: () => void) => () => void>(),
+    Hub,
+    hubs: [] as Hub[],
+    session: vi.fn<(listener: () => void) => () => void>(),
   };
 });
 
-vi.mock('./oidc', () => ({ getAccessToken: vi.fn(), onSessionChanged: fake.session }));
+vi.mock('./oidc', () => ({
+  getAccessToken: vi.fn(),
+  onSessionChanged: fake.session,
+}));
 vi.mock('@microsoft/signalr', () => ({
   HubConnectionState: { Disconnected: 'Disconnected', Connected: 'Connected' },
   LogLevel: { Warning: 3 },
   HubConnectionBuilder: class {
-    configureLogging() { return this; }
-    withUrl() { return this; }
-    withAutomaticReconnect() { return this; }
+    configureLogging() {
+      return this;
+    }
+    withUrl() {
+      return this;
+    }
+    withAutomaticReconnect() {
+      return this;
+    }
     build() {
       const hub = new fake.Hub();
       fake.hubs.push(hub);
@@ -73,7 +91,10 @@ it('shares one connection and cancels replay, pending retries and late callbacks
 
 it('rotates the connection and discards old-session messages even if the page stays mounted', async () => {
   let changeSession!: () => void;
-  fake.session.mockImplementation((fn) => { changeSession = fn; return () => {}; });
+  fake.session.mockImplementation((fn) => {
+    changeSession = fn;
+    return () => {};
+  });
   const onDeposit = vi.fn();
   const unsubscribe = onChainDepositChanged(onDeposit);
   try {
@@ -85,8 +106,25 @@ it('rotates the connection and discards old-session messages even if the page st
     first.events.get('ChainDepositChanged')?.({ depositOrderId: 'old' });
     expect(onDeposit).not.toHaveBeenCalled();
     fake.hubs[1].events.get('ChainDepositChanged')?.({ depositOrderId: 'new' });
-    expect(onDeposit).toHaveBeenCalledWith({ depositOrderId: 'new' });
+    expect(onDeposit).toHaveBeenCalledExactlyOnceWith();
     await Promise.resolve();
+  } finally {
+    unsubscribe();
+  }
+});
+
+it.each([
+  ['ChainDepositChanged', onChainDepositChanged],
+  ['ChainSweepChanged', onChainSweepChanged],
+  ['ChainVaultCheck', onChainVaultCheck],
+  ['ChainHotWalletChanged', onChainHotWalletChanged],
+] as const)('refreshes on a payload-free %s signal', (name, subscribe) => {
+  fake.session.mockReturnValue(() => {});
+  const refresh = vi.fn();
+  const unsubscribe = subscribe(refresh);
+  try {
+    fake.hubs[0].events.get(name)?.();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith();
   } finally {
     unsubscribe();
   }

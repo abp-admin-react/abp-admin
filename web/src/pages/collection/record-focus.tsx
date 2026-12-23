@@ -2,10 +2,6 @@ import { Link } from '@umijs/max';
 import { Alert, Button, Space } from 'antd';
 import type { ReactNode } from 'react';
 
-export function isValidRecordId(value: string) {
-  return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
-}
-
 export function RecordFocus({
   kind,
   listPath,

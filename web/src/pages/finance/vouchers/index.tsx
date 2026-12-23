@@ -8,9 +8,9 @@ import {
   ProFormSelect,
   ProFormText,
   ProFormTextArea,
+  ProTable,
 } from '@ant-design/pro-components';
 import { Link, useAccess, useLocation, useModel } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
 import {
   Alert,
   App,
@@ -19,9 +19,12 @@ import {
   Drawer,
   Popconfirm,
   Space,
+  Table,
+  type TableColumnsType,
   Tag,
 } from 'antd';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { gridScope } from '@/abp/businessGrid';
 import {
   ADJUST_STATUS_LABEL,
@@ -46,14 +49,14 @@ import {
 } from '@/abp/finance';
 import { financeHelpHeader } from '@/components/FinanceHelp';
 import { FinanceStateView, useFinanceLoad } from '@/components/FinanceState';
-import {
-  toGridColumns,
-  useSearchableLocalGrid,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { localSorter } from '@/components/table/localValues';
+import RowActions from '@/components/table/RowActions';
+import { useLocalRows } from '@/components/table/useLocalRows';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+import UserNameWithId from '@/components/UserNameWithId';
+
 import { useModuleEnabled } from '@/hooks/useModuleAvailability';
-import { useScopedGridQuery } from '@/hooks/useScopedGridQuery';
-import { isValidRecordId } from '@/pages/collection/record-focus';
+import { uuidPattern } from '@/utils/uuid';
 import { isNotFound } from '@/requestErrorConfig';
 import { formatForDisplay } from '@/utils/time';
 import {
@@ -72,18 +75,16 @@ function useAdjustmentGrid(
   columns: ProColumns<FinManualAdjustDto>[],
   status: string,
 ) {
-  return useSearchableRemoteGrid<FinManualAdjustDto>({
-    ariaLabel: '账簿调账',
-    getRowId: ({ data }) => data.id,
-    query: useScopedGridQuery(
-      financeGridQueries.adjustments,
-      gridScope({ status }),
-    ),
-    columnDefs: toGridColumns(columns, {
-      pro: true,
+  return {
+    columns,
+    ...useProQuery<FinManualAdjustDto>(financeGridQueries.adjustments, {
+      name: '账簿调账',
+      remember: true,
+      columns,
       kinds: { amount: 'decimal', creationTime: 'date' },
+      scope: gridScope({ status }),
     }),
-  });
+  };
 }
 
 const VouchersPage: React.FC = () => {
@@ -97,14 +98,9 @@ const VouchersPage: React.FC = () => {
   const meId = resolveFinanceUserId(currentUser);
   const adjustments = getAdjustmentClient(initialState);
 
-  const voucherRef = useRef<{ reload: () => void }>(undefined);
-  const draftRef = useRef<{ reload: () => void }>(undefined);
-  const pendingRef = useRef<{ reload: () => void }>(undefined);
-  const postedRef = useRef<{ reload: () => void }>(undefined);
   const adjustFormRef = useRef<ProFormInstance>(undefined);
   const [pendingFieldErrors, setPendingFieldErrors] = useState<string[]>([]);
 
-  /** 服务端字段名与表单字段名按大小写无关方式匹配。 */
   const ADJUST_FORM_FIELDS = [
     'amount',
     'currency',
@@ -131,7 +127,10 @@ const VouchersPage: React.FC = () => {
   const voucherRequest = useRef(0);
   const [createOpen, setCreateOpen] = useState(false);
   const [editingAdjust, setEditingAdjust] = useState<FinManualAdjustDto>();
-  const [adjustDetail, setAdjustDetail] = useState<FinManualAdjustDto>();
+  const [adjustment, setAdjustment] = useState<{
+    tab: AdjustTab;
+    record: FinManualAdjustDto;
+  }>();
   const [rejecting, setRejecting] = useState<FinManualAdjustDto>();
   const load = useFinanceLoad();
   const canViewVouchers = !!access.canViewFinanceVouchers;
@@ -139,8 +138,21 @@ const VouchersPage: React.FC = () => {
   const canApprove = !!access.canApproveFinanceAdjust;
   const canSubmit = acceptsNewWork && !!access.canSubmitFinanceAdjust;
   const canViewDrafts = canCreate || !!access.canSubmitFinanceAdjust;
+  useEffect(() => {
+    if (!canCreate) {
+      setEditingAdjust(undefined);
+      setCreateOpen(false);
+    }
+  }, [canCreate]);
   const canReject = !!access.canRejectFinanceAdjust;
   const canApproveOwn = !!access.canApproveOwnFinanceAdjust;
+  const mayReview = (record: FinManualAdjustDto) =>
+    !!meId && (record.applicantId !== meId || canApproveOwn);
+  const canRejectCurrent =
+    rejecting?.status === 'Pending' && canReject && mayReview(rejecting);
+  useEffect(() => {
+    if (!canRejectCurrent) setRejecting(undefined);
+  }, [canRejectCurrent]);
   const canReverse = !!access.canReverseFinanceAdjust;
   const canViewWithdrawal =
     access.canViewWeb3Operations && access.canAdminWithdrawals;
@@ -148,19 +160,14 @@ const VouchersPage: React.FC = () => {
     access.canViewWeb3Operations &&
     (access.canViewCollections || access.canAdminNetwork);
 
-  const reloadAdjusts = () => {
-    draftRef.current?.reload();
-    pendingRef.current?.reload();
-    postedRef.current?.reload();
-    voucherRef.current?.reload();
-  };
-
-  /** 单据状态已变化时，重新读取列表并关闭过期详情。 */
   const onActionError = (e: unknown) => {
     message.error(financeErrorText(e));
     if (financeErrorCode(e) === FINANCE_ERROR.InvalidStatus) {
-      reloadAdjusts();
-      setAdjustDetail(undefined);
+      adjustGrids.drafts.refresh();
+      adjustGrids.pending.refresh();
+      adjustGrids.posted.refresh();
+      vouchersGrid.refresh();
+      setAdjustment(undefined);
     }
   };
 
@@ -199,7 +206,7 @@ const VouchersPage: React.FC = () => {
   const deepVoucherId = recordType ? null : search.get('voucherId');
   const bizRefId = search.get('bizRefId');
   const focusedRecordId =
-    recordType && bizRefId && isValidRecordId(bizRefId)
+    recordType && bizRefId && uuidPattern.test(bizRefId)
       ? bizRefId.toLowerCase()
       : undefined;
   const invalidRecordFilter = recordType && !focusedRecordId;
@@ -222,15 +229,46 @@ const VouchersPage: React.FC = () => {
     openVoucher,
   ]);
 
+  const reopenDraft = async (record: FinManualAdjustDto) => {
+    if (
+      !acceptsNewWork ||
+      !canCreate ||
+      !meId ||
+      record.applicantId !== meId ||
+      record.status !== 'Rejected'
+    )
+      return;
+    try {
+      const draft = await reopenAdjust(record.id, { id: meId, canCreate });
+      message.success('已回到草稿');
+      setAdjustment(undefined);
+      setEditingAdjust(draft);
+      adjustGrids.drafts.refresh();
+    } catch (e) {
+      onActionError(e);
+    }
+  };
+
   const statusTag = (s: AdjustStatus) => {
     const cfg = ADJUST_STATUS_LABEL[s];
     return <Tag color={cfg.color}>{cfg.text}</Tag>;
   };
 
   const adjustColumns = (mode: AdjustTab): ProColumns<FinManualAdjustDto>[] => [
-    { title: '单号', dataIndex: 'adjustNo', width: 120 },
-    { title: '摘要', dataIndex: 'summary', ellipsis: true },
     {
+      sorter: { multiple: 100 },
+      title: '单号',
+      dataIndex: 'adjustNo',
+      width: 120,
+    },
+    {
+      sorter: { multiple: 99 },
+      title: '摘要',
+      dataIndex: 'summary',
+      ellipsis: true,
+    },
+    {
+      sorter: { multiple: 98 },
       title: '金额',
       dataIndex: 'amount',
       width: 100,
@@ -238,21 +276,32 @@ const VouchersPage: React.FC = () => {
         `${r.amount.toFixed(2)} ${r.currency}`,
     },
     {
+      sorter: { multiple: 97 },
       title: '状态',
       dataIndex: 'status',
+      search: false,
       width: 90,
       render: (_: unknown, r: FinManualAdjustDto) => statusTag(r.status),
     },
     {
+      sorter: { multiple: 96 },
       title: '申请人',
-      dataIndex: 'applicantName',
-      width: 140,
-      ellipsis: true,
-      render: (_, row) => row.applicantName || row.applicantId,
+      dataIndex: 'applicantId',
+      formItemProps: { label: '申请人 ID' },
+      tooltip: '按申请人 ID 筛选和排序',
+      width: 160,
+      render: (_, row) => (
+        <UserNameWithId
+          id={row.applicantId}
+          name={row.applicantName}
+          kind="员工"
+        />
+      ),
     },
     ...(mode === 'drafts'
       ? [
           {
+            sorter: { multiple: 95 },
             title: '驳回意见',
             dataIndex: 'rejectReason',
             ellipsis: true,
@@ -266,28 +315,42 @@ const VouchersPage: React.FC = () => {
         ]
       : []),
     {
+      sorter: { multiple: 94 },
       title: '创建时间',
       dataIndex: 'creationTime',
       render: (_: unknown, r: any) => formatForDisplay(r.creationTime),
       width: 170,
     },
     {
+      fixed: 'right' as const,
       title: '操作',
       valueType: 'option' as const,
-      width: 240,
+      width: 168,
       render: (_: unknown, r: FinManualAdjustDto) => {
         const acts: React.ReactNode[] = [
-          <a key="detail" onClick={() => setAdjustDetail(r)}>
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 0 }}
+            key="detail"
+            onClick={() => setAdjustment({ tab: mode, record: r })}
+          >
             详情
-          </a>,
+          </Button>,
         ];
         const isApplicant = r.applicantId === meId;
         if (mode === 'drafts' && isApplicant) {
           if (r.status === 'Draft' && canCreate) {
             acts.push(
-              <a key="edit" onClick={() => setEditingAdjust(r)}>
+              <Button
+                type="link"
+                size="small"
+                style={{ paddingInline: 0 }}
+                key="edit"
+                onClick={() => setEditingAdjust(r)}
+              >
                 编辑
-              </a>,
+              </Button>,
               <Popconfirm
                 key="del"
                 title="确认删除该草稿？"
@@ -295,13 +358,20 @@ const VouchersPage: React.FC = () => {
                   try {
                     await deleteAdjust(r.id);
                     message.success('已删除');
-                    reloadAdjusts();
+                    adjustGrids.drafts.refresh();
                   } catch (e) {
                     onActionError(e);
                   }
                 }}
               >
-                <a>删除</a>
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 0 }}
+                  danger
+                >
+                  删除
+                </Button>
               </Popconfirm>,
             );
           }
@@ -314,7 +384,8 @@ const VouchersPage: React.FC = () => {
                   try {
                     await submitAdjust(r.id);
                     message.success('已提交审批');
-                    reloadAdjusts();
+                    adjustGrids.drafts.refresh();
+                    adjustGrids.pending.refresh();
                   } catch (e) {
                     onActionError(e);
                     const bad = financeErrorFields(e);
@@ -325,74 +396,37 @@ const VouchersPage: React.FC = () => {
                   }
                 }}
               >
-                <a>提交</a>
+                <Button type="link" size="small" style={{ paddingInline: 0 }}>
+                  提交
+                </Button>
               </Popconfirm>,
             );
           }
-          // 驳回单据先回到草稿才能编辑。
           if (r.status === 'Rejected' && canCreate && acceptsNewWork) {
             acts.push(
               <Popconfirm
                 key="reopen"
                 title="单据将回到草稿，可修改后再提交。驳回意见会保留。"
-                onConfirm={async () => {
-                  try {
-                    const draft = await reopenAdjust(r.id, {
-                      id: meId,
-                      canCreate,
-                    });
-                    setEditingAdjust(draft);
-                    message.success('已回到草稿');
-                    reloadAdjusts();
-                  } catch (e) {
-                    onActionError(e);
-                  }
-                }}
+                onConfirm={() => reopenDraft(r)}
               >
-                <a>重新编辑</a>
+                <Button type="link" size="small" style={{ paddingInline: 0 }}>
+                  重新编辑
+                </Button>
               </Popconfirm>,
             );
           }
         }
-        // 本人单据需要额外的自批权限。
         if (
           mode === 'pending' &&
-          (canApprove || canReject) &&
+          r.status === 'Pending' &&
           meId &&
-          r.status === 'Pending'
+          !mayReview(r)
         ) {
-          if (r.applicantId === meId && !canApproveOwn) {
-            acts.push(
-              <Tag key="self" color="orange">
-                本人发起
-              </Tag>,
-            );
-          } else {
-            if (canApprove)
-              acts.push(
-                <Popconfirm
-                  key="ok"
-                  title="审批通过将生成凭证并过账，确认？"
-                  onConfirm={async () => {
-                    try {
-                      await adjustments.approve(r.id);
-                      message.success('已审批并过账');
-                      reloadAdjusts();
-                    } catch (e) {
-                      onActionError(e);
-                    }
-                  }}
-                >
-                  <a>审批</a>
-                </Popconfirm>,
-              );
-            if (canReject)
-              acts.push(
-                <a key="reject" onClick={() => setRejecting(r)}>
-                  驳回
-                </a>,
-              );
-          }
+          acts.push(
+            <Tag key="self" color="orange">
+              本人发起
+            </Tag>,
+          );
         }
         if (canReverse && r.status === 'Posted') {
           acts.push(
@@ -403,25 +437,39 @@ const VouchersPage: React.FC = () => {
                 try {
                   await reverseAdjust(r.id);
                   message.success('已冲销');
-                  reloadAdjusts();
+                  adjustGrids.posted.refresh();
+                  vouchersGrid.refresh();
                 } catch (e) {
                   onActionError(e);
                 }
               }}
             >
-              <a>冲销</a>
+              <Button
+                type="link"
+                size="small"
+                style={{ paddingInline: 0 }}
+                danger
+              >
+                冲销
+              </Button>
             </Popconfirm>,
           );
         }
         const voucherId = r.voucherId;
         if (voucherId && canViewVouchers) {
           acts.push(
-            <a key="voucher" onClick={() => openVoucher(voucherId)}>
+            <Button
+              type="link"
+              size="small"
+              style={{ paddingInline: 0 }}
+              key="voucher"
+              onClick={() => openVoucher(voucherId)}
+            >
               查看会计凭证
-            </a>,
+            </Button>,
           );
         }
-        return acts;
+        return <RowActions name={r.adjustNo || r.id}>{acts}</RowActions>;
       },
     },
   ];
@@ -448,177 +496,336 @@ const VouchersPage: React.FC = () => {
     ...adjustmentTabs.filter(({ allowed }) => allowed).map(({ key }) => key),
   ];
 
-  const detailGrid2 = useSearchableLocalGrid<
+  const adjustDetail =
+    adjustment && availableTabs.includes(adjustment.tab)
+      ? adjustment.record
+      : undefined;
+  useEffect(() => {
+    if (adjustment && !adjustDetail) setAdjustment(undefined);
+  }, [adjustment, adjustDetail]);
+
+  const entryColumns: TableColumnsType<
     NonNullable<FinVoucherDto['entries']>[number]
-  >({
-    ariaLabel: '凭证分录',
-    rowData: detail?.entries || [],
-    keywordFields: ['accountCode', 'accountName', 'ownerId', 'bucket'],
-    pagination: false,
-    getRowId: ({ data }) => String(data.seq),
-    columnDefs: toGridColumns<NonNullable<FinVoucherDto['entries']>[number]>(
-      [
-        { title: '#', dataIndex: 'seq', width: 50 },
-        { title: '科目', dataIndex: 'accountCode', width: 90 },
-        { title: '名称', dataIndex: 'accountName', width: 120 },
-        { title: '归属', dataIndex: 'ownerId', width: 150 },
-        { title: '余额桶', dataIndex: 'bucket', width: 100 },
-        { title: '借', dataIndex: 'debit', width: 90 },
-        { title: '贷', dataIndex: 'credit', width: 90 },
-        {
-          title: '变动后余额',
-          dataIndex: 'balanceAfterText',
-          width: 140,
-        },
-      ],
-      {
-        pro: true,
-        kinds: {
-          seq: 'number',
-          debit: 'decimal',
-          credit: 'decimal',
-          balanceAfterText: 'decimal',
-        },
-      },
-    ),
+  > = [
+    {
+      sorter: localSorter('seq', 'number'),
+      title: '#',
+      dataIndex: 'seq',
+      width: 50,
+    },
+    {
+      sorter: localSorter('accountCode'),
+      title: '科目',
+      dataIndex: 'accountCode',
+      width: 90,
+    },
+    {
+      sorter: localSorter('accountName'),
+      title: '名称',
+      dataIndex: 'accountName',
+      width: 120,
+    },
+    {
+      sorter: localSorter('ownerId'),
+      title: '归属',
+      dataIndex: 'ownerId',
+      width: 190,
+      render: (_, row) =>
+        row.ownerType === 'User' ? (
+          <UserNameWithId id={row.ownerId} name={row.userDisplayName} />
+        ) : (
+          row.ownerId || '—'
+        ),
+    },
+    {
+      sorter: localSorter('bucket'),
+      title: '余额桶',
+      dataIndex: 'bucket',
+      width: 100,
+    },
+    {
+      sorter: localSorter('debit', 'decimal'),
+      title: '借',
+      dataIndex: 'debit',
+      width: 90,
+    },
+    {
+      sorter: localSorter('credit', 'decimal'),
+      title: '贷',
+      dataIndex: 'credit',
+      width: 90,
+    },
+    {
+      sorter: localSorter('balanceAfterText', 'decimal'),
+      title: '变动后余额',
+      dataIndex: 'balanceAfterText',
+      width: 140,
+    },
+  ];
+  const voucherEntries = useLocalRows<
+    NonNullable<FinVoucherDto['entries']>[number]
+  >(detail?.entries || [], {
+    name: '凭证分录',
+    keywordFields: [
+      'accountCode',
+      'accountName',
+      'ownerId',
+      'userDisplayName',
+      'bucket',
+    ],
+    recordId: detail?.id,
   });
-  const detailGrid1 = useSearchableLocalGrid<
+  const adjustLineColumns: TableColumnsType<
     FinManualAdjustDto['lines'][number]
-  >({
-    ariaLabel: '调账分录',
-    rowData: adjustDetail?.lines,
-    keywordFields: ['accountCode', 'summary'],
-    pagination: false,
-    getRowId: ({ data }) => String((adjustDetail?.lines ?? []).indexOf(data)),
-    columnDefs: toGridColumns<FinManualAdjustDto['lines'][number]>(
-      [
-        { title: '科目', dataIndex: 'accountCode', width: 90 },
-        { title: '借', dataIndex: 'debit', width: 90 },
-        { title: '贷', dataIndex: 'credit', width: 90 },
-        { title: '摘要', dataIndex: 'summary', ellipsis: true },
-      ],
-      { pro: true, kinds: { debit: 'decimal', credit: 'decimal' } },
-    ),
-  });
+  > = [
+    {
+      sorter: localSorter('accountCode'),
+      title: '科目',
+      dataIndex: 'accountCode',
+      width: 90,
+    },
+    {
+      sorter: localSorter('debit', 'decimal'),
+      title: '借',
+      dataIndex: 'debit',
+      width: 90,
+    },
+    {
+      sorter: localSorter('credit', 'decimal'),
+      title: '贷',
+      dataIndex: 'credit',
+      width: 90,
+    },
+    {
+      sorter: localSorter('summary'),
+      title: '摘要',
+      dataIndex: 'summary',
+      ellipsis: true,
+    },
+  ];
+  const adjustLines = useLocalRows(
+    adjustDetail?.lines?.map((line, key) => ({ ...line, key })),
+    {
+      name: '调账分录',
+      keywordFields: ['accountCode', 'summary'],
+      recordId: adjustDetail?.id,
+    },
+  );
   const adjustGrids = {
     drafts: useAdjustmentGrid(adjustColumns('drafts'), 'Draft,Rejected'),
     pending: useAdjustmentGrid(adjustColumns('pending'), 'Pending'),
     posted: useAdjustmentGrid(adjustColumns('posted'), 'Posted,Reversed'),
   };
-  draftRef.current = { reload: adjustGrids.drafts.refresh };
-  pendingRef.current = { reload: adjustGrids.pending.refresh };
-  postedRef.current = { reload: adjustGrids.posted.refresh };
   const vouchersGridScope = gridScope({
     bizType: focusedRecordId ? recordType : undefined,
     bizRefId: focusedRecordId,
   });
-  const vouchersGrid = useSearchableRemoteGrid<FinVoucherDto>({
-    ariaLabel: '会计凭证',
-    getRowId: ({ data }) => String(data.id),
-    query: useScopedGridQuery(financeGridQueries.vouchers, vouchersGridScope),
-    columnDefs: toGridColumns<FinVoucherDto>(
-      [
-        {
-          title: '凭证号',
-          dataIndex: 'voucherNo',
-          width: 150,
-        },
-        {
-          title: '业务类型',
-          dataIndex: 'bizType',
-          width: 130,
-          valueEnum: voucherBusinessTypes,
-        },
-        {
-          title: '业务单号',
-          dataIndex: 'bizRefId',
-          width: 120,
-        },
-        {
-          title: '业务阶段',
-          dataIndex: 'phase',
-          width: 100,
-        },
-        {
-          title: '期间',
-          dataIndex: 'periodLabel',
-          width: 90,
-        },
-        {
-          title: '状态',
-          dataIndex: 'status',
-          width: 90,
-          render: (_, r) => (
-            <Tag color={r.status === 'Posted' ? 'success' : 'error'}>
-              {r.status === 'Posted' ? '已过账' : '已冲销'}
-            </Tag>
-          ),
-        },
-        {
-          title: '借方合计',
-          dataIndex: 'debitTotal',
-          width: 100,
-        },
-        {
-          title: '贷方合计',
-          dataIndex: 'creditTotal',
-          width: 100,
-        },
-        {
-          title: '时间',
-          dataIndex: 'creationTime',
-          render: (_: unknown, r: any) => formatForDisplay(r.creationTime),
-          width: 170,
-        },
-        {
-          title: '操作',
-          valueType: 'option',
-          width: 160,
-          render: (_, r) => {
-            const acts = [
-              <a key="d" onClick={() => openVoucher(r.id)}>
-                详情
-              </a>,
-            ];
-            if (
-              access.canReverseFinanceVouchers &&
-              r.status === 'Posted' &&
-              r.bizType === 'manual-adjust' &&
-              !r.reversalOf
-            ) {
-              acts.push(
-                <Popconfirm
-                  key="rev"
-                  title="红冲将生成反向凭证，确认？"
-                  onConfirm={async () => {
-                    try {
-                      await reverseVoucher(r.id);
-                      message.success('已红冲');
-                      voucherRef.current?.reload();
-                    } catch (e) {
-                      message.error(financeErrorText(e));
-                    }
-                  }}
-                >
-                  <a>红冲</a>
-                </Popconfirm>,
-              );
-            }
-            return acts;
-          },
-        },
-      ],
-      {
-        pro: true,
-        kinds: {
-          debitTotal: 'decimal',
-          creditTotal: 'decimal',
-          creationTime: 'date',
-        },
+  const vouchersColumns: ProColumns<FinVoucherDto>[] = [
+    {
+      sorter: { multiple: 100 },
+      title: '凭证号',
+      dataIndex: 'voucherNo',
+      width: 150,
+    },
+    {
+      sorter: { multiple: 99 },
+      title: '业务类型',
+      dataIndex: 'bizType',
+      search: !focusedRecordId,
+      width: 130,
+      valueEnum: voucherBusinessTypes,
+    },
+    {
+      sorter: { multiple: 98 },
+      title: '业务单号',
+      dataIndex: 'bizRefId',
+      search: !focusedRecordId,
+      width: 120,
+    },
+    {
+      sorter: { multiple: 97 },
+      title: '业务阶段',
+      dataIndex: 'phase',
+      width: 100,
+    },
+    {
+      sorter: { multiple: 96 },
+      title: '期间',
+      dataIndex: 'periodLabel',
+      width: 90,
+    },
+    {
+      sorter: { multiple: 95 },
+      title: '状态',
+      dataIndex: 'status',
+      width: 90,
+      render: (_, r) => (
+        <Tag color={r.status === 'Posted' ? 'success' : 'error'}>
+          {r.status === 'Posted' ? '已过账' : '已冲销'}
+        </Tag>
+      ),
+    },
+    {
+      sorter: { multiple: 94 },
+      title: '借方合计',
+      dataIndex: 'debitTotal',
+      width: 100,
+    },
+    {
+      sorter: { multiple: 93 },
+      title: '贷方合计',
+      dataIndex: 'creditTotal',
+      width: 100,
+    },
+    {
+      sorter: { multiple: 92 },
+      title: '时间',
+      dataIndex: 'creationTime',
+      render: (_: unknown, r: any) => formatForDisplay(r.creationTime),
+      width: 170,
+    },
+    {
+      fixed: 'right' as const,
+      title: '操作',
+      valueType: 'option',
+      width: 160,
+      render: (_, r) => {
+        const acts = [
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 0 }}
+            key="d"
+            onClick={() => openVoucher(r.id)}
+          >
+            详情
+          </Button>,
+        ];
+        if (
+          access.canReverseFinanceVouchers &&
+          r.status === 'Posted' &&
+          r.bizType === 'manual-adjust' &&
+          !r.reversalOf
+        ) {
+          acts.push(
+            <Popconfirm
+              key="rev"
+              title="红冲将生成反向凭证，确认？"
+              onConfirm={async () => {
+                try {
+                  await reverseVoucher(r.id);
+                  message.success('已红冲');
+                  vouchersGrid.refresh();
+                } catch (e) {
+                  message.error(financeErrorText(e));
+                }
+              }}
+            >
+              <Button
+                type="link"
+                size="small"
+                style={{ paddingInline: 0 }}
+                danger
+              >
+                红冲
+              </Button>
+            </Popconfirm>,
+          );
+        }
+        return acts;
       },
-    ),
+    },
+  ];
+  const vouchersGrid = useProQuery<FinVoucherDto>(financeGridQueries.vouchers, {
+    name: '会计凭证',
+    remember: true,
+    detailId: detail?.id,
+    restoreDetail: (id, rows) => {
+      if (
+        canViewVouchers &&
+        !focusedRecordId &&
+        rows.some((item) => item.id === id)
+      )
+        void openVoucher(id);
+    },
+    columns: vouchersColumns,
+    kinds: {
+      debitTotal: 'decimal',
+      creditTotal: 'decimal',
+      creationTime: 'date',
+    },
+    scope: vouchersGridScope,
   });
-  voucherRef.current = { reload: vouchersGrid.refresh };
+  const tables = [
+    {
+      key: 'vouchers',
+      label: '凭证列表',
+      children: invalidRecordFilter ? (
+        <Alert
+          type="warning"
+          showIcon
+          title={
+            recordType === 'deposit' ? '充值凭证链接无效' : '提现凭证链接无效'
+          }
+          action={<Link to="/finance/vouchers">查看全部凭证</Link>}
+        />
+      ) : (
+        <>
+          {focusedRecordId && (
+            <Alert
+              type="info"
+              showIcon
+              title={`${recordLabel} ${focusedRecordId} 的会计凭证`}
+              style={{ marginBottom: 16 }}
+              action={
+                <Space wrap>
+                  {canViewRecord && (
+                    <Link
+                      to={
+                        recordType === 'deposit'
+                          ? depositRecordUrl(focusedRecordId)
+                          : withdrawalRecordUrl(focusedRecordId)
+                      }
+                    >
+                      返回{recordLabel}
+                    </Link>
+                  )}
+                  <Link to="/finance/vouchers">查看全部凭证</Link>
+                </Space>
+              }
+            />
+          )}
+          <div className="admin-table-toolbar">{vouchersGrid.searchBox}</div>
+          <ProTable<FinVoucherDto>
+            {...listDefaults}
+            aria-label="会计凭证"
+            rowKey="id"
+            columns={vouchersColumns}
+            {...vouchersGrid.queryProps}
+            key={focusedRecordId ? `${recordType}:${focusedRecordId}` : 'all'}
+          />
+        </>
+      ),
+    },
+    ...adjustmentTabs.map(({ key, label }) => ({
+      key,
+      label,
+      children: (
+        <>
+          <div className="admin-table-toolbar">
+            {adjustGrids[key].searchBox}
+          </div>
+          <ProTable<FinManualAdjustDto>
+            {...listDefaults}
+            aria-label="账簿调账"
+            rowKey="id"
+            columns={adjustGrids[key].columns}
+            {...adjustGrids[key].queryProps}
+          />
+        </>
+      ),
+    })),
+  ].filter(({ key }) => availableTabs.includes(key));
   return (
     <PageContainer
       {...financeHelpHeader('A3', canViewVouchers ? '会计凭证' : '账簿调账')}
@@ -638,15 +845,26 @@ const VouchersPage: React.FC = () => {
         </Space>
       }
     >
-      {!acceptsNewWork && (
-        <Alert
-          title="财务工作区已停止受理新调账"
-          description="可以继续查看凭证并完成已提交的审批或纠正。"
-          type="warning"
-          showIcon
-          style={{ marginBottom: 12 }}
-        />
-      )}
+      {!acceptsNewWork &&
+        (canCreate ||
+          access.canSubmitFinanceAdjust ||
+          canApprove ||
+          canReject ||
+          canReverse) && (
+          <Alert
+            title="财务工作区已停止受理新调账"
+            description={
+              canApprove || canReject
+                ? '仍可核对分录并处理已提交的账簿调账。'
+                : canReverse
+                  ? '仍可查询并冲销已过账的账簿调账。'
+                  : '已有单据可以查看，暂不能提交新调账。'
+            }
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+          />
+        )}
       <FinanceStateView
         state={load.state}
         errorText={load.errorText}
@@ -654,77 +872,25 @@ const VouchersPage: React.FC = () => {
       >
         <ProCard
           key={load.nonce}
-          tabs={{
-            activeKey: availableTabs.includes(tab) ? tab : availableTabs[0],
-            onChange: (k) => setTab(k as TabKey),
-            items: [
-              {
-                key: 'vouchers',
-                label: '凭证列表',
-                children: invalidRecordFilter ? (
-                  <Alert
-                    type="warning"
-                    showIcon
-                    title={
-                      recordType === 'deposit'
-                        ? '充值凭证链接无效'
-                        : '提现凭证链接无效'
-                    }
-                    action={<Link to="/finance/vouchers">查看全部凭证</Link>}
-                  />
-                ) : (
-                  <>
-                    {focusedRecordId && (
-                      <Alert
-                        type="info"
-                        showIcon
-                        title={`${recordLabel} ${focusedRecordId} 的会计凭证`}
-                        style={{ marginBottom: 16 }}
-                        action={
-                          <Space wrap>
-                            {canViewRecord && (
-                              <Link
-                                to={
-                                  recordType === 'deposit'
-                                    ? depositRecordUrl(focusedRecordId)
-                                    : withdrawalRecordUrl(focusedRecordId)
-                                }
-                              >
-                                返回{recordLabel}
-                              </Link>
-                            )}
-                            <Link to="/finance/vouchers">查看全部凭证</Link>
-                          </Space>
-                        }
-                      />
-                    )}
-                    {vouchersGrid.searchBox}
-                    <AgGridReact<FinVoucherDto>
-                      {...vouchersGrid.gridProps}
-                      key={
-                        focusedRecordId
-                          ? `${recordType}:${focusedRecordId}`
-                          : 'all'
-                      }
-                    />
-                  </>
-                ),
-              },
-              ...adjustmentTabs.map(({ key, label }) => ({
-                key,
-                label,
-                children: (
-                  <>
-                    {adjustGrids[key].searchBox}
-                    <AgGridReact<FinManualAdjustDto>
-                      {...adjustGrids[key].gridProps}
-                    />
-                  </>
-                ),
-              })),
-            ].filter(({ key }) => availableTabs.includes(key)),
-          }}
-        />
+          title={
+            tables.length === 1 && !canViewVouchers
+              ? tables[0].label
+              : undefined
+          }
+          tabs={
+            tables.length > 1
+              ? {
+                  activeKey: availableTabs.includes(tab)
+                    ? tab
+                    : availableTabs[0],
+                  onChange: (k) => setTab(k as TabKey),
+                  items: tables,
+                }
+              : undefined
+          }
+        >
+          {tables.length === 1 ? tables[0].children : null}
+        </ProCard>
       </FinanceStateView>
 
       <ModalForm
@@ -733,7 +899,7 @@ const VouchersPage: React.FC = () => {
             ? `编辑账簿调账 ${editingAdjust.adjustNo}`
             : '新建账簿调账（草稿）'
         }
-        open={(acceptsNewWork && createOpen) || !!editingAdjust}
+        open={canCreate && ((acceptsNewWork && createOpen) || !!editingAdjust)}
         onOpenChange={(open) => {
           if (!open) {
             setCreateOpen(false);
@@ -749,7 +915,6 @@ const VouchersPage: React.FC = () => {
                 currency: editingAdjust.currency || 'CNY',
                 debitAccountCode:
                   editingAdjust.lines?.[0]?.accountCode || '1002',
-                // 保留原借方归属，归属类型转为下拉选项使用的名称。
                 debitOwnerType: finOwnerTypeName(editingAdjust.debitOwnerType),
                 debitOwnerId: editingAdjust.debitOwnerId ?? 'default',
                 creditAccountCode: editingAdjust.lines?.[1]?.accountCode,
@@ -765,7 +930,7 @@ const VouchersPage: React.FC = () => {
               }
         }
         onFinish={async (values) => {
-          if (!editingAdjust && !acceptsNewWork) return false;
+          if (!canCreate || (!editingAdjust && !acceptsNewWork)) return false;
           try {
             const payload = {
               amount: Number(values.amount),
@@ -794,7 +959,7 @@ const VouchersPage: React.FC = () => {
               setCreateOpen(false);
               setTab('drafts');
             }
-            reloadAdjusts();
+            adjustGrids.drafts.refresh();
             return true;
           } catch (e) {
             onActionError(e);
@@ -812,7 +977,6 @@ const VouchersPage: React.FC = () => {
         <ProFormText
           name="currency"
           label="币种"
-          initialValue="CNY"
           rules={[{ required: true }]}
         />
         <ProFormText
@@ -846,7 +1010,6 @@ const VouchersPage: React.FC = () => {
           label="贷方科目编码（可空，默认 3101）"
           placeholder="留空=3101"
         />
-        {/* reason：存草稿可空；submit 时后端校验，空则 400 + data.fields=reason，由 ADJUST_FORM_FIELDS 高亮 */}
         <ProFormText
           name="reason"
           label="原因"
@@ -858,18 +1021,20 @@ const VouchersPage: React.FC = () => {
         title={
           rejecting ? `驳回账簿调账 ${rejecting.adjustNo}` : '驳回账簿调账'
         }
-        open={!!rejecting}
+        open={canRejectCurrent}
         onOpenChange={(v) => {
           if (!v) setRejecting(undefined);
         }}
         modalProps={{ destroyOnHidden: true, width: 480 }}
         onFinish={async (values) => {
-          if (!rejecting) return false;
+          if (!rejecting || !canRejectCurrent) return false;
           try {
             await adjustments.reject(rejecting.id, values.rejectReason.trim());
             message.success('已驳回');
+            setAdjustment(undefined);
             setRejecting(undefined);
-            reloadAdjusts();
+            adjustGrids.pending.refresh();
+            adjustGrids.drafts.refresh();
             return true;
           } catch (e) {
             onActionError(e);
@@ -879,6 +1044,12 @@ const VouchersPage: React.FC = () => {
           }
         }}
       >
+        {rejecting && (
+          <p>
+            {rejecting.summary} · {rejecting.amount} {rejecting.currency}
+            ，驳回后退回制单人修改。
+          </p>
+        )}
         <ProFormTextArea
           name="rejectReason"
           label="驳回意见"
@@ -895,8 +1066,56 @@ const VouchersPage: React.FC = () => {
           adjustDetail ? `账簿调账 ${adjustDetail.adjustNo}` : '账簿调账详情'
         }
         open={!!adjustDetail}
-        onClose={() => setAdjustDetail(undefined)}
-        size={560}
+        onClose={() => setAdjustment(undefined)}
+        size={600}
+        footer={
+          adjustDetail?.status === 'Pending' &&
+          adjustment?.tab === 'pending' &&
+          mayReview(adjustDetail) ? (
+            <Space wrap>
+              {canReject && (
+                <Button danger onClick={() => setRejecting(adjustDetail)}>
+                  驳回
+                </Button>
+              )}
+              {canApprove && (
+                <Popconfirm
+                  title={`审批通过 ${adjustDetail.adjustNo} 并过账？`}
+                  description={
+                    <>
+                      {adjustDetail.summary} · {adjustDetail.amount}{' '}
+                      {adjustDetail.currency}
+                      <br />借 {adjustDetail.lines?.[0]?.accountCode} / 贷{' '}
+                      {adjustDetail.lines?.[1]?.accountCode}
+                    </>
+                  }
+                  onConfirm={async () => {
+                    try {
+                      await adjustments.approve(adjustDetail.id);
+                      setAdjustment(undefined);
+                      message.success('已审批并过账');
+                      adjustGrids.pending.refresh();
+                      adjustGrids.posted.refresh();
+                      vouchersGrid.refresh();
+                    } catch (e) {
+                      onActionError(e);
+                    }
+                  }}
+                >
+                  <Button
+                    type="primary"
+                    disabled={
+                      !adjustDetail.lines?.[0]?.accountCode ||
+                      !adjustDetail.lines[1]?.accountCode
+                    }
+                  >
+                    审批
+                  </Button>
+                </Popconfirm>
+              )}
+            </Space>
+          ) : null
+        }
       >
         {adjustDetail && (
           <>
@@ -908,15 +1127,22 @@ const VouchersPage: React.FC = () => {
                 {adjustDetail.summary}
               </Descriptions.Item>
               <Descriptions.Item label="金额">
-                {adjustDetail.amount.toFixed(2)} {adjustDetail.currency}
+                {adjustDetail.amount} {adjustDetail.currency}
               </Descriptions.Item>
               <Descriptions.Item label="申请人">
-                {adjustDetail.applicantName || adjustDetail.applicantId}
+                <UserNameWithId
+                  id={adjustDetail.applicantId}
+                  name={adjustDetail.applicantName}
+                  kind="员工"
+                />
               </Descriptions.Item>
               <Descriptions.Item label="审批人">
-                {adjustDetail.auditorName || adjustDetail.auditorId || '-'}
+                <UserNameWithId
+                  id={adjustDetail.auditorId}
+                  name={adjustDetail.auditorName}
+                  kind="员工"
+                />
               </Descriptions.Item>
-              {/* rejectReason 一直保留：重新编辑、再提交后仍展示 */}
               {adjustDetail.rejectReason ? (
                 <Descriptions.Item label="驳回意见">
                   <span style={{ color: '#d46b08' }}>
@@ -925,9 +1151,14 @@ const VouchersPage: React.FC = () => {
                 </Descriptions.Item>
               ) : null}
             </Descriptions>
-            {detailGrid1.searchBox}
-            <AgGridReact<FinManualAdjustDto['lines'][number]>
-              {...detailGrid1.gridProps}
+            <div className="admin-table-toolbar">{adjustLines.searchBox}</div>
+            <Table
+              size="middle"
+              scroll={{ x: 455 }}
+              aria-label="调账分录"
+              columns={adjustLineColumns}
+              dataSource={adjustLines.dataSource}
+              pagination={listDefaults.pagination}
             />
             {adjustDetail.status === 'Rejected' &&
               adjustDetail.applicantId === meId &&
@@ -936,20 +1167,7 @@ const VouchersPage: React.FC = () => {
                 <Space style={{ marginTop: 16 }}>
                   <Button
                     type="primary"
-                    onClick={async () => {
-                      try {
-                        const draft = await reopenAdjust(adjustDetail.id, {
-                          id: meId,
-                          canCreate,
-                        });
-                        message.success('已回到草稿');
-                        setAdjustDetail(undefined);
-                        setEditingAdjust(draft);
-                        reloadAdjusts();
-                      } catch (e) {
-                        onActionError(e);
-                      }
-                    }}
+                    onClick={() => reopenDraft(adjustDetail)}
                   >
                     重新编辑
                   </Button>
@@ -986,7 +1204,7 @@ const VouchersPage: React.FC = () => {
                   {detail.bizType === 'deposit' &&
                     detail.bizRefId &&
                     canViewDeposit &&
-                    isValidRecordId(detail.bizRefId) && (
+                    uuidPattern.test(detail.bizRefId) && (
                       <Link to={depositRecordUrl(detail.bizRefId)}>
                         返回充值单
                       </Link>
@@ -994,7 +1212,7 @@ const VouchersPage: React.FC = () => {
                   {detail.bizType === 'withdraw' &&
                     detail.bizRefId &&
                     canViewWithdrawal &&
-                    isValidRecordId(detail.bizRefId) && (
+                    uuidPattern.test(detail.bizRefId) && (
                       <Link to={withdrawalRecordUrl(detail.bizRefId)}>
                         返回提现单
                       </Link>
@@ -1025,9 +1243,17 @@ const VouchersPage: React.FC = () => {
                 {detail.debitTotal} / {detail.creditTotal}
               </Descriptions.Item>
             </Descriptions>
-            {detailGrid2.searchBox}
-            <AgGridReact<NonNullable<FinVoucherDto['entries']>[number]>
-              {...detailGrid2.gridProps}
+            <div className="admin-table-toolbar">
+              {voucherEntries.searchBox}
+            </div>
+            <Table<NonNullable<FinVoucherDto['entries']>[number]>
+              size="middle"
+              scroll={{ x: 'max-content' }}
+              aria-label="凭证分录"
+              rowKey={(data) => String(data.seq)}
+              columns={entryColumns}
+              dataSource={voucherEntries.dataSource}
+              pagination={listDefaults.pagination}
             />
           </>
         )}

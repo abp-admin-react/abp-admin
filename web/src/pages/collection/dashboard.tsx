@@ -4,25 +4,21 @@ import {
   StatisticCard,
 } from '@ant-design/pro-components';
 import { Link, useAccess } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
-import { Alert, Card, Space, Spin, Typography } from 'antd';
+import { Alert, Card, Space, Spin, Table, Typography } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import {
   getTreasuryDashboard,
   type StatusBucketDto,
   type TreasuryDashboardDto,
 } from '@/abp/collectionAdmin';
-import { toGridColumns, useSearchableLocalGrid } from '@/components/remoteGrid';
+import { localSorter } from '@/components/table/localValues';
+
 import { formatForDisplay } from '@/utils/time';
 import AnkrBalanceCard from './AnkrBalanceCard';
 import VaultReconciliationTag from './VaultReconciliationTag';
 
 const { Text } = Typography;
 
-/**
- * 资金看板按币种展示可用余额和冻结金额；金库一栏显示最近一次服务端核对的原始观测和结论。
- * 「今日」按 UTC 计算，与当日笔数限额口径一致。
- */
 export default function CollectionDashboardPage({
   embedded = false,
 }: {
@@ -39,7 +35,7 @@ export default function CollectionDashboardPage({
       setData(await getTreasuryDashboard());
       setLoadError(false);
     } catch {
-      setLoadError(true); // 403/5xx 不静默吞：无限骨架比错误提示更糟
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -47,17 +43,12 @@ export default function CollectionDashboardPage({
 
   useEffect(() => {
     reload();
-    // 30s 轮询仅在页面可见时跑（后台标签页不打最贵的聚合端点），切回立即刷新
-    const timer = setInterval(() => {
-      if (!document.hidden) {
-        reload();
-      }
-    }, 30_000);
     const onVisible = () => {
       if (!document.hidden) {
         reload();
       }
     };
+    const timer = setInterval(onVisible, 30_000);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearInterval(timer);
@@ -65,48 +56,40 @@ export default function CollectionDashboardPage({
     };
   }, [reload]);
 
-  const statusColumns = [
-    { title: '状态', dataIndex: 'status', width: 140 },
-    { title: '单数', dataIndex: 'count', width: 80, align: 'right' as const },
+  const statusColumn = {
+    sorter: localSorter('status'),
+    title: '状态',
+    dataIndex: 'status',
+    width: 140,
+  };
+  const totalColumns = [
     {
+      sorter: localSorter('count', 'number'),
+      title: '单数',
+      dataIndex: 'count',
+      width: 80,
+      align: 'right' as const,
+    },
+    {
+      sorter: localSorter('total', 'decimal'),
       title: '金额合计',
       dataIndex: 'total',
       width: 140,
       align: 'right' as const,
     },
   ];
+  const statusColumns = [statusColumn, ...totalColumns];
   const withdrawColumns = [
-    { title: '状态', dataIndex: 'status', width: 140 },
-    { title: '币种', dataIndex: 'currency', width: 90 },
-    { title: '单数', dataIndex: 'count', width: 80, align: 'right' as const },
+    statusColumn,
     {
-      title: '金额合计',
-      dataIndex: 'total',
-      width: 140,
-      align: 'right' as const,
+      sorter: localSorter('currency'),
+      title: '币种',
+      dataIndex: 'currency',
+      width: 90,
     },
+    ...totalColumns,
   ];
 
-  const detailGrid2 = useSearchableLocalGrid<StatusBucketDto>({
-    ariaLabel: '提现状态统计',
-    rowData: data?.withdrawByStatus,
-    keywordFields: ['status', 'currency'],
-    pagination: false,
-    getRowId: ({ data }) => `${data.status}|${data.currency ?? ''}`,
-    columnDefs: toGridColumns<StatusBucketDto>(withdrawColumns, {
-      kinds: { count: 'number', total: 'decimal' },
-    }),
-  });
-  const detailGrid1 = useSearchableLocalGrid<StatusBucketDto>({
-    ariaLabel: '充值状态统计',
-    rowData: data?.depositByStatus,
-    keywordFields: ['status', 'currency'],
-    pagination: false,
-    getRowId: ({ data }) => String(data.status),
-    columnDefs: toGridColumns<StatusBucketDto>(statusColumns, {
-      kinds: { count: 'number', total: 'decimal' },
-    }),
-  });
   const content = (
     <Space orientation="vertical" style={{ width: '100%' }} size={16}>
       <Alert
@@ -254,16 +237,30 @@ export default function CollectionDashboardPage({
               title="充值单按状态"
               headerBordered
             >
-              {detailGrid1.searchBox}
-              <AgGridReact<StatusBucketDto> {...detailGrid1.gridProps} />
+              <Table<StatusBucketDto>
+                size="middle"
+                scroll={{ x: 'max-content' }}
+                aria-label="充值状态统计"
+                rowKey={(data) => String(data.status)}
+                columns={statusColumns}
+                dataSource={data?.depositByStatus}
+                pagination={false}
+              />
             </ProCard>
             <ProCard
               colSpan={{ xs: 24, md: 12 }}
               title="提现单按状态"
               headerBordered
             >
-              {detailGrid2.searchBox}
-              <AgGridReact<StatusBucketDto> {...detailGrid2.gridProps} />
+              <Table<StatusBucketDto>
+                size="middle"
+                scroll={{ x: 'max-content' }}
+                aria-label="提现状态统计"
+                rowKey={(data) => `${data.status}|${data.currency ?? ''}`}
+                columns={withdrawColumns}
+                dataSource={data?.withdrawByStatus}
+                pagination={false}
+              />
             </ProCard>
           </ProCard>
 

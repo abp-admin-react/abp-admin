@@ -1,6 +1,9 @@
-import { PageContainer, type ProColumns } from '@ant-design/pro-components';
+import {
+  PageContainer,
+  type ProColumns,
+  ProTable,
+} from '@ant-design/pro-components';
 import { Link, useAccess, useLocation } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
 import {
   App,
   Button,
@@ -8,7 +11,11 @@ import {
   Descriptions,
   Drawer,
   Form,
+  Grid,
   Input,
+  Space,
+  Table,
+  type TableColumnsType,
   Tag,
 } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -20,12 +27,11 @@ import {
   getVoucher,
 } from '@/abp/finance';
 import { FinanceStateView, useFinanceLoad } from '@/components/FinanceState';
-import {
-  toGridColumns,
-  useSearchableLocalGrid,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
-import { useScopedGridQuery } from '@/hooks/useScopedGridQuery';
+import { localSorter } from '@/components/table/localValues';
+import { useLocalRows } from '@/components/table/useLocalRows';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+import UserNameWithId, { userIdColumn } from '@/components/UserNameWithId';
+
 import { isNotFound } from '@/requestErrorConfig';
 import { formatForDisplay } from '@/utils/time';
 import {
@@ -73,35 +79,56 @@ export default function TransactionsPage() {
 
   const columns: ProColumns<FinVoucherDto>[] = [
     {
+      sorter: { multiple: 100 },
       title: '凭证号',
       dataIndex: 'voucherNo',
       width: 150,
       ellipsis: true,
     },
-    { title: '用户 ID', dataIndex: 'userId', width: 200, ellipsis: true },
+    userIdColumn(99),
     {
+      sorter: { multiple: 98 },
       title: '业务类型',
       dataIndex: 'bizType',
       width: 130,
       valueEnum: voucherBusinessTypes,
     },
-    { title: '业务单号', dataIndex: 'bizRefId', width: 190, ellipsis: true },
-    { title: '业务阶段', dataIndex: 'phase', width: 100 },
     {
+      sorter: { multiple: 97 },
+      title: '业务单号',
+      dataIndex: 'bizRefId',
+      width: 190,
+      ellipsis: true,
+    },
+    {
+      sorter: { multiple: 96 },
+      title: '业务阶段',
+      dataIndex: 'phase',
+      width: 100,
+    },
+    {
+      sorter: { multiple: 95 },
       title: '摘要',
       dataIndex: 'summary',
       width: 230,
       ellipsis: true,
     },
     {
+      sorter: { multiple: 94 },
       title: '金额',
       dataIndex: 'amountText',
       width: 150,
       render: (_, row) =>
         `${row.amountText ?? row.debitTotal} ${row.currency ?? ''}`,
     },
-    { title: '分录数', dataIndex: 'entryCount', width: 85 },
     {
+      sorter: { multiple: 93 },
+      title: '分录数',
+      dataIndex: 'entryCount',
+      width: 85,
+    },
+    {
+      sorter: { multiple: 92 },
       title: '平衡',
       dataIndex: 'balanced',
       width: 85,
@@ -113,12 +140,14 @@ export default function TransactionsPage() {
         ),
     },
     {
+      sorter: { multiple: 91 },
       title: '时间',
       dataIndex: 'creationTime',
       width: 180,
       render: (_, row) => formatForDisplay(row.creationTime),
     },
     {
+      fixed: 'right' as const,
       title: '操作',
       valueType: 'option',
       width: 110,
@@ -130,64 +159,88 @@ export default function TransactionsPage() {
     },
   ];
 
-  const detailGrid1 = useSearchableLocalGrid<
+  const ownerLabels: Record<string, string> = {
+    Platform: '平台',
+    User: '用户',
+    Agent: '代理',
+    Channel: '渠道',
+  };
+  const entryColumns: TableColumnsType<
     NonNullable<FinVoucherDto['entries']>[number]
-  >({
-    ariaLabel: '资金流水分录',
-    rowData: detail?.entries ?? [],
-    keywordFields: ['accountCode', 'accountName', 'ownerId', 'bucket'],
-    pagination: false,
-    getRowId: ({ data }) => String(data.seq),
-    columnDefs: toGridColumns<NonNullable<FinVoucherDto['entries']>[number]>(
-      [
-        { title: '科目', dataIndex: 'accountCode', width: 90 },
-        { title: '名称', dataIndex: 'accountName', width: 140 },
-        {
-          title: '归属类型',
-          dataIndex: 'ownerType',
-          width: 90,
-          valueEnum: {
-            Platform: '平台',
-            User: '用户',
-            Agent: '代理',
-            Channel: '渠道',
-          },
-        },
-        {
-          title: '归属 ID',
-          dataIndex: 'ownerId',
-          width: 190,
-          ellipsis: true,
-        },
-        {
-          title: '余额桶',
-          dataIndex: 'bucket',
-          width: 100,
-          renderText: (value: string) => value || '—',
-        },
-        {
-          title: '变动金额',
-          dataIndex: 'changeAmountText',
-          width: 160,
-          renderText: (value: string) => (
-            <span style={{ whiteSpace: 'nowrap' }}>{value}</span>
-          ),
-        },
-        {
-          title: '变动后余额',
-          dataIndex: 'balanceAfterText',
-          width: 240,
-          renderText: (value: string | null) => (
-            <span style={{ whiteSpace: 'nowrap' }}>{value ?? '—'}</span>
-          ),
-        },
-      ],
-      {
-        pro: true,
-        kinds: { balanceAfterText: 'decimal', changeAmountText: 'decimal' },
-      },
-    ),
+  > = [
+    {
+      sorter: localSorter('accountCode'),
+      title: '科目',
+      dataIndex: 'accountCode',
+      width: 90,
+    },
+    {
+      sorter: localSorter('accountName'),
+      title: '名称',
+      dataIndex: 'accountName',
+      width: 140,
+    },
+    {
+      sorter: localSorter('ownerType'),
+      title: '归属类型',
+      dataIndex: 'ownerType',
+      width: 90,
+      render: (value: string) => ownerLabels[value] ?? value,
+    },
+    {
+      sorter: localSorter('ownerId'),
+      title: '归属',
+      dataIndex: 'ownerId',
+      width: 190,
+      render: (_, row) =>
+        row.ownerType === 'User' ? (
+          <UserNameWithId id={row.ownerId} name={row.userDisplayName} />
+        ) : (
+          row.ownerId || '—'
+        ),
+    },
+    {
+      sorter: localSorter('bucket'),
+      title: '余额桶',
+      dataIndex: 'bucket',
+      width: 100,
+      render: (value: string) => value || '—',
+    },
+    {
+      sorter: localSorter('changeAmountText', 'decimal'),
+      title: '变动金额',
+      dataIndex: 'changeAmountText',
+      width: 160,
+      render: (value: string) => (
+        <span style={{ whiteSpace: 'nowrap' }}>{value}</span>
+      ),
+    },
+    {
+      sorter: localSorter('balanceAfterText', 'decimal'),
+      title: '变动后余额',
+      dataIndex: 'balanceAfterText',
+      width: 240,
+      render: (value: string | null) => (
+        <span style={{ whiteSpace: 'nowrap' }}>{value ?? '—'}</span>
+      ),
+    },
+  ];
+  const voucherEntries = useLocalRows<
+    NonNullable<FinVoucherDto['entries']>[number]
+  >(detail?.entries ?? [], {
+    name: '资金流水分录',
+    keywordFields: [
+      'accountCode',
+      'accountName',
+      'ownerId',
+      'userDisplayName',
+      'bucket',
+    ],
+    recordId: detail?.id,
   });
+  const small = Grid.useBreakpoint().xs;
+  const [rangeOpen, setRangeOpen] = useState(false);
+  const [rangeForm] = Form.useForm();
   const [scope, setScope] = useState<{
     voucherId?: string;
     email?: string;
@@ -198,24 +251,21 @@ export default function TransactionsPage() {
     ...scope,
     voucherId: linkedVoucher || scope.voucherId,
   });
-  const vouchersGrid = useSearchableRemoteGrid<FinVoucherDto>({
-    ariaLabel: '会计凭证',
-    getRowId: ({ data }) => String(data.id),
-    query: useScopedGridQuery(financeGridQueries.vouchers, vouchersGridScope),
-    columnDefs: toGridColumns<FinVoucherDto>(columns, {
-      pro: true,
-      kinds: {
-        balanced: 'boolean',
-        amountText: 'decimal',
-        entryCount: 'number',
-        creationTime: 'date',
-      },
-    }),
+  const vouchersGrid = useProQuery<FinVoucherDto>(financeGridQueries.vouchers, {
+    name: '会计凭证',
+    remember: true,
+    columns,
+    kinds: {
+      balanced: 'boolean',
+      amountText: 'decimal',
+      entryCount: 'number',
+      creationTime: 'date',
+    },
+    scope: vouchersGridScope,
   });
   return (
     <PageContainer
       title={false}
-      breadcrumb={{ items: [{ title: '会计与对账' }, { title: '分录查询' }] }}
       extra={
         access.canViewFinanceVouchers && (
           <Link to="/finance/vouchers">返回会计凭证</Link>
@@ -227,20 +277,51 @@ export default function TransactionsPage() {
         errorText={load.errorText}
         onRetry={load.retry}
       >
+        <div className="admin-table-toolbar">
+          {vouchersGrid.searchBox}
+          <Space wrap>
+            <Button
+              aria-expanded={rangeOpen}
+              onClick={() => setRangeOpen((v) => !v)}
+            >
+              {rangeOpen ? '收起查询范围' : '查询范围'}
+              {(scope.email || scope.voucherId || scope.startTime) &&
+                '（已限定）'}
+            </Button>
+            {(scope.email || scope.voucherId || scope.startTime) && (
+              <Button
+                onClick={() => {
+                  rangeForm.resetFields();
+                  setScope({});
+                  setRangeOpen(false);
+                }}
+              >
+                清除范围
+              </Button>
+            )}
+          </Space>
+        </div>
         <Form
-          layout="inline"
+          form={rangeForm}
+          layout={small ? 'vertical' : 'inline'}
+          style={{
+            display: rangeOpen ? (small ? 'block' : 'flex') : 'none',
+            gap: 12,
+            marginBottom: 12,
+          }}
           onFinish={(values: {
             voucherId?: string;
             email?: string;
             dateRange?: [import('dayjs').Dayjs, import('dayjs').Dayjs];
-          }) =>
+          }) => {
             setScope({
               voucherId: values.voucherId?.trim(),
               email: values.email?.trim(),
               startTime: values.dateRange?.[0].toISOString(),
               endTime: values.dateRange?.[1].toISOString(),
-            })
-          }
+            });
+            setRangeOpen(false);
+          }}
         >
           {!linkedVoucher && (
             <Form.Item name="voucherId" label="凭证 ID">
@@ -250,14 +331,23 @@ export default function TransactionsPage() {
           <Form.Item name="email" label="用户邮箱">
             <Input allowClear />
           </Form.Item>
-          <Form.Item name="dateRange" label="时间范围">
-            <DatePicker.RangePicker showTime />
+          <Form.Item
+            name="dateRange"
+            label="时间范围"
+            style={{ minWidth: 0, maxWidth: '100%' }}
+          >
+            <DatePicker.RangePicker showTime style={{ maxWidth: '100%' }} />
           </Form.Item>
-          <Button htmlType="submit">查询</Button>
+          <Button type="primary" htmlType="submit">
+            应用范围
+          </Button>
         </Form>
-        {vouchersGrid.searchBox}
-        <AgGridReact<FinVoucherDto>
-          {...vouchersGrid.gridProps}
+        <ProTable<FinVoucherDto>
+          {...listDefaults}
+          aria-label="会计凭证"
+          rowKey="id"
+          columns={columns}
+          {...vouchersGrid.queryProps}
           key={`${load.nonce}:${linkedVoucher ?? ''}`}
         />
       </FinanceStateView>
@@ -316,8 +406,13 @@ export default function TransactionsPage() {
                 },
                 {
                   key: 'user',
-                  label: '用户 ID',
-                  children: detail.userId ?? '—',
+                  label: '用户',
+                  children: (
+                    <UserNameWithId
+                      id={detail.userId}
+                      name={detail.userDisplayName}
+                    />
+                  ),
                 },
                 {
                   key: 'summary',
@@ -327,9 +422,17 @@ export default function TransactionsPage() {
                 },
               ]}
             />
-            {detailGrid1.searchBox}
-            <AgGridReact<NonNullable<FinVoucherDto['entries']>[number]>
-              {...detailGrid1.gridProps}
+            <div className="admin-table-toolbar">
+              {voucherEntries.searchBox}
+            </div>
+            <Table<NonNullable<FinVoucherDto['entries']>[number]>
+              size="middle"
+              scroll={{ x: 'max-content' }}
+              aria-label="资金流水分录"
+              rowKey={(data) => String(data.seq)}
+              columns={entryColumns}
+              dataSource={voucherEntries.dataSource}
+              pagination={listDefaults.pagination}
             />
           </>
         )}

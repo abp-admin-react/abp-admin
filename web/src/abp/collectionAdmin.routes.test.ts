@@ -17,10 +17,10 @@ import {
   requestCollectionRefund,
 } from './collectionAdmin';
 
-// 会员资金查询端点形状锁：非空 Guid 参数被 ABP 生成路径段（query 形态不命中路由，
-// 页面曾因兜底 HTML 把 items 踩崩——E2E 实测同 approveLargeDeposit 教训）
 describe('collectionAdmin endpoint URL shapes', () => {
-  beforeEach(() => request.mockReset().mockResolvedValue(undefined));
+  beforeEach(() => {
+    request.mockReset().mockResolvedValue(undefined);
+  });
 
   it('uses the Collection admin API with pagination and filters', async () => {
     await getCollectionPayments({

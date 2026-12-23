@@ -5,9 +5,6 @@ vi.mock('@umijs/max', () => ({ request: (...a: unknown[]) => request(...a) }));
 
 import { getVoucher, getVouchers, mapVoucherStatus } from './finance';
 
-// OCR E2E 回归锁：live 凭证 DTO 归一（本缺陷曾让列表恒显「已冲销」、借贷合计列空）。
-// mapVoucherStatus 五态 + fromLiveVoucher 字段名映射（后端 totalDebit/totalCredit → UI）。
-
 describe('mapVoucherStatus', () => {
   it('数字枚举：0=Posted、1=Reversed', () => {
     expect(mapVoucherStatus(0)).toBe('Posted');

@@ -1,7 +1,10 @@
 import { PlusOutlined } from '@ant-design/icons';
-import { PageContainer, type ProColumns } from '@ant-design/pro-components';
+import {
+  PageContainer,
+  type ProColumns,
+  ProTable,
+} from '@ant-design/pro-components';
 import { history, Link, useAccess, useLocation, useModel } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
 import {
   Alert,
   App,
@@ -19,12 +22,8 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import React, {
-  useEffect,
-  useMemo as useGridMemo,
-  useRef,
-  useState,
-} from 'react';
+import type React from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { businessGridQueries, gridScope } from '@/abp/businessGrid';
 import {
   BALANCE_ACTION_LABELS,
@@ -32,7 +31,6 @@ import {
   getMyBalances,
   type MyBalanceDto,
 } from '@/abp/collection';
-import type { GridQuery } from '@/abp/gridQuery';
 import {
   adminGetOrder,
   cancelOrder,
@@ -51,13 +49,11 @@ import {
   ConfigurationPage,
   useConfigurationLocation,
 } from '@/components/ContextConfiguration';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+import UserNameWithId, { userIdColumn } from '@/components/UserNameWithId';
+
 import { useModuleEnabled } from '@/hooks/useModuleAvailability';
-import { useScopedGridQuery } from '@/hooks/useScopedGridQuery';
-import { isValidRecordId } from '@/pages/collection/record-focus';
+import { uuidPattern } from '@/utils/uuid';
 import {
   depositRecordUrl,
   memberFundsUrl,
@@ -66,8 +62,6 @@ import {
 } from '@/pages/collection/record-links';
 import { isNotFound } from '@/requestErrorConfig';
 import { SettingsForm } from '../settings/channel';
-
-/** 订单及余额流水。个人与管理视图按各自权限请求数据。 */
 
 const STATUS_TAGS: Record<string, { color: string; text: string }> = {
   PendingPayment: { color: 'processing', text: '待支付' },
@@ -88,18 +82,51 @@ const orderTypeOptions = [
   { value: 'TopUp', label: '账户充值' },
 ] as const;
 
-function orderStatus(order: OrderDto) {
-  return order.orderType === 'TopUp' && order.status === 'Paid'
-    ? { color: 'success', text: '已入账' }
-    : (STATUS_TAGS[order.status] ?? { color: 'default', text: order.status });
+function orderStatusTag(order: OrderDto) {
+  const tag =
+    order.orderType === 'TopUp' && order.status === 'Paid'
+      ? { color: 'success', text: '已入账' }
+      : (STATUS_TAGS[order.status] ?? { color: 'default', text: order.status });
+  return <Tag color={tag.color}>{tag.text}</Tag>;
 }
 
-/** 链上交易哈希形状（写入侧来自链上 log，渲染侧仍守形状——非 0x64hex 只显示文本不出链接） */
+function orderSubject(order: OrderDto) {
+  return order.orderType === 'TopUp' ? '账户充值' : order.subject;
+}
+
+function orderNumberColumn(): ProColumns<OrderDto> {
+  return {
+    sorter: { multiple: 100 },
+    title: '订单号',
+    dataIndex: 'orderNo',
+    width: 190,
+    ellipsis: true,
+    render: (_, order) => (
+      <div style={{ minWidth: 0 }}>
+        <Typography.Text
+          style={{ maxWidth: 170 }}
+          ellipsis={{ tooltip: order.orderNo }}
+          copyable={{ text: order.orderNo }}
+        >
+          {order.orderNo}
+        </Typography.Text>
+        <br />
+        <Typography.Text
+          type="secondary"
+          style={{ maxWidth: 170 }}
+          ellipsis={{ tooltip: order.subject }}
+        >
+          {orderSubject(order)}
+        </Typography.Text>
+      </div>
+    ),
+  };
+}
+
 const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 
 type PaymentCredential = { method: string; value: string };
 
-/** 仅为标准 Stripe Checkout 地址提供跳转。其他渠道凭据以文字展示。 */
 function stripeCheckoutUrl(payload: string): string | undefined {
   try {
     const url = new URL(payload);
@@ -116,7 +143,6 @@ function stripeCheckoutUrl(payload: string): string | undefined {
   return undefined;
 }
 
-/** 链上凭证：短哈希 + BscScan 跳转（主网 chainid=56）；target=_blank 必带 noopener */
 const TxHashLink: React.FC<{ txHash?: string | null }> = ({ txHash }) =>
   txHash && TX_HASH_RE.test(txHash) ? (
     <Typography.Link
@@ -136,9 +162,9 @@ const TxHashLink: React.FC<{ txHash?: string | null }> = ({ txHash }) =>
     '-'
   );
 
-/** 订单事实区（渠道单号 / 退款累计 / 异常与退款明细）——行展开与详情弹窗共用的唯一渲染 */
 const OrderDetailFacts: React.FC<{ order: OrderDto }> = ({ order }) => {
   const access = useAccess();
+  const { search } = useLocation();
   const collectionId =
     PAY_CHANNEL_META[order.payChannel ?? '']?.category === 'Balance'
       ? undefined
@@ -147,7 +173,11 @@ const OrderDetailFacts: React.FC<{ order: OrderDto }> = ({ order }) => {
 
   function renderCollection(id: string) {
     return access.canViewCollectionPayments ? (
-      <Link to={paymentRecordUrl(id)} aria-label={`查看渠道收款单 ${id}`}>
+      <Link
+        to={paymentRecordUrl(id)}
+        state={{ orderSearch: search }}
+        aria-label={`查看渠道收款单 ${id}`}
+      >
         查看渠道收款单
       </Link>
     ) : (
@@ -157,7 +187,7 @@ const OrderDetailFacts: React.FC<{ order: OrderDto }> = ({ order }) => {
 
   return (
     <>
-      {order.channelTradeNo && (
+      {!order.paidAt && order.channelTradeNo && (
         <Typography.Paragraph style={{ marginBottom: 4 }} type="secondary">
           渠道单号：
           <Typography.Text copyable={{ text: order.channelTradeNo }}>
@@ -186,20 +216,22 @@ const OrderDetailFacts: React.FC<{ order: OrderDto }> = ({ order }) => {
           )}
         </Typography.Paragraph>
       )}
-      {order.refundedAmount != null && (
-        <Typography.Paragraph style={{ marginBottom: 4 }}>
-          退款累计：
-          <Typography.Text type="warning">
-            {order.refundedAmount}
-          </Typography.Text>
-        </Typography.Paragraph>
-      )}
       {order.anomalyLines?.length ? (
         <ul style={{ margin: 0, paddingLeft: 16 }}>
           {order.anomalyLines.map((line) => (
             <li key={line.id}>
               {fmtTime(line.creationTime)} · {line.amount ?? '-'}{' '}
-              {line.currency ?? ''} · {line.channelTradeNo ?? ''} · {line.note}
+              {line.currency ?? ''} ·{' '}
+              {line.channelTradeNo &&
+                line.channelTradeNo !== order.channelTradeNo && (
+                  <>
+                    <Typography.Text copyable>
+                      {line.channelTradeNo}
+                    </Typography.Text>{' '}
+                    ·{' '}
+                  </>
+                )}
+              {line.note}
               {line.collectionId && (
                 <> · {renderCollection(line.collectionId)}</>
               )}
@@ -213,7 +245,6 @@ const OrderDetailFacts: React.FC<{ order: OrderDto }> = ({ order }) => {
   );
 };
 
-/** 订单时间线（商城口径：创建 → 支付 → 履约 → 关闭） */
 const OrderTimeline: React.FC<{ order: OrderDto }> = ({ order }) => {
   const items = [
     order.creationTime && {
@@ -222,14 +253,22 @@ const OrderTimeline: React.FC<{ order: OrderDto }> = ({ order }) => {
     },
     order.paidAt && {
       color: 'green',
-      content: `${order.orderType === 'TopUp' ? '充值入账' : '支付'} · ${fmtTime(order.paidAt)}${
-        order.channelTradeNo
-          ? ` · 渠道单号 ${order.channelTradeNo}`
-          : order.orderType !== 'TopUp' &&
-              PAY_CHANNEL_META[order.payChannel ?? '']?.category === 'Balance'
-            ? ' · 余额支付'
-            : ''
-      }`,
+      content: (
+        <>
+          {order.orderType === 'TopUp' ? '充值入账' : '支付'} ·{' '}
+          {fmtTime(order.paidAt)}
+          {order.channelTradeNo ? (
+            <div>
+              渠道单号{' '}
+              <Typography.Text copyable>{order.channelTradeNo}</Typography.Text>
+            </div>
+          ) : (
+            order.orderType !== 'TopUp' &&
+            PAY_CHANNEL_META[order.payChannel ?? '']?.category === 'Balance' &&
+            ' · 余额支付'
+          )}
+        </>
+      ),
     },
     order.fulfilledAt && {
       color: 'purple',
@@ -248,6 +287,13 @@ const OrderTimeline: React.FC<{ order: OrderDto }> = ({ order }) => {
 export default function OrderingPage() {
   const access = useAccess();
   const { setting, link } = useConfigurationLocation();
+  const search = new URLSearchParams(useLocation().search);
+  const orderType =
+    search.has('balanceTxnId') ||
+    search.has('userId') ||
+    search.get('orderType') === 'TopUp'
+      ? 'TopUp'
+      : 'Business';
   const canViewRecords = access.canViewOwnOrders || access.canViewAllOrders;
   const canConfigure = access.canManagePaymentSettings;
 
@@ -257,6 +303,11 @@ export default function OrderingPage() {
       <ConfigurationPage
         parent="订单管理"
         title={balance ? '余额支付规则' : '订单与报价规则'}
+        help={
+          balance
+            ? '设置使用账户余额支付订单的条件。'
+            : '设置订单和报价的有效期等下单规则。'
+        }
         returnTo={canViewRecords ? link() : undefined}
       >
         <Space style={{ marginBottom: 12 }} size="middle">
@@ -273,12 +324,20 @@ export default function OrderingPage() {
 
   return canViewRecords ? (
     <OrderRecords
+      key={orderType}
+      orderType={orderType}
       configurationPath={canConfigure ? link('rules') : undefined}
     />
   ) : null;
 }
 
-function OrderRecords({ configurationPath }: { configurationPath?: string }) {
+function OrderRecords({
+  configurationPath,
+  orderType,
+}: {
+  configurationPath?: string;
+  orderType: 'TopUp' | 'Business';
+}) {
   const access = useAccess();
   const { initialState } = useModel('@@initialState');
   const currentUserId = initialState?.currentUser?.userid;
@@ -302,7 +361,7 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
       : 'orders';
   const requestedId = query.get('orderId');
   const invalidOrderLink =
-    requestedId !== null && !isValidRecordId(requestedId);
+    requestedId !== null && !uuidPattern.test(requestedId);
   const canViewLookupOwner =
     showAll ||
     (personalAllowed &&
@@ -312,19 +371,16 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
     hasTopUpLookup &&
     !(
       lookupBalanceTxnId &&
-      isValidRecordId(lookupBalanceTxnId) &&
+      uuidPattern.test(lookupBalanceTxnId) &&
       lookupUserId &&
-      isValidRecordId(lookupUserId) &&
+      uuidPattern.test(lookupUserId) &&
       canViewLookupOwner
     );
-  const orderType =
-    hasTopUpLookup || query.get('orderType') === 'TopUp' ? 'TopUp' : 'Business';
   const isTopUpView = orderType === 'TopUp';
   const hasAnomaly =
     showAll && !isTopUpView && query.get('hasAnomaly') === 'true';
   const recordsKey = `${orderType}:${hasAnomaly}:${lookupUserId ?? ''}:${lookupBalanceTxnId ?? ''}`;
   const { message, modal } = App.useApp();
-  const actionRef = useRef<{ reload: () => void }>(undefined);
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const createInFlight = useRef(false);
@@ -338,11 +394,14 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
   const [balances, setBalances] = useState<MyBalanceDto[]>([]);
   const [form] = Form.useForm<{ subject: string; amount: string }>();
 
-  const reload = () => actionRef.current?.reload();
+  const reload = () => {
+    myOrdersGrid.refresh();
+    ordersGrid.refresh();
+    myTxnsGrid.refresh();
+  };
 
   useEffect(() => {
     if (!personalAllowed || activeTab === 'all') return;
-    // 余额读取失败时仍可继续查看订单。
     getMyBalances()
       .then(setBalances)
       .catch(() => {});
@@ -350,7 +409,6 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
 
   const submitCreate = async () => {
     if (!acceptsOrders) return;
-    // 同一拍内的重复点击仍读到旧的 React state，先拿同步提交锁。
     if (createInFlight.current) return;
     createInFlight.current = true;
     setCreating(true);
@@ -461,8 +519,6 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
     </Space>
   );
 
-  // ── 流水页签 ────────────────────────────────────────────────────────────────────────
-  const txnActionRef = useRef<{ reload: () => void }>(undefined);
   const [txnRange, setTxnRange] = useState<[string | null, string | null]>([
     null,
     null,
@@ -536,12 +592,10 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
       </Link>
     );
   }
-  /** 扣款/回冲行 → 来源订单（request 回调里批量反查后写入；回冲按原扣款流水关联） */
   const [txnRefs, setTxnRefs] = useState<
     Record<string, { orderId: string; orderNo: string }>
   >({});
 
-  /** 回冲行按原扣款流水（RefTxnId）关联到原订单；其余行用自身 Id——规则唯一出处 */
   const orderLookupTxnId = (t: BalanceTxnDto) =>
     t.action === 'DebitReverse' ? (t.refTxnId ?? t.id) : t.id;
 
@@ -550,12 +604,14 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
 
   const txnColumns: ProColumns<BalanceTxnDto>[] = [
     {
+      sorter: { multiple: 100 },
       title: '时间',
       dataIndex: 'creationTime',
       width: 170,
       render: (_, t) => fmtTime(t.creationTime),
     },
     {
+      sorter: { multiple: 99 },
       title: '类型',
       dataIndex: 'action',
       width: 110,
@@ -565,6 +621,7 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
       },
     },
     {
+      sorter: { multiple: 98 },
       title: '金额',
       dataIndex: 'amount',
       width: 150,
@@ -578,12 +635,14 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
       ),
     },
     {
+      sorter: { multiple: 97 },
       title: '币种',
       dataIndex: 'currency',
       width: 80,
       render: (_, t) => currencyLabel(t.currency),
     },
     {
+      sorter: { multiple: 96 },
       title: '变动后余额',
       dataIndex: 'balanceAfter',
       width: 140,
@@ -622,6 +681,7 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
       },
     },
     {
+      sorter: { multiple: 95 },
       title: '链上凭证',
       dataIndex: 'txHash',
       width: 170,
@@ -633,235 +693,211 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
     fromTime: txnRange[0],
     toTime: txnRange[1],
   });
-  const myTxnsGrid = useSearchableRemoteGrid<BalanceTxnDto>({
-    ariaLabel: '我的余额流水',
-    getRowId: ({ data }) => String(data.id),
-    query: useGridMemo(
-      () => async (input: GridQuery, signal: AbortSignal) => {
-        const result = await businessGridQueries.myTxns(
-          input,
-          signal,
-          myTxnsGridScope,
-        );
-        const refs = await getOrderRefsByBalanceTxn(
-          result.items.map(orderLookupTxnId),
-        ).catch(() => []);
-        if (!signal.aborted)
-          setTxnRefs((previous) => ({
-            ...previous,
-            ...Object.fromEntries(
-              refs.map((r) => [
-                r.balanceTxnId,
-                { orderId: r.orderId, orderNo: r.orderNo },
-              ]),
-            ),
-          }));
-        return result;
-      },
-      [myTxnsGridScope],
-    ),
-    columnDefs: toGridColumns<BalanceTxnDto>(txnColumns, {
-      pro: true,
+  const myTxnsGrid = useProQuery<BalanceTxnDto>(
+    async (input, signal, scope) => {
+      const result = await businessGridQueries.myTxns(input, signal, scope);
+      if (signal.aborted || !result.items.length) return result;
+      const refs = await getOrderRefsByBalanceTxn(
+        result.items.map(orderLookupTxnId),
+        signal,
+      ).catch(() => []);
+      if (!signal.aborted)
+        setTxnRefs((previous) => ({
+          ...previous,
+          ...Object.fromEntries(
+            refs.map((r) => [
+              r.balanceTxnId,
+              { orderId: r.orderId, orderNo: r.orderNo },
+            ]),
+          ),
+        }));
+      return result;
+    },
+    {
+      scope: myTxnsGridScope,
+      name: '我的余额流水',
+      remember: true,
+      columns: txnColumns,
       kinds: {
         amount: 'decimal',
         balanceAfter: 'decimal',
         creationTime: 'date',
       },
-    }),
-  });
-  txnActionRef.current = { reload: myTxnsGrid.refresh };
-  const [timelineOrder, setTimelineOrder] = useState<OrderDto>();
+    },
+  );
   const myOrdersGridScope = gridScope({
     orderType,
     userId: hasTopUpLookup ? lookupUserId : undefined,
     balanceTxnId: hasTopUpLookup ? lookupBalanceTxnId : undefined,
   });
-  const myOrdersGrid = useSearchableRemoteGrid<OrderDto>({
-    ariaLabel: '我的订单',
-    getRowId: ({ data }) => String(data.id),
-    query: useScopedGridQuery(businessGridQueries.myOrders, myOrdersGridScope),
-    columnDefs: toGridColumns<OrderDto>(
-      [
-        { title: '订单号', dataIndex: 'orderNo', width: 220 },
-        {
-          title: '标题',
-          dataIndex: 'subject',
-          ellipsis: true,
-          render: (_, order) =>
-            order.orderType === 'TopUp' ? '账户充值' : order.subject,
-        },
-        {
-          title: '标价 (USD)',
-          dataIndex: 'amount',
-          hideInTable: isTopUpView,
-          width: 110,
-          render: (_, record) => record.amount ?? '-',
-        },
-        {
-          title: '状态',
-          dataIndex: 'status',
-          width: 160,
-          render: (_, record) => {
-            const tag = orderStatus(record);
-            return (
-              <Space size={4} wrap>
-                <Tag color={tag.color}>{tag.text}</Tag>
-                {record.refundedAmount != null && (
-                  <Tooltip title={`人工退款累计 ${record.refundedAmount}`}>
-                    <Tag color="orange">已退款</Tag>
-                  </Tooltip>
-                )}
-              </Space>
-            );
-          },
-        },
-        {
-          title: isTopUpView ? '入账金额' : '应付',
-          dataIndex: 'payAmount',
-          width: 140,
-          render: (_, order) =>
-            order.payAmount
-              ? `${order.payAmount} ${currencyLabel(order.payCurrency)}`
-              : '-',
-        },
-        {
-          title: isTopUpView ? '充值方式' : '支付方式',
-          dataIndex: 'payChannel',
-          width: 150,
-          render: (_, record) => {
-            const label = payChannelLabel(record);
-            if (!label) return '-';
-            const meta = record.payChannel
-              ? PAY_CHANNEL_META[record.payChannel]
-              : undefined;
-            return <Tag color={meta?.color ?? 'default'}>{label}</Tag>;
-          },
-        },
-        {
-          title: '操作',
-          width: 195,
-          render: (_, order) =>
-            order.orderType === 'TopUp' ? (
-              renderDetailsLink(order)
-            ) : (
-              <Space>
-                {renderDetailsLink(order)}
-                <Button
-                  size="small"
-                  type="primary"
-                  disabled={
-                    !canStartPayment || order.status !== 'PendingPayment'
-                  }
-                  onClick={() => {
-                    if (payInFlight.current) return;
-                    setPayTarget(order);
-                    setPayCredential(null);
-                    setPayMethod(order.payChannel ?? 'WechatNative');
-                  }}
-                >
-                  支付
-                </Button>
-                <Button
-                  size="small"
-                  danger
-                  disabled={order.status !== 'PendingPayment'}
-                  onClick={() => doCancel(order)}
-                >
-                  取消
-                </Button>
-              </Space>
-            ),
-        },
-        {
-          title: '订单详情',
-          key: 'timeline',
-          valueType: 'option',
-          render: (_, row) => (
-            <Button type="link" onClick={() => setTimelineOrder(row)}>
-              查看时间线
+  const myOrdersColumns: ProColumns<OrderDto>[] = [
+    orderNumberColumn(),
+    {
+      sorter: { multiple: 97 },
+      title: '状态',
+      dataIndex: 'status',
+      width: 124,
+      render: (_, record) => (
+        <Space size={4} wrap>
+          {orderStatusTag(record)}
+          {record.refundedAmount != null && (
+            <Tooltip title={`人工退款累计 ${record.refundedAmount}`}>
+              <Tag color="orange">已退款</Tag>
+            </Tooltip>
+          )}
+        </Space>
+      ),
+    },
+    {
+      sorter: { multiple: 99 },
+      title: '标题',
+      dataIndex: 'subject',
+      hideInTable: true,
+      render: (_, order) => orderSubject(order),
+    },
+    {
+      sorter: { multiple: 98 },
+      title: '标价 (USD)',
+      dataIndex: 'amount',
+      hideInTable: isTopUpView,
+      width: 110,
+      render: (_, record) => record.amount ?? '-',
+    },
+    {
+      sorter: { multiple: 96 },
+      title: isTopUpView ? '入账金额' : '应付',
+      dataIndex: 'payAmount',
+      width: 140,
+      render: (_, order) =>
+        order.payAmount
+          ? `${order.payAmount} ${currencyLabel(order.payCurrency)}`
+          : '-',
+    },
+    {
+      sorter: { multiple: 95 },
+      title: isTopUpView ? '充值方式' : '支付方式',
+      dataIndex: 'payChannel',
+      width: 150,
+      render: (_, record) => {
+        const label = payChannelLabel(record);
+        if (!label) return '-';
+        const meta = record.payChannel
+          ? PAY_CHANNEL_META[record.payChannel]
+          : undefined;
+        return <Tag color={meta?.color ?? 'default'}>{label}</Tag>;
+      },
+    },
+    {
+      fixed: 'right' as const,
+      title: '操作',
+      width: 195,
+      render: (_, order) =>
+        order.orderType === 'TopUp' ? (
+          renderDetailsLink(order)
+        ) : (
+          <Space>
+            {renderDetailsLink(order)}
+            <Button
+              size="small"
+              type="primary"
+              disabled={!canStartPayment || order.status !== 'PendingPayment'}
+              onClick={() => {
+                if (payInFlight.current) return;
+                setPayTarget(order);
+                setPayCredential(null);
+                setPayMethod(order.payChannel ?? 'WechatNative');
+              }}
+            >
+              支付
             </Button>
-          ),
-        },
-      ],
-      { pro: true, kinds: { amount: 'decimal', payAmount: 'decimal' } },
-    ),
+            <Button
+              size="small"
+              danger
+              disabled={order.status !== 'PendingPayment'}
+              onClick={() => doCancel(order)}
+            >
+              取消
+            </Button>
+          </Space>
+        ),
+    },
+  ];
+  const myOrdersGrid = useProQuery<OrderDto>(businessGridQueries.myOrders, {
+    name: '我的订单',
+    remember: true,
+    columns: myOrdersColumns,
+    kinds: { amount: 'decimal', payAmount: 'decimal' },
+    scope: myOrdersGridScope,
   });
-  actionRef.current = { reload: myOrdersGrid.refresh };
   const ordersGridScope = gridScope({
     orderType,
     hasAnomaly: hasAnomaly || undefined,
     userId: hasTopUpLookup ? lookupUserId : undefined,
     balanceTxnId: hasTopUpLookup ? lookupBalanceTxnId : undefined,
   });
-  const ordersGrid = useSearchableRemoteGrid<OrderDto>({
-    ariaLabel: '全部订单',
-    getRowId: ({ data }) => String(data.id),
-    query: useScopedGridQuery(businessGridQueries.orders, ordersGridScope),
-    columnDefs: toGridColumns<OrderDto>(
-      [
-        { title: '订单号', dataIndex: 'orderNo', width: 210 },
-        {
-          title: '用户 ID',
-          dataIndex: 'userId',
-          ellipsis: true,
-          width: 170,
-        },
-        {
-          title: '标题',
-          dataIndex: 'subject',
-          ellipsis: true,
-          render: (_, order) =>
-            order.orderType === 'TopUp' ? '账户充值' : order.subject,
-        },
-        {
-          title: isTopUpView ? '入账金额' : '标价（USD）',
-          dataIndex: isTopUpView ? 'payAmount' : 'amount',
-          width: 125,
-          render: (_, order) =>
-            isTopUpView
-              ? `${order.payAmount ?? '—'} ${currencyLabel(order.payCurrency)}`
-              : (order.amount ?? '—'),
-        },
-        {
-          title: isTopUpView ? '充值方式' : '支付方式',
-          dataIndex: 'payChannel',
-          width: 150,
-          render: (_, order) => payChannelLabel(order) ?? '—',
-        },
-        {
-          title: '状态',
-          dataIndex: 'status',
-          width: 160,
-          render: (_, order) => (
-            <Space size={4} wrap>
-              <Tag color={orderStatus(order).color}>
-                {orderStatus(order).text}
-              </Tag>
-              {order.paymentAnomaly && <Tag color="warning">支付异常</Tag>}
-            </Space>
-          ),
-        },
-        {
-          title: '创建时间',
-          dataIndex: 'creationTime',
-          width: 160,
-          render: (_, order) => fmtTime(order.creationTime),
-        },
-        {
-          title: '操作',
-          width: 72,
-          render: (_, order) => renderDetailsLink(order),
-        },
-      ],
-      {
-        pro: true,
-        kinds: {
-          amount: 'decimal',
-          payAmount: 'decimal',
-          creationTime: 'date',
-        },
-      },
-    ),
+  const ordersColumns: ProColumns<OrderDto>[] = [
+    orderNumberColumn(),
+    {
+      sorter: { multiple: 96 },
+      title: '状态',
+      dataIndex: 'status',
+      width: 124,
+      render: (_, order) => (
+        <Space size={4} wrap>
+          {orderStatusTag(order)}
+          {order.paymentAnomaly && <Tag color="warning">支付异常</Tag>}
+        </Space>
+      ),
+    },
+    {
+      sorter: { multiple: 98 },
+      title: '标题',
+      dataIndex: 'subject',
+      hideInTable: true,
+      render: (_, order) => orderSubject(order),
+    },
+    userIdColumn(99),
+    {
+      title: isTopUpView ? '入账金额' : '标价（USD）',
+      dataIndex: isTopUpView ? 'payAmount' : 'amount',
+      sorter: { multiple: 94 },
+      width: 125,
+      render: (_, order) =>
+        isTopUpView
+          ? `${order.payAmount ?? '—'} ${currencyLabel(order.payCurrency)}`
+          : (order.amount ?? '—'),
+    },
+    {
+      sorter: { multiple: 97 },
+      title: isTopUpView ? '充值方式' : '支付方式',
+      dataIndex: 'payChannel',
+      width: 150,
+      render: (_, order) => payChannelLabel(order) ?? '—',
+    },
+    {
+      sorter: { multiple: 95 },
+      title: '创建时间',
+      dataIndex: 'creationTime',
+      width: 160,
+      render: (_, order) => fmtTime(order.creationTime),
+    },
+    {
+      fixed: 'right' as const,
+      title: '操作',
+      width: 72,
+      render: (_, order) => renderDetailsLink(order),
+    },
+  ];
+  const ordersGrid = useProQuery<OrderDto>(businessGridQueries.orders, {
+    name: '全部订单',
+    remember: true,
+    columns: ordersColumns,
+    kinds: {
+      amount: 'decimal',
+      payAmount: 'decimal',
+      creationTime: 'date',
+    },
+    scope: ordersGridScope,
   });
   return (
     <PageContainer
@@ -911,9 +947,14 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
           style={{ marginBottom: 12 }}
         />
       )}
-      {activeTab !== 'all' && !!balances.length && (
-        <Card size="small" style={{ marginBottom: 16 }}>
-          {headerTitle}
+      {activeTab !== 'all' && personalAllowed && (
+        <Card size="small" style={{ marginBottom: 12 }}>
+          <Space wrap>
+            <strong>当前后台账号</strong>
+            <span>{currentUserId}</span>
+            {headerTitle}
+          </Space>
+          <div>只显示该账号的订单和余额流水，不包含关联会员的资产。</div>
         </Card>
       )}
       <Tabs
@@ -928,27 +969,33 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
                   label: '全部订单',
                   children: showAll && !invalidTopUpLookup && (
                     <>
-                      {ordersGrid.searchBox}
-                      {hasAnomaly ? '有支付异常的订单' : undefined}
-                      {(() => [
-                        orderTypeSelect,
-                        ...(!isTopUpView
-                          ? [
-                              <Button
-                                key="anomaly"
-                                onClick={() =>
-                                  history.push(
-                                    `${pathname}?view=all${hasAnomaly ? '' : '&hasAnomaly=true'}`,
-                                  )
-                                }
-                              >
-                                {hasAnomaly ? '查看全部' : '仅看支付异常'}
-                              </Button>,
-                            ]
-                          : []),
-                      ])()}
-                      <AgGridReact<OrderDto>
-                        {...ordersGrid.gridProps}
+                      <div className="admin-table-toolbar">
+                        {ordersGrid.searchBox}
+                        <Space wrap>
+                          {orderTypeSelect}
+                          {hasAnomaly && (
+                            <Tag color="warning">有支付异常的订单</Tag>
+                          )}
+                          {!isTopUpView && (
+                            <Button
+                              onClick={() =>
+                                history.push(
+                                  `${pathname}?view=all${hasAnomaly ? '' : '&hasAnomaly=true'}`,
+                                )
+                              }
+                            >
+                              {hasAnomaly ? '查看全部' : '仅看支付异常'}
+                            </Button>
+                          )}
+                        </Space>
+                      </div>
+                      <ProTable<OrderDto>
+                        {...listDefaults}
+                        aria-label="全部订单"
+                        rowKey="id"
+                        columns={ordersColumns}
+                        {...ordersGrid.queryProps}
+                        scroll={{ x: 991 }}
                         key={recordsKey}
                       />
                     </>
@@ -960,68 +1007,69 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
             ? [
                 {
                   key: 'orders',
-                  label: '我的订单',
+                  label: showAll ? '本人记录（后台账号）' : '我的订单',
                   children: !invalidTopUpLookup && (
                     <>
-                      {myOrdersGrid.searchBox}
-                      {(() => [
-                        orderTypeSelect,
-                        ...(!isTopUpView
-                          ? [
-                              <Button
-                                key="create"
-                                type="primary"
-                                icon={<PlusOutlined />}
-                                disabled={!acceptsOrders}
-                                onClick={() => setCreateOpen(true)}
-                              >
-                                创建订单
-                              </Button>,
-                            ]
-                          : []),
-                      ])()}
-                      <AgGridReact<OrderDto>
-                        {...myOrdersGrid.gridProps}
+                      <div className="admin-table-toolbar">
+                        {myOrdersGrid.searchBox}
+                        <Space wrap>
+                          {orderTypeSelect}
+                          {!isTopUpView && (
+                            <Button
+                              type="primary"
+                              icon={<PlusOutlined />}
+                              disabled={!acceptsOrders}
+                              onClick={() => setCreateOpen(true)}
+                            >
+                              创建订单
+                            </Button>
+                          )}
+                        </Space>
+                      </div>
+                      <ProTable<OrderDto>
+                        {...listDefaults}
+                        aria-label="我的订单"
+                        rowKey="id"
+                        columns={myOrdersColumns}
+                        {...myOrdersGrid.queryProps}
+                        scroll={{ x: 920 }}
                         key={recordsKey}
                       />
-                      <Modal
-                        title="订单详情"
-                        open={!!timelineOrder}
-                        onCancel={() => setTimelineOrder(undefined)}
-                        footer={null}
-                      >
-                        {timelineOrder && (
-                          <>
-                            <OrderTimeline order={timelineOrder} />
-                            <OrderDetailFacts order={timelineOrder} />
-                          </>
-                        )}
-                      </Modal>
                     </>
                   ),
                 },
-                {
-                  key: 'txns',
-                  label: '我的余额流水',
-                  children: (
-                    <>
-                      {myTxnsGrid.searchBox}
+                ...(showAll
+                  ? []
+                  : [
                       {
-                        <DatePicker.RangePicker
-                          showTime
-                          onChange={(range) => {
-                            const next: [string | null, string | null] = [
-                              range?.[0]?.toISOString() ?? null,
-                              range?.[1]?.toISOString() ?? null,
-                            ];
-                            setTxnRange(next);
-                          }}
-                        />
-                      }
-                      <AgGridReact<BalanceTxnDto> {...myTxnsGrid.gridProps} />
-                    </>
-                  ),
-                },
+                        key: 'txns',
+                        label: '我的余额流水',
+                        children: (
+                          <>
+                            <div className="admin-table-toolbar">
+                              {myTxnsGrid.searchBox}
+                              <DatePicker.RangePicker
+                                showTime
+                                onChange={(range) => {
+                                  const next: [string | null, string | null] = [
+                                    range?.[0]?.toISOString() ?? null,
+                                    range?.[1]?.toISOString() ?? null,
+                                  ];
+                                  setTxnRange(next);
+                                }}
+                              />
+                            </div>
+                            <ProTable<BalanceTxnDto>
+                              {...listDefaults}
+                              aria-label="我的余额流水"
+                              rowKey="id"
+                              columns={txnColumns}
+                              {...myTxnsGrid.queryProps}
+                            />
+                          </>
+                        ),
+                      },
+                    ]),
               ]
             : []),
         ]}
@@ -1147,9 +1195,10 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
         {orderDetail && (
           <Space orientation="vertical" style={{ width: '100%' }} size={8}>
             <Space wrap>
-              <Tag color={orderStatus(orderDetail).color}>
-                {orderStatus(orderDetail).text}
-              </Tag>
+              {orderStatusTag(orderDetail)}
+              {orderDetail.paymentAnomaly && (
+                <Tag color="warning">支付异常</Tag>
+              )}
               {orderDetail.refundedAmount != null && (
                 <Tag color="orange">退款累计 {orderDetail.refundedAmount}</Tag>
               )}
@@ -1159,6 +1208,12 @@ function OrderRecords({ configurationPath }: { configurationPath?: string }) {
                 ? `账户充值 · 入账 ${orderDetail.payAmount ?? '—'} ${currencyLabel(orderDetail.payCurrency)}`
                 : `${orderDetail.subject} · 标价 ${orderDetail.amount ?? '—'} USD`}
             </Typography.Paragraph>
+            {orderDetail.userId && (
+              <UserNameWithId
+                id={orderDetail.userId}
+                name={orderDetail.userDisplayName}
+              />
+            )}
             <OrderTimeline order={orderDetail} />
             <OrderDetailFacts order={orderDetail} />
           </Space>

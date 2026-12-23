@@ -1,6 +1,9 @@
-import { PageContainer } from '@ant-design/pro-components';
+import {
+  PageContainer,
+  type ProColumns,
+  ProTable,
+} from '@ant-design/pro-components';
 import { history, Link, useAccess, useLocation, useModel } from '@umijs/max';
-import { AgGridReact, type CustomCellRendererProps } from 'ag-grid-react';
 import {
   Alert,
   Button,
@@ -27,15 +30,13 @@ import {
 } from '@/abp/collectionAdmin';
 import { searchUserOptions } from '@/abp/identity';
 import { currencyLabel } from '@/abp/ordering';
-import { userOptionLabel } from '@/abp/userNickname';
-import {
-  type RemoteColumn,
-  toGridColumns,
-  useSearchableLocalGrid,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
-import { useScopedGridQuery } from '@/hooks/useScopedGridQuery';
-import { isValidRecordId } from './record-focus';
+import { userOption } from '@/abp/userNickname';
+
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+import UserNameWithId from '@/components/UserNameWithId';
+import { useEmployeeDirectoryRefresh } from '@/hooks/useEmployeeDirectoryRefresh';
+
+import { uuidPattern } from '@/utils/uuid';
 import {
   depositRecordUrl,
   memberFundsUrl,
@@ -46,18 +47,12 @@ import {
 import { useChainRecordRefresh } from './use-chain-record-refresh';
 
 const { Text } = Typography;
-const userIdPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const fmtTime = (value: string) => {
   const time = new Date(value);
   return Number.isNaN(time.getTime()) ? value : time.toLocaleString();
 };
 
-/**
- * 无 userId 时列出余额账户，指定用户时展示该用户的余额与流水。
- * 用户目录权限控制账户身份标签和按昵称、登录名或可见邮箱搜索。资金详情也可用用户 ID 打开。
- */
 export default function MemberFundsPage() {
   const access = useAccess();
   const { search } = useLocation();
@@ -74,10 +69,10 @@ export default function MemberFundsPage() {
   const invalidRecordLink =
     hasRecordLink &&
     (!requestedUserId ||
-      !isValidRecordId(requestedUserId) ||
-      (requestedTxnId !== null && !isValidRecordId(requestedTxnId)) ||
+      !uuidPattern.test(requestedUserId) ||
+      (requestedTxnId !== null && !uuidPattern.test(requestedTxnId)) ||
       (requestedWithdrawalId !== null &&
-        !isValidRecordId(requestedWithdrawalId)));
+        !uuidPattern.test(requestedWithdrawalId)));
   const linkedUserId = !invalidRecordLink
     ? requestedUserId?.toLowerCase()
     : undefined;
@@ -94,6 +89,7 @@ export default function MemberFundsPage() {
   const [funds, setFunds] = useState<{
     userId: string;
     queryKey: string;
+    userDisplayName?: string | null;
     balances: MemberBalanceDto[];
     txns: BalanceTxnDto[];
     total: number;
@@ -104,7 +100,6 @@ export default function MemberFundsPage() {
   const txns = funds?.queryKey === queryKey ? funds.txns : [];
   const [loading, setLoading] = useState(!!linkedUserId);
   const [loadFailed, setLoadFailed] = useState(false);
-  const refreshTxns = useRef<() => void>(undefined);
   const fundsRequest = useRef(0);
 
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -123,12 +118,7 @@ export default function MemberFundsPage() {
     try {
       const result = await searchUserOptions(keyword.trim());
       if (version !== searchVersion.current) return;
-      setUserOptions(
-        result.items.map((u) => ({
-          label: userOptionLabel(u),
-          value: u.id,
-        })),
-      );
+      setUserOptions(result.items.map(userOption));
     } catch {
       if (version !== searchVersion.current) return;
       setUserOptions([]);
@@ -137,52 +127,6 @@ export default function MemberFundsPage() {
       if (version === searchVersion.current) setSearching(false);
     }
   }, []);
-
-  const reloadFunds = useCallback(
-    async (background = false) => {
-      if (!userId) return;
-      const request = ++fundsRequest.current;
-      if (!background) setLoading(true);
-      try {
-        if (background) refreshTxns.current?.();
-        const [balanceResult, txnResult] = await Promise.all([
-          getMemberBalances(userId),
-          txnId
-            ? getMemberTxns({
-                userId,
-                skipCount: 0,
-                maxResultCount: 1,
-                ...(txnId ? { txnId } : {}),
-                ...(withdrawalId ? { withdrawalId } : {}),
-              })
-            : Promise.resolve({ items: [], totalCount: 0 }),
-        ]);
-        // 切换用户或筛选条件后，旧请求不能覆盖当前流水。
-        if (request !== fundsRequest.current) return;
-        setFunds({
-          userId,
-          queryKey,
-          balances: balanceResult.items ?? [],
-          txns: txnResult.items ?? [],
-          total: txnResult.totalCount ?? 0,
-        });
-        setLoadFailed(false);
-      } catch {
-        if (!background && request === fundsRequest.current)
-          setLoadFailed(true);
-      } finally {
-        if (request === fundsRequest.current) setLoading(false);
-      }
-    },
-    [userId, queryKey, txnId, withdrawalId],
-  );
-  useEffect(() => {
-    void reloadFunds();
-    return () => {
-      fundsRequest.current++;
-    };
-  }, [reloadFunds]);
-  useChainRecordRefresh(reloadFunds);
 
   const focusedTxn = txnId
     ? txns.find((item) => item.id.toLowerCase() === txnId)
@@ -230,91 +174,108 @@ export default function MemberFundsPage() {
     );
   }
 
-  const columns = [
+  const columns: ProColumns<BalanceTxnDto>[] = [
     {
+      sorter: { multiple: 100 },
       title: '时间',
       dataIndex: 'creationTime',
       width: 150,
-      render: (v: string) => fmtTime(v),
+      render: (_, row) => fmtTime(row.creationTime),
     },
     {
+      sorter: { multiple: 101 },
       title: '动作',
       dataIndex: 'action',
       width: 110,
-      render: (v: string) => {
-        const cfg = BALANCE_ACTION_LABELS[v] ?? { color: 'default', text: v };
+      render: (_, row) => {
+        const cfg = BALANCE_ACTION_LABELS[row.action] ?? {
+          color: 'default',
+          text: row.action,
+        };
         return <Tag color={cfg.color}>{cfg.text}</Tag>;
       },
     },
     {
+      sorter: { multiple: 99 },
       title: '币种',
       dataIndex: 'currency',
       width: 80,
-      render: (v: string) => <Tag color="cyan">{currencyLabel(v)}</Tag>,
+      render: (_, row) => <Tag color="cyan">{currencyLabel(row.currency)}</Tag>,
     },
     {
+      sorter: { multiple: 98 },
       title: '金额',
       dataIndex: 'amount',
       width: 130,
       align: 'right' as const,
-      render: (v: string) => (
-        <Text type={v.startsWith('-') ? 'danger' : undefined}>{v}</Text>
+      render: (_, row) => (
+        <Text type={row.amount.startsWith('-') ? 'danger' : undefined}>
+          {row.amount}
+        </Text>
       ),
     },
     {
+      sorter: { multiple: 97 },
       title: '变动后余额',
       dataIndex: 'balanceAfter',
       width: 130,
       align: 'right' as const,
     },
     {
+      sorter: { multiple: 96 },
       title: '业务',
       dataIndex: 'businessType',
       width: 180,
       ellipsis: true,
-      render: (_: string | undefined, row: BalanceTxnDto) =>
-        renderBusiness(row),
+      render: (_, row) => renderBusiness(row),
     },
     {
+      sorter: { multiple: 95 },
       title: '链上凭证',
       dataIndex: 'txHash',
       width: 160,
       ellipsis: true,
-      render: (v: string | undefined) =>
-        v ? (
+      render: (_, row) =>
+        row.txHash ? (
           <Text
-            copyable={{ text: v }}
+            copyable={{ text: row.txHash }}
             style={{ fontFamily: 'monospace', fontSize: 11 }}
-          >{`${v.slice(0, 12)}...${v.slice(-6)}`}</Text>
+          >{`${row.txHash.slice(0, 12)}...${row.txHash.slice(-6)}`}</Text>
         ) : (
           '-'
         ),
     },
     {
+      sorter: { multiple: 94 },
       title: '流水号',
       dataIndex: 'id',
       width: 130,
-      render: (v: string) =>
+      render: (_, row) =>
         userId && !txnId ? (
           <Link
             to={
               withdrawalId
-                ? withdrawalFundsUrl(userId, withdrawalId, v)
-                : memberFundsUrl(userId, v)
+                ? withdrawalFundsUrl(userId, withdrawalId, row.id)
+                : memberFundsUrl(userId, row.id)
             }
-            aria-label={`查看余额流水 ${v}`}
+            aria-label={`查看余额流水 ${row.id}`}
           >
-            {v.slice(0, 8)}…
+            {row.id.slice(0, 8)}…
           </Link>
         ) : (
-          <Tooltip title={v}>
-            <Text>{v.slice(0, 8)}…</Text>
+          <Tooltip title={row.id}>
+            <Text>{row.id.slice(0, 8)}…</Text>
           </Tooltip>
         ),
     },
   ];
 
-  const userLabel = (userId && userLabels.current[userId]) || linkedUserId;
+  const displayName =
+    access.canManageUsers && funds?.userId === userId
+      ? funds?.userDisplayName
+      : null;
+  const userLabel =
+    (userId && userLabels.current[userId]) || displayName || linkedUserId;
   const options =
     userId &&
     userLabel &&
@@ -341,30 +302,76 @@ export default function MemberFundsPage() {
   }
 
   const memberTxnsGridScope = gridScope({ userId, txnId, withdrawalId });
-  const recordColumns = toGridColumns<BalanceTxnDto>(columns, {
-    kinds: { amount: 'decimal', balanceAfter: 'decimal', creationTime: 'date' },
-  });
-  const memberTxnsGrid = useSearchableRemoteGrid<BalanceTxnDto>({
-    ariaLabel: '会员余额流水',
-    getRowId: ({ data }) => String(data.id),
-    query: useScopedGridQuery(
-      businessGridQueries.memberTxns,
-      memberTxnsGridScope,
-    ),
-    columnDefs: recordColumns,
-  });
-  const focusedGrid = useSearchableLocalGrid<BalanceTxnDto>({
-    ariaLabel: '会员余额流水',
-    getRowId: ({ data }) => String(data.id),
-    pagination: false,
-    rowData: focusedTxn ? [focusedTxn] : [],
-    columnDefs: recordColumns,
-    keywordFields: ['action', 'currency', 'txHash'],
-  });
-  const visibleGrid = txnId ? focusedGrid : memberTxnsGrid;
-  refreshTxns.current = memberTxnsGrid.refresh;
+
+  const memberTxnsGrid = useProQuery<BalanceTxnDto>(
+    businessGridQueries.memberTxns,
+    {
+      scope: memberTxnsGridScope,
+      name: '用户余额流水',
+      remember: true,
+      columns,
+      kinds: {
+        amount: 'decimal',
+        balanceAfter: 'decimal',
+        creationTime: 'date',
+      },
+
+      enabled: !!userId && !txnId && !invalidRecordLink,
+    },
+  );
+
+  const { refresh } = memberTxnsGrid;
+  const reloadFunds = useCallback(
+    async (background = false) => {
+      if (!userId) return;
+      const request = ++fundsRequest.current;
+      if (!background) setLoading(true);
+      try {
+        const [balanceResult, txnResult] = await Promise.all([
+          getMemberBalances(userId),
+          txnId
+            ? getMemberTxns({
+                userId,
+                skipCount: 0,
+                maxResultCount: 1,
+                ...(txnId ? { txnId } : {}),
+                ...(withdrawalId ? { withdrawalId } : {}),
+              })
+            : Promise.resolve({ items: [], totalCount: 0 }),
+          background && !txnId ? refresh() : undefined,
+        ]);
+        if (request !== fundsRequest.current) return;
+        setFunds({
+          userId,
+          queryKey,
+          userDisplayName: balanceResult.userDisplayName,
+          balances: balanceResult.items ?? [],
+          txns: txnResult.items ?? [],
+          total: txnResult.totalCount ?? 0,
+        });
+        setLoadFailed(false);
+      } catch {
+        if (!background && request === fundsRequest.current)
+          setLoadFailed(true);
+      } finally {
+        if (request === fundsRequest.current) setLoading(false);
+      }
+    },
+    [refresh, userId, queryKey, txnId, withdrawalId],
+  );
+  useEffect(() => {
+    void reloadFunds();
+    return () => {
+      fundsRequest.current++;
+    };
+  }, [reloadFunds]);
+  useChainRecordRefresh(reloadFunds);
+
   return (
-    <PageContainer title="用户余额">
+    <PageContainer
+      title="用户余额"
+      content="余额和流水按后台用户 ID 查询。关联会员仍使用独立账号。"
+    >
       <Space orientation="vertical" style={{ width: '100%' }} size={16}>
         {invalidRecordLink && (
           <Alert
@@ -375,20 +382,7 @@ export default function MemberFundsPage() {
           />
         )}
         {userId && <Link to="/collection/member-funds">返回用户余额</Link>}
-        <Card
-          title="选择用户"
-          size="small"
-          extra={
-            userId &&
-            access.canCreateBalanceAdjustments && (
-              <Link
-                to={`/finance/balance-adjustments?createFor=${encodeURIComponent(userId)}`}
-              >
-                申请余额调整
-              </Link>
-            )
-          }
-        >
+        <Card title="选择后台用户" size="small">
           {searchError && (
             <Alert
               type="error"
@@ -401,7 +395,7 @@ export default function MemberFundsPage() {
             <Select
               aria-label="按昵称或登录名搜索用户"
               placeholder="按昵称或登录名搜索（至少 2 个字符）"
-              style={{ width: 420 }}
+              style={{ width: '100%', maxWidth: 420 }}
               loading={searching}
               value={userId}
               showSearch={{
@@ -448,7 +442,7 @@ export default function MemberFundsPage() {
                 rules={[
                   { required: true, message: '请输入用户 ID' },
                   {
-                    pattern: userIdPattern,
+                    pattern: uuidPattern,
                     message: '请输入带连字符的完整用户 ID',
                   },
                 ]}
@@ -480,12 +474,35 @@ export default function MemberFundsPage() {
                 }
               />
             )}
-            <Card title="余额" size="small" loading={loading}>
-              <Space size={48} wrap>
+            <Card
+              title={
+                <Space wrap>
+                  余额 <UserNameWithId id={userId} name={displayName} />
+                </Space>
+              }
+              extra={
+                access.canCreateBalanceAdjustments &&
+                funds?.userId === userId &&
+                !loading &&
+                !invalidRecordLink && (
+                  <Link
+                    to={`/finance/balance-adjustments?createFor=${encodeURIComponent(userId)}`}
+                  >
+                    申请余额调整
+                  </Link>
+                )
+              }
+              size="small"
+              loading={loading}
+            >
+              {!balances.length && (
+                <Text type="secondary">该后台用户暂无余额记录</Text>
+              )}
+              <Space size={36} wrap>
                 {balances.map((b) => (
                   <Space key={b.currency} orientation="vertical" size={0}>
                     <Tag color="cyan">{currencyLabel(b.currency)}</Tag>
-                    <Space size={24}>
+                    <Space size={24} wrap>
                       <Statistic
                         title="可用"
                         value={b.balance}
@@ -551,8 +568,22 @@ export default function MemberFundsPage() {
                   style={{ marginBottom: 12 }}
                 />
               )}
-              {visibleGrid.searchBox}
-              <AgGridReact<BalanceTxnDto> {...visibleGrid.gridProps} />
+              <div className="admin-table-toolbar">
+                {!txnId && memberTxnsGrid.searchBox}
+              </div>
+              <ProTable<BalanceTxnDto>
+                {...listDefaults}
+                aria-label="用户余额流水"
+                rowKey="id"
+                columns={columns}
+                key={txnId ?? userId}
+                {...(txnId
+                  ? {
+                      dataSource: focusedTxn ? [focusedTxn] : [],
+                      pagination: false as const,
+                    }
+                  : memberTxnsGrid.queryProps)}
+              />
             </Card>
           </>
         ) : (
@@ -566,9 +597,6 @@ export default function MemberFundsPage() {
   );
 }
 
-const getAccountRowId = ({ data }: { data: MemberBalanceGridRowDto }) =>
-  data.userId;
-
 function MemberBalanceAccounts({
   canManageUsers,
   canAdjust,
@@ -576,81 +604,80 @@ function MemberBalanceAccounts({
   canManageUsers: boolean;
   canAdjust: boolean;
 }) {
-  const columnDefs = useMemo<RemoteColumn<MemberBalanceGridRowDto>[]>(
+  const columns = useMemo<ProColumns<MemberBalanceGridRowDto>[]>(
     () => [
       {
-        field: 'userId',
-        headerName: '用户 ID',
-        headerTooltip:
-          '列筛选需要完整用户 ID，搜索余额账户时可以输入 ID 片段。',
-        kind: 'uuid',
-        width: 270,
-        cellRenderer: ({
-          data,
-        }: CustomCellRendererProps<MemberBalanceGridRowDto>) =>
+        dataIndex: 'userId',
+        sorter: { multiple: 99 },
+        title: '用户',
+        formItemProps: { label: '用户 ID' },
+        tooltip: '按用户 ID 筛选和排序，关键词可以输入部分 ID。',
+        width: 210,
+        render: (_, data) =>
           data && (
-            <Space>
-              <Text
-                copyable={{ text: data.userId }}
-                title={data.userId}
-                style={{ fontFamily: 'monospace' }}
-              >
-                {data.userId.slice(0, 8)}…
-              </Text>
-              {canManageUsers && data.userName ? (
-                <span>
-                  {data.userName}
-                  {data.email ? ` (${data.email})` : ''}
-                </span>
-              ) : null}
+            <Space orientation="vertical" size={0}>
+              <UserNameWithId
+                id={data.userId}
+                name={
+                  canManageUsers ? data.userDisplayName || data.userName : null
+                }
+              />
+              {canManageUsers && data.email && (
+                <Text
+                  type="secondary"
+                  ellipsis
+                  title={data.email}
+                  style={{ maxWidth: 190 }}
+                >
+                  {data.email}
+                </Text>
+              )}
             </Space>
           ),
       },
       {
-        field: 'usdtBalance',
-        headerName: 'USDT 可用',
-        kind: 'decimal',
-        minWidth: 145,
-        flex: 1,
+        dataIndex: 'usdtBalance',
+        sorter: { multiple: 98 },
+        title: 'USDT 可用',
+        width: 145,
+        align: 'right',
       },
       {
-        field: 'usdtFrozen',
-        headerName: 'USDT 冻结',
-        kind: 'decimal',
-        minWidth: 145,
-        flex: 1,
+        dataIndex: 'usdtFrozen',
+        sorter: { multiple: 97 },
+        title: 'USDT 冻结',
+        width: 145,
+        align: 'right',
       },
       {
-        field: 'usdcBalance',
-        headerName: 'USDC 可用',
-        kind: 'decimal',
-        minWidth: 145,
-        flex: 1,
+        dataIndex: 'usdcBalance',
+        sorter: { multiple: 96 },
+        title: 'USDC 可用',
+        width: 145,
+        align: 'right',
       },
       {
-        field: 'usdcFrozen',
-        headerName: 'USDC 冻结',
-        kind: 'decimal',
-        minWidth: 145,
-        flex: 1,
+        dataIndex: 'usdcFrozen',
+        sorter: { multiple: 95 },
+        title: 'USDC 冻结',
+        width: 145,
+        align: 'right',
       },
       {
-        field: 'updatedAt',
-        headerName: '最近更新（UTC）',
-        kind: 'date',
+        dataIndex: 'updatedAt',
+        sorter: { multiple: 94 },
+        title: '最近更新（UTC）',
         width: 190,
-        sort: 'desc',
-        valueFormatter: ({ value }) =>
+        renderText: (value) =>
           value ? String(value).replace('T', ' ').slice(0, 19) : '',
       },
       {
-        colId: 'actions',
-        headerName: '操作',
-        kind: 'display',
+        key: 'actions',
+        fixed: 'right',
+        valueType: 'option',
+        title: '操作',
         width: 150,
-        cellRenderer: ({
-          data,
-        }: CustomCellRendererProps<MemberBalanceGridRowDto>) =>
+        render: (_, data) =>
           data && (
             <Space>
               <Link to={memberFundsUrl(data.userId)}>流水</Link>
@@ -668,18 +695,32 @@ function MemberBalanceAccounts({
     [canAdjust, canManageUsers],
   );
 
-  const { gridProps, searchBox } =
-    useSearchableRemoteGrid<MemberBalanceGridRowDto>({
-      columnDefs,
-      query: queryMemberBalanceAccounts,
-      getRowId: getAccountRowId,
-      ariaLabel: '会员资金账户',
-      search: { label: '搜索余额账户', placeholder: '输入关键词搜索余额账户' },
-    });
+  const list = useProQuery(queryMemberBalanceAccounts, {
+    name: '用户资金账户',
+    remember: true,
+    columns,
+    kinds: {
+      userId: 'uuid',
+      usdtBalance: 'decimal',
+      usdtFrozen: 'decimal',
+      usdcBalance: 'decimal',
+      usdcFrozen: 'decimal',
+      updatedAt: 'date',
+    },
+    search: { label: '搜索余额账户', placeholder: '输入关键词搜索余额账户' },
+  });
+  useEmployeeDirectoryRefresh(canManageUsers ? list.refresh : undefined);
   return (
     <Space orientation="vertical" size={8} style={{ width: '100%' }}>
-      {searchBox}
-      <AgGridReact<MemberBalanceGridRowDto> {...gridProps} />
+      {list.searchBox}
+      <ProTable<MemberBalanceGridRowDto>
+        {...listDefaults}
+        aria-label="用户资金账户"
+        columns={columns}
+        {...list.queryProps}
+        rowKey="userId"
+        scroll={{ x: 1130 }}
+      />
     </Space>
   );
 }

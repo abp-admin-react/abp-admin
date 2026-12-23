@@ -1,6 +1,5 @@
 import { useEffect } from 'react';
 
-/** 一次只执行一个刷新；执行期间收到的新事件合并到下一次读取。 */
 export function trailingRefresh(reload: () => Promise<void>) {
   let active: Promise<void> | undefined;
   let pending = false;
@@ -27,7 +26,6 @@ export function trailingRefresh(reload: () => Promise<void>) {
   };
 }
 
-// 推送触发短延迟合并，轮询补齐断线期间漏掉的更新。后台标签页保留定时器但跳过读取。
 export function useChainRecordRefresh(
   reload: (background: boolean) => Promise<void>,
   subscribe?: (changed: () => void) => () => void,

@@ -1,5 +1,4 @@
-import { actionCell, fetchGridBlock } from '@root/tests/gridInteraction';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FinBizDocDto } from '@/abp/finance';
@@ -10,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   location: vi.fn(),
   list: vi.fn(),
   mockMode: vi.fn(),
-  table: vi.fn(),
 }));
 
 vi.mock('@umijs/max', () => ({
@@ -21,20 +19,12 @@ vi.mock('@umijs/max', () => ({
   useLocation: mocks.location,
 }));
 vi.mock('@/abp/finance', () => ({
-  getBizDocs: mocks.list,
   isMock: mocks.mockMode,
 }));
 vi.mock('@/abp/businessGrid', async (original) => ({
   ...(await original<typeof import('@/abp/businessGrid')>()),
   businessGridQueries: { bizDocs: mocks.list },
 }));
-vi.mock('ag-grid-react', () => ({
-  AgGridReact: (props: unknown) => {
-    mocks.table(props);
-    return null;
-  },
-}));
-
 const sourceRow: FinBizDocDto = {
   id: 'voucher-1',
   bizType: 'wallet-adjust',
@@ -47,22 +37,18 @@ const sourceRow: FinBizDocDto = {
   creationTime: '2026-11-13T00:00:00Z',
 };
 
-function renderRowActions(row: FinBizDocDto) {
-  render(actionCell(mocks.table.mock.lastCall?.[0], row));
-}
-
 describe('凭证来源查询', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.access.mockReturnValue({ canViewFinanceVouchers: true });
     mocks.location.mockReturnValue({ search: '' });
-    mocks.list.mockResolvedValue({ items: [], totalCount: 0 });
+    mocks.list.mockResolvedValue({ items: [sourceRow], totalCount: 1 });
     mocks.mockMode.mockReturnValue(false);
   });
 
-  it('正式记录用凭证主键打开关联凭证', () => {
+  it('正式记录用凭证主键打开关联凭证', async () => {
     render(<BizDocsPage />);
-    renderRowActions(sourceRow);
+    await screen.findByText('adjustment-1');
 
     expect(screen.getByRole('link', { name: '查看会计凭证' })).toHaveAttribute(
       'href',
@@ -70,31 +56,59 @@ describe('凭证来源查询', () => {
     );
   });
 
-  it('仅有凭证来源查询权限时隐藏凭证页入口', () => {
+  it('仅有凭证来源查询权限时隐藏凭证页入口', async () => {
     mocks.access.mockReturnValue({ canViewFinanceBizDocs: true });
     render(<BizDocsPage />);
-    renderRowActions(sourceRow);
+    await screen.findByText('adjustment-1');
 
     expect(screen.queryByRole('link', { name: '查看会计凭证' })).toBeNull();
     expect(screen.queryByRole('link', { name: '会计凭证' })).toBeNull();
+  });
+
+  it('代理可见范围发生变化时立即卸载旧行，使用新的权限重新查询', async () => {
+    const view = render(<BizDocsPage />);
+    await screen.findByText('adjustment-1');
+    mocks.access.mockReturnValue({
+      canViewFinanceVouchers: true,
+      canFinanceScopeAgent: true,
+    });
+    mocks.list.mockResolvedValue({
+      items: [{ ...sourceRow, bizRefId: '代理单据' }],
+      totalCount: 1,
+    });
+    view.rerender(<BizDocsPage />);
+    expect(screen.queryByText('adjustment-1')).toBeNull();
+    await screen.findByText('代理单据');
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('columnheader', { name: /代理/ })).toBeNull();
   });
 
   it('将凭证详情带来的单号预填到查询，单号和业务类型分别传给服务', async () => {
     mocks.location.mockReturnValue({ search: '?bizRefId=payment%2F1' });
     render(<BizDocsPage />);
 
-    const [props] = mocks.table.mock.calls[0];
-    await fetchGridBlock(props, {
-      filterModel: {
-        bizType: { filterType: 'text', type: 'equals', filter: 'payment' },
-      },
-    });
+    await screen.findByText('adjustment-1');
+    fireEvent.click(screen.getByRole('button', { name: /^筛\s*选$/ }));
+    await screen.findByRole('dialog');
+    expect(screen.queryByRole('combobox', { name: '演示' })).toBeNull();
+    fireEvent.mouseDown(
+      await screen.findByRole('combobox', { name: '业务类型' }),
+    );
+    fireEvent.click(
+      await screen.findByText('订单收款', {
+        selector: '.ant-select-item-option-content',
+      }),
+    );
+    fireEvent.click(screen.getByText('应用筛选'));
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
     const [input, , scope] = mocks.list.mock.lastCall ?? [];
-    expect(input.filters).toContainEqual({
-      field: 'bizType',
-      join: 'and',
-      conditions: [{ op: 'eq', value: 'payment' }],
-    });
-    expect(scope + JSON.stringify(input)).toMatch(/payment(%2F|\/)1/);
+    expect(input.filters).toEqual([
+      {
+        field: 'bizType',
+        join: 'and',
+        conditions: [{ op: 'eq', value: 'payment' }],
+      },
+    ]);
+    expect(scope).toBe('?bizRefId=payment%2F1');
   });
 });

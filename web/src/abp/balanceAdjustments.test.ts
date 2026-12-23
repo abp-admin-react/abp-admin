@@ -13,7 +13,9 @@ import {
 } from './balanceAdjustments';
 
 describe('用户余额调账接口', () => {
-  beforeEach(() => request.mockReset().mockResolvedValue({}));
+  beforeEach(() => {
+    request.mockReset().mockResolvedValue({});
+  });
 
   it('查询保留待审批状态 0 和筛选参数', async () => {
     await getBalanceAdjustments({

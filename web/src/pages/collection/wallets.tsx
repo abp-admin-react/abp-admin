@@ -8,6 +8,7 @@ import {
   Collapse,
   Empty,
   Form,
+  type FormInstance,
   Input,
   Modal,
   Row,
@@ -46,17 +47,18 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
   const [failed, setFailed] = useState(false);
   const [balanceError, setBalanceError] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [withdrawForm] = Form.useForm<{
-    address: string;
-    privateKey: string;
-  }>();
-  const [vaultForm] = Form.useForm<{ symbol: string; address: string }>();
+  const withdrawForm =
+    useRef<
+      FormInstance<{
+        address: string;
+        privateKey: string;
+      }>
+    >(null);
+  const vaultForm =
+    useRef<FormInstance<{ symbol: string; address: string }>>(null);
 
   const load = useCallback(
-    async (
-      includeBalances = false,
-      refreshForms: 'all' | 'vault' | 'withdraw' | 'none' = 'all',
-    ) => {
+    async (includeBalances = false, saved?: 'vault' | 'withdraw') => {
       if (!mounted.current) return;
       if (includeBalances) {
         const version = configurationVersion.current;
@@ -76,7 +78,6 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
                       ?.vaultAddress !== token.vaultAddress,
                 ));
             if (changed) {
-              // 余额对应本次 RPC 查询的地址，保留表单中未保存的地址。
               currentStatus.current = value;
               setStatus(value);
             }
@@ -91,7 +92,6 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
         return;
       }
 
-      // 配置重读后，忽略仍在查询旧地址的响应。
       const version = ++configurationVersion.current;
       setBalances(undefined);
       setBalanceError(false);
@@ -102,23 +102,21 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
         currentStatus.current = value;
         setStatus(value);
         setFailed(false);
-        if (refreshForms === 'all' || refreshForms === 'withdraw') {
-          withdrawForm.setFieldsValue({
-            address: value.withdrawAddress ?? '',
-            privateKey: '',
-          });
+        if (saved === 'withdraw') {
+          withdrawForm.current?.setFieldValue(
+            'address',
+            value.withdrawAddress ?? '',
+          );
         }
-        if (refreshForms === 'all' || refreshForms === 'vault') {
-          const symbol = vaultForm.getFieldValue('symbol');
+        if (saved === 'vault' && vaultForm.current) {
+          const symbol = vaultForm.current.getFieldValue('symbol');
           const token =
             value.tokens.find((item) => item.symbol === symbol) ??
             value.tokens[0];
-          if (token) {
-            vaultForm.setFieldsValue({
-              symbol: token.symbol,
-              address: token.vaultAddress ?? '',
-            });
-          }
+          vaultForm.current.setFieldsValue({
+            symbol: token?.symbol,
+            address: token?.vaultAddress ?? '',
+          });
         }
       } catch {
         if (version === configurationVersion.current) setFailed(true);
@@ -126,7 +124,7 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
         if (version === configurationVersion.current) setLoading(false);
       }
     },
-    [networkId, withdrawForm, vaultForm],
+    [networkId],
   );
 
   useEffect(() => {
@@ -147,11 +145,11 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
     setSaving(true);
     try {
       await action();
+      if (area === 'withdraw')
+        withdrawForm.current?.setFieldValue('privateKey', '');
       message.success(text);
       await load(false, area);
-    } catch {
-      /* API 请求层显示错误，保留当前输入供重试。 */
-    } finally {
+    } catch {} finally {
       setSaving(false);
     }
   }
@@ -167,7 +165,7 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
         const words = await generateMnemonic(networkId);
         if (!mounted.current) return;
         setMnemonic(words);
-        void load(false, 'none');
+        void load();
       },
     });
   }
@@ -198,7 +196,11 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
       children: (
         <Form
           name="vault"
-          form={vaultForm}
+          ref={vaultForm}
+          initialValues={{
+            symbol: status.tokens[0]?.symbol,
+            address: status.tokens[0]?.vaultAddress ?? '',
+          }}
           disabled={saving}
           layout="vertical"
           onFinish={(values) =>
@@ -217,7 +219,7 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
                 value: token.symbol,
               }))}
               onChange={(symbol) =>
-                vaultForm.setFieldValue(
+                vaultForm.current?.setFieldValue(
                   'address',
                   status.tokens.find((token) => token.symbol === symbol)
                     ?.vaultAddress ?? '',
@@ -263,7 +265,7 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
               <LegacyWalletImport
                 networkId={networkId}
                 hasMnemonic={status.hasMnemonic}
-                onImported={() => void load(false, 'none')}
+                onImported={() => void load()}
               />
             )}
           </Space>
@@ -278,7 +280,11 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
       children: (
         <Form
           name="withdraw"
-          form={withdrawForm}
+          ref={withdrawForm}
+          initialValues={{
+            address: status.withdrawAddress ?? '',
+            privateKey: '',
+          }}
           disabled={saving}
           layout="vertical"
           onFinish={(values) =>
@@ -328,7 +334,7 @@ function WalletConfiguration({ networkId }: { networkId: string }) {
           <Alert
             type="error"
             title="刷新钱包配置失败"
-            action={<Button onClick={() => load(false, 'none')}>重试</Button>}
+            action={<Button onClick={() => load()}>重试</Button>}
           />
         )}
         <Space>

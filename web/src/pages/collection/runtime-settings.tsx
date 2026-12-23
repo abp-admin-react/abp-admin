@@ -22,7 +22,7 @@ import {
 } from '@/abp/chainAdmin';
 import { searchUserOptions } from '@/abp/identity';
 import { userOptionLabel } from '@/abp/userNickname';
-import { isValidRecordId } from './record-focus';
+import { uuidPattern } from '@/utils/uuid';
 
 const maxRecipients = 48;
 const roundBudgetRule = {
@@ -76,7 +76,7 @@ export default function ChainRuntimeSettings() {
   useEffect(() => {
     const filter = userQuery.trim();
     setMatches([]);
-    if (!canManageUsers || filter.length < 2 || isValidRecordId(filter)) return;
+    if (!canManageUsers || filter.length < 2 || uuidPattern.test(filter)) return;
 
     let active = true;
     const timer = setTimeout(() => {
@@ -231,7 +231,7 @@ export default function ChainRuntimeSettings() {
                   if (
                     ids.some(
                       (id) =>
-                        !isValidRecordId(id) ||
+                        !uuidPattern.test(id) ||
                         id === '00000000-0000-0000-0000-000000000000',
                     )
                   ) {

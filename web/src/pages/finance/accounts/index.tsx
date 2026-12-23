@@ -1,11 +1,12 @@
 import {
   ModalForm,
+  type ProColumns,
   type ProFormInstance,
   ProFormSelect,
   ProFormText,
+  ProTable,
 } from '@ant-design/pro-components';
 import { useAccess } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
 import { App, Button, Popconfirm, Switch, Tag, Tooltip } from 'antd';
 import { useRef, useState } from 'react';
 import {
@@ -24,11 +25,7 @@ import {
   updateAccount,
 } from '@/abp/finance';
 import { FinanceStateView, useFinanceLoad } from '@/components/FinanceState';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
-import { useScopedGridQuery } from '@/hooks/useScopedGridQuery';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
 
 const TYPE_OPTIONS = [
   { value: 'Asset', label: '资产' },
@@ -45,15 +42,12 @@ const SIDE_OPTIONS = [
 export function FinanceAccounts() {
   const { message } = App.useApp();
   const access = useAccess();
-  // 写按钮只看 Finance.Account.Manage；GET 列表 Ledger.View 也能看。后端写接口同样要 Manage。
   const canWrite = !!access.canManageFinanceAccounts;
-  const actionRef = useRef<{ reload: () => void }>(undefined);
   const formRef = useRef<ProFormInstance>(undefined);
   const load = useFinanceLoad();
   const [editing, setEditing] = useState<FinAccountDto | null>(null);
   const [open, setOpen] = useState(false);
 
-  /** 统一报错：InvalidEvent 在对应输入框下标红「请填写此项」，其它走中文 toast，不露错误码 */
   const showError = (e: unknown, op: AccountOp, selfId?: string) => {
     const fields = accountInvalidFields(e);
     if (fields.length && formRef.current) {
@@ -65,140 +59,153 @@ export function FinanceAccounts() {
     message.error(accountErrorText(e, op, selfId) ?? '请填写必填项');
   };
 
-  const accountsGrid = useSearchableRemoteGrid<FinAccountDto>({
-    ariaLabel: '会计科目',
-    getRowId: ({ data }) => String(data.id),
-    query: useScopedGridQuery(financeGridQueries.accounts, ''),
-    columnDefs: toGridColumns<FinAccountDto>(
-      [
-        { title: '编码', dataIndex: 'code', width: 100 },
-        { title: '名称', dataIndex: 'name', width: 160 },
-        {
-          title: '类型',
-          dataIndex: 'type',
-          width: 100,
-          valueEnum: Object.fromEntries(
-            TYPE_OPTIONS.map((o) => [o.value, { text: o.label }]),
-          ),
-        },
-        {
-          title: '方向',
-          dataIndex: 'normalSide',
-          width: 80,
-          render: (_, r) => (r.normalSide === 'Credit' ? '贷' : '借'),
-        },
-        {
-          title: '系统',
-          dataIndex: 'isSystem',
-          width: 80,
-          render: (_, r) => (r.isSystem ? <Tag>系统</Tag> : '-'),
-        },
-        {
-          title: '启用',
-          dataIndex: 'enabled',
-          width: 80,
-          render: (_, r) =>
-            // 无 Manage 或系统科目：只读标签（系统科目停用/启用后端也拒 SystemReadOnly）
-            !canWrite || r.isSystem ? (
-              <Tag color={r.enabled ? 'success' : 'default'}>
-                {r.enabled ? '启用' : '停用'}
-              </Tag>
-            ) : (
-              <Switch
-                checked={!!r.enabled}
-                checkedChildren="启用"
-                unCheckedChildren="停用"
-                onChange={async (v) => {
-                  try {
-                    await setAccountActive(r.id, v);
-                    message.success(v ? '已启用' : '已停用');
-                    actionRef.current?.reload();
-                  } catch (e) {
-                    showError(e, 'toggle');
-                  }
-                }}
-              />
-            ),
-        },
-        {
-          title: '操作',
-          valueType: 'option',
-          width: 160,
-          render: (_, r) => {
-            if (!canWrite) return [];
-            if (!canEditAccount(r)) {
-              return [
-                <Tooltip key="ro" title="系统科目不能修改或删除">
-                  <span style={{ color: '#999' }}>只读</span>
-                </Tooltip>,
-              ];
-            }
-            const acts = [
-              <a
-                key="edit"
-                onClick={() => {
-                  setEditing(r);
-                  setOpen(true);
-                }}
+  const accountsColumns: ProColumns<FinAccountDto>[] = [
+    { sorter: true, title: '编码', dataIndex: 'code', width: 100 },
+    { sorter: true, title: '名称', dataIndex: 'name', width: 160 },
+    {
+      sorter: true,
+      title: '类型',
+      dataIndex: 'type',
+      width: 100,
+      valueEnum: Object.fromEntries(
+        TYPE_OPTIONS.map((o) => [o.value, { text: o.label }]),
+      ),
+    },
+    {
+      sorter: true,
+      title: '方向',
+      dataIndex: 'normalSide',
+      width: 80,
+      render: (_, r) => (r.normalSide === 'Credit' ? '贷' : '借'),
+    },
+    {
+      sorter: true,
+      title: '系统',
+      dataIndex: 'isSystem',
+      width: 80,
+      render: (_, r) => (r.isSystem ? <Tag>系统</Tag> : '-'),
+    },
+    {
+      sorter: true,
+      title: '启用',
+      dataIndex: 'enabled',
+      width: 80,
+      render: (_, r) =>
+        !canWrite || r.isSystem ? (
+          <Tag color={r.enabled ? 'success' : 'default'}>
+            {r.enabled ? '启用' : '停用'}
+          </Tag>
+        ) : (
+          <Switch
+            checked={!!r.enabled}
+            checkedChildren="启用"
+            unCheckedChildren="停用"
+            onChange={async (v) => {
+              try {
+                await setAccountActive(r.id, v);
+                message.success(v ? '已启用' : '已停用');
+                accountsGrid.refresh();
+              } catch (e) {
+                showError(e, 'toggle');
+              }
+            }}
+          />
+        ),
+    },
+    {
+      fixed: 'right' as const,
+      title: '操作',
+      valueType: 'option',
+      width: 160,
+      render: (_, r) => {
+        if (!canWrite) return [];
+        if (!canEditAccount(r)) {
+          return [
+            <Tooltip key="ro" title="系统科目不能修改或删除">
+              <span style={{ color: '#999' }}>只读</span>
+            </Tooltip>,
+          ];
+        }
+        const acts = [
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 0 }}
+            key="edit"
+            onClick={() => {
+              setEditing(r);
+              setOpen(true);
+            }}
+          >
+            编辑
+          </Button>,
+        ];
+        acts.push(
+          canDeleteAccount(r) ? (
+            <Popconfirm
+              key="del"
+              title={`确认删除科目 ${r.code}？`}
+              onConfirm={async () => {
+                try {
+                  await deleteAccount(r.id);
+                  message.success('已删除');
+                  accountsGrid.refresh();
+                } catch (e) {
+                  showError(e, 'delete');
+                }
+              }}
+            >
+              <Button
+                type="link"
+                size="small"
+                style={{ paddingInline: 0 }}
+                danger
               >
-                编辑
-              </a>,
-            ];
-            acts.push(
-              canDeleteAccount(r) ? (
-                <Popconfirm
-                  key="del"
-                  title={`确认删除科目 ${r.code}？`}
-                  onConfirm={async () => {
-                    try {
-                      await deleteAccount(r.id);
-                      message.success('已删除');
-                      actionRef.current?.reload();
-                    } catch (e) {
-                      showError(e, 'delete');
-                    }
-                  }}
-                >
-                  <a>删除</a>
-                </Popconfirm>
-              ) : (
-                <Tooltip key="del" title="已有记账记录，不能删除，可以停用">
-                  <span style={{ color: '#999' }}>删除</span>
-                </Tooltip>
-              ),
-            );
-            return acts;
-          },
-        },
-      ],
-      { pro: true, kinds: { enabled: 'boolean', isSystem: 'boolean' } },
-    ),
+                删除
+              </Button>
+            </Popconfirm>
+          ) : (
+            <Tooltip key="del" title="已有记账记录，不能删除，可以停用">
+              <span style={{ color: '#999' }}>删除</span>
+            </Tooltip>
+          ),
+        );
+        return acts;
+      },
+    },
+  ];
+  const accountsGrid = useProQuery<FinAccountDto>(financeGridQueries.accounts, {
+    name: '会计科目',
+    remember: true,
+    columns: accountsColumns,
+    kinds: { enabled: 'boolean', isSystem: 'boolean' },
   });
-  actionRef.current = { reload: accountsGrid.refresh };
   return (
     <FinanceStateView
       state={load.state}
       errorText={load.errorText}
       onRetry={load.retry}
     >
-      {accountsGrid.searchBox}
-      {(() =>
-        canWrite
-          ? [
-              <Button
-                key="create"
-                type="primary"
-                onClick={() => {
-                  setEditing(null);
-                  setOpen(true);
-                }}
-              >
-                新建科目
-              </Button>,
-            ]
-          : [])()}
-      <AgGridReact<FinAccountDto>
-        {...accountsGrid.gridProps}
+      <div className="admin-table-toolbar">
+        {accountsGrid.searchBox}
+        {canWrite && (
+          <Button
+            type="primary"
+            onClick={() => {
+              setEditing(null);
+              setOpen(true);
+            }}
+          >
+            新建科目
+          </Button>
+        )}
+      </div>
+      <ProTable<FinAccountDto>
+        {...listDefaults}
+        aria-label="会计科目"
+        rowKey="id"
+        columns={accountsColumns}
+        {...accountsGrid.queryProps}
         key={load.nonce}
       />
       <ModalForm<FinAccountInput>
@@ -217,7 +224,7 @@ export function FinanceAccounts() {
               await createAccount(values);
               message.success('已创建');
             }
-            actionRef.current?.reload();
+            accountsGrid.refresh();
             return true;
           } catch (e) {
             showError(e, editing ? 'update' : 'create', editing?.id);
@@ -225,14 +232,12 @@ export function FinanceAccounts() {
           }
         }}
       >
-        {/* 必填校验先放后端：缺项时 InvalidEvent + data.Field 回标，保证前后端口径同一处 */}
         <ProFormText
           name="code"
           label="编码"
           disabled={!!editing?.hasEntries}
         />
         <ProFormText name="name" label="名称" />
-        {/* 有分录：类型/方向锁定（后端 HasEntries） */}
         <ProFormSelect
           name="type"
           label="类型"

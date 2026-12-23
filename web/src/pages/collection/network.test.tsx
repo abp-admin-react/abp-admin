@@ -19,7 +19,6 @@ const api = vi.hoisted(() => ({
   getSettingGroups: vi.fn(),
 }));
 vi.mock('@umijs/max', () => ({ useAccess: api.useAccess }));
-vi.mock('ag-grid-react', () => import('../../../tests/gridTestDouble'));
 vi.mock('@/abp/chainAdmin', () => api);
 vi.mock('@/abp/settingUi', () => ({ getSettingGroups: api.getSettingGroups }));
 vi.mock('@/requestErrorConfig', () => ({ isNotFound: vi.fn() }));
@@ -93,6 +92,41 @@ describe('链网络配置', () => {
     expect(screen.queryByText('提现打款钱包')).toBeNull();
   });
 
+  it('短代币表不显示检索，最低充值按十进制数值排序', async () => {
+    api.getNetworkStatus.mockResolvedValue({
+      id: 'network-b',
+      network: 'BSC',
+      chainId: 56,
+      depositFeeRate: 0.05,
+      autoCreditMaxAmount: '1000',
+      estimatedArrivalMinutes: 60,
+      tokens: [
+        { id: 'a', symbol: 'USDT', minDeposit: '0.9', isEnabled: true },
+        { id: 'b', symbol: 'USDC', minDeposit: '0.10', isEnabled: true },
+      ],
+    });
+    render(
+      <App>
+        <NetworkConfigPage mode="deposit" />
+      </App>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '配置充值' }));
+    const larger = await screen.findByText('0.9');
+    const smaller = screen.getByText('0.10');
+    expect(screen.queryByLabelText('搜索代币状态')).toBeNull();
+    const column = screen.getByRole('columnheader', { name: '最低充值' });
+    fireEvent.click(column);
+    expect(
+      smaller.compareDocumentPosition(larger) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(column);
+    expect(
+      larger.compareDocumentPosition(smaller) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it('在同一充值规则区展示代币最低充值和到账时间，并分别保存', async () => {
     api.getNetworkStatus.mockImplementation(async () => ({
       id: 'network-b',
@@ -149,16 +183,21 @@ describe('链网络配置', () => {
     );
   });
 
-  it('加载失败显示重试入口', async () => {
-    api.getNetworks.mockRejectedValue(new Error('offline'));
+  it('网络读取失败只显示一个重试，不误报空列表，恢复后可以刷新网络列表', async () => {
+    api.getNetworks.mockRejectedValueOnce(new Error('offline'));
     render(
       <App>
         <NetworkConfigPage />
       </App>,
     );
     expect(await screen.findByText('加载网络列表失败')).toBeTruthy();
+    expect(screen.queryByText('暂无链网络')).toBeNull();
+    expect(screen.queryByRole('button', { name: /刷\s*新/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }));
-    await waitFor(() => expect(api.getNetworks).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findByRole('button', { name: /刷新网络列表$/ }),
+    ).toBeVisible();
+    expect(api.getNetworks).toHaveBeenCalledTimes(2);
   });
 
   it('从链网络配置交易 RPC 不加载充值设置或写入充值规则', async () => {

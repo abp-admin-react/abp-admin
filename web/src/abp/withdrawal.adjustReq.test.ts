@@ -18,10 +18,10 @@ import {
   WD_STATUS_LABELS,
 } from './withdrawal';
 
-// 提现写接口由页面 guard() 出中文提示（熔断/偿付/状态迁移等业务码都要就地展示），
-// 必须跳过全局报错避免双提示——finance.adjustReq 同款语义锁，全部写路径逐一上锁。
 describe('withdrawal write requests skip global error handler', () => {
-  beforeEach(() => request.mockReset().mockResolvedValue(undefined));
+  beforeEach(() => {
+    request.mockReset().mockResolvedValue(undefined);
+  });
 
   const cases: Array<[string, () => Promise<unknown>]> = [
     ['approveWithdraw', () => approveWithdraw('w1')],
@@ -40,31 +40,31 @@ describe('withdrawal write requests skip global error handler', () => {
   ];
 
   it.each(cases)('%s 携带 skipErrorHandler', async (_name, call) => {
-    await call().catch(() => {});
-    expect(request.mock.calls[0][1]).toMatchObject({ skipErrorHandler: true });
+    await call();
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ skipErrorHandler: true }),
+    );
   });
 
-  // URL 形状锁（E2E 两次踩中：单 Guid 参数端点必须路径段，?id= 形态 302 假成功）
   it('retryWithdraw / completeWithdraw 使用路径段 URL', async () => {
     request.mockClear();
-    await retryWithdraw('w1').catch(() => {});
+    await retryWithdraw('w1');
     expect(request.mock.calls[0][0]).toBe(
       '/api/app/collection-withdraw-admin/w1/retry',
     );
 
     request.mockClear();
-    await completeWithdraw('w1', `0x${'ab'.repeat(32)}`).catch(() => {});
+    await completeWithdraw('w1', `0x${'ab'.repeat(32)}`);
     expect(request.mock.calls[0][0]).toBe(
       '/api/app/collection-withdraw-admin/w1/complete?txHash=' +
         encodeURIComponent(`0x${'ab'.repeat(32)}`),
     );
   });
 
-  // 热钱包监控：ack 路径段（api-definition 实测段名 /ack-hot-wallet-txn，
-  // E2E 全量路由比对实锤 /ack 是 SPA 兜底 HTML）+ note 查询参数；流水查询 GET query 形态
   it('ackHotWalletTxn 路径段 / getHotWalletTxns query 形态', async () => {
     request.mockClear();
-    await ackHotWalletTxn('t1', '运营手动转出').catch(() => {});
+    await ackHotWalletTxn('t1', '运营手动转出');
     expect(request.mock.calls[0][0]).toBe(
       '/api/app/collection-withdraw-admin/t1/ack-hot-wallet-txn',
     );
@@ -85,9 +85,10 @@ describe('withdrawal write requests skip global error handler', () => {
   });
 });
 
-// 私钥只经 body 传递（不进 URL/访问日志）——配置热钱包的形状锁
 describe('setWithdrawVault sends credentials in body only', () => {
-  beforeEach(() => request.mockReset().mockResolvedValue(undefined));
+  beforeEach(() => {
+    request.mockReset().mockResolvedValue(undefined);
+  });
 
   it('私钥出现在 data 而非 params/url', async () => {
     await setWithdrawVault(`0x${'1'.repeat(40)}`, `0x${'2'.repeat(32)}`);
@@ -101,7 +102,6 @@ describe('setWithdrawVault sends credentials in body only', () => {
   });
 });
 
-// 状态色表与后端 WithdrawStatus 七态一一对应（页面渲染唯一口径，漂移即页面出裸键）
 describe('WD_STATUS_LABELS covers all withdraw statuses', () => {
   it('七个状态齐全', () => {
     expect(Object.keys(WD_STATUS_LABELS).sort()).toEqual(

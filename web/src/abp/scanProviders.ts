@@ -3,7 +3,7 @@ import type { AnkrBalanceDto } from './chainAdmin';
 
 export type ScanProvider = 'ankr' | 'etherscan';
 
-export interface ScanProviderNetworkDto {
+interface ScanProviderNetworkDto {
   networkId: string;
   logResultCap: number | null;
 }

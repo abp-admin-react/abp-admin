@@ -25,7 +25,6 @@ export default function Web3OperationsPage() {
   const depositId = params.get('depositId') || undefined;
   const sweepTaskId = params.get('sweepTaskId') || undefined;
 
-  // 旧的记录直链继续到对应记录页，钱包页面不再加载充值和提现表格。
   if (setting === 'deposit' || (!setting && view === 'deposits')) {
     params.set('view', 'deposits');
     return (
@@ -97,6 +96,7 @@ export default function Web3OperationsPage() {
       <ConfigurationPage
         parent="钱包与链网"
         title={activeConfiguration.label}
+        help={activeConfiguration.help}
         returnTo={sections.length ? link() : undefined}
       >
         <Space wrap size="middle" style={{ marginBottom: 12 }}>

@@ -1,5 +1,3 @@
-vi.mock('ag-grid-react', () => import('../../../tests/gridTestDouble'));
-
 import {
   act,
   fireEvent,
@@ -41,7 +39,6 @@ vi.mock('@umijs/max', () => ({
 vi.mock('@/abp/chainAdmin', async (original) => ({
   ...(await original<typeof import('@/abp/chainAdmin')>()),
   getNetworks: mocks.getNetworks,
-  getVaultChecks: mocks.getVaultChecks,
   getDepositOrders: mocks.getDepositOrders,
   getSweepTasks: mocks.getSweepTasks,
 }));

@@ -1,24 +1,14 @@
-/**
- * 提现管理 API（collection 域，提现 M2/M3）。
- *
- * - 相对路径 `/api/app/...`；错误码与权限以后端 Contracts 为准（AbpAdmin.Collection.WithdrawAdmin）。
- * - 金额字段一律十进制字符串（与收款域同口径）。
- * - 页面只依赖本文件导出，勿散写 URL。
- * - 全部写端点带 { skipErrorHandler: true }：页面自己给中文错误提示（finance.adjustReq
- *   同款语义，withdrawal.adjustReq.test.ts 锁住）。
- */
 import { request } from '@umijs/max';
+import type { PagedResult } from './types';
 
 const BASE = '/api/app/collection-withdraw-admin';
 
-/** 写端点统一请求参数（跳过全局错误弹窗，页面自行提示） */
-export const WD_REQ = { skipErrorHandler: true } as const;
+const WD_REQ = { skipErrorHandler: true } as const;
 
-/** 提现单视图（金额十进制字符串；与后端 WithdrawOrderDto 对齐） */
 export type WithdrawOrderDto = {
   id: string;
-  /** 提现用户 Id（管理端「用户」列） */
   userId: string;
+  userDisplayName?: string | null;
   currency: string;
   networkName: string;
   toAddress: string;
@@ -36,7 +26,6 @@ export type WithdrawOrderDto = {
   creationTime: string;
 };
 
-/** 提现配置快照（状态卡） */
 export type WithdrawStatusDto = {
   enabled: boolean;
   halt: boolean;
@@ -51,7 +40,6 @@ export type WithdrawStatusDto = {
   broadcastFailedCount: number;
 };
 
-/** 热钱包状态卡（无密钥信息） */
 export type WithdrawHotWalletStatusDto = {
   configured: boolean;
   address?: string;
@@ -62,14 +50,12 @@ export type WithdrawHotWalletStatusDto = {
   tokenBalances: Record<string, string>;
 };
 
-/** 开账回填结果 */
 export type WithdrawOpeningBackfillResultDto = {
   users: number;
   posted: number;
   skipped: number;
 };
 
-/** 热钱包监控流水行（金额超精度时 amount 为 null，展示回退 rawAmount） */
 export type HotWalletTxnDto = {
   id: string;
   symbol: string;
@@ -77,12 +63,10 @@ export type HotWalletTxnDto = {
   logIndex: number;
   from: string;
   to: string;
-  /** Out / In */
   direction: string;
   amount?: string;
   rawAmount: string;
   blockNumber: number;
-  /** Matched / ExternalIn / Anomaly / Acked */
   status: string;
   matchedWithdrawId?: string;
   ackedBy?: string;
@@ -91,7 +75,6 @@ export type HotWalletTxnDto = {
   creationTime: string;
 };
 
-/** 热钱包监控状态卡（游标/异常计数；余额熔断走 getHotWallet） */
 export type HotWalletWatchStatusDto = {
   anomalyOpenCount: number;
   tokens: {
@@ -102,7 +85,6 @@ export type HotWalletWatchStatusDto = {
   }[];
 };
 
-/** 热钱包流水状态（色板与文案是页面唯一口径） */
 export const HW_TXN_STATUS_LABELS: Record<
   string,
   { color: string; text: string }
@@ -121,7 +103,6 @@ export const HW_DIRECTION_LABELS: Record<
   In: { color: 'geekblue', text: '入' },
 };
 
-/** 提现单状态（与后端 WithdrawStatus 对齐）：色板与文案是页面唯一口径 */
 export const WD_STATUS_LABELS: Record<string, { color: string; text: string }> =
   {
     Pending: { color: 'processing', text: '待审核' },
@@ -133,11 +114,6 @@ export const WD_STATUS_LABELS: Record<string, { color: string; text: string }> =
     Cancelled: { color: 'default', text: '已撤单' },
   };
 
-type PagedResult<T> = { totalCount: number; items: T[] };
-
-// ── 查询 ───────────────────────────────────────────────────────────────────────────────
-
-/** 提现单列表（可按订单 ID、状态、用户过滤，倒序分页）。 */
 export async function getWithdrawals(params: {
   skipCount?: number;
   maxResultCount?: number;
@@ -156,22 +132,24 @@ export async function getWithdrawals(params: {
   });
 }
 
-/** 提现配置快照 */
-export async function getWithdrawStatus(signal?: AbortSignal): Promise<WithdrawStatusDto> {
+export async function getWithdrawStatus(
+  signal?: AbortSignal,
+): Promise<WithdrawStatusDto> {
   return request(`${BASE}/status`, { signal });
 }
 
-/** 热钱包状态卡 */
-export async function getHotWallet(signal?: AbortSignal): Promise<WithdrawHotWalletStatusDto> {
+export async function getHotWallet(
+  signal?: AbortSignal,
+): Promise<WithdrawHotWalletStatusDto> {
   return request(`${BASE}/hot-wallet`, { signal });
 }
 
-/** 热钱包监控状态卡（各币游标/最近扫描/未处置异常计数） */
-export async function getHotWalletWatchStatus(signal?: AbortSignal): Promise<HotWalletWatchStatusDto> {
+export async function getHotWalletWatchStatus(
+  signal?: AbortSignal,
+): Promise<HotWalletWatchStatusDto> {
   return request(`${BASE}/hot-wallet-watch-status`, { signal });
 }
 
-/** 热钱包监控流水分页（可按状态/方向筛选，最新在前） */
 export async function getHotWalletTxns(params: {
   skipCount?: number;
   maxResultCount?: number;
@@ -181,9 +159,6 @@ export async function getHotWalletTxns(params: {
   return request(`${BASE}/hot-wallet-txns`, { params });
 }
 
-// ── 动作 ───────────────────────────────────────────────────────────────────────────────
-
-/** 审核通过（审批前服务端有热钱包偿付+熔断护栏） */
 export async function approveWithdraw(
   id: string,
   remark?: string,
@@ -195,7 +170,6 @@ export async function approveWithdraw(
   });
 }
 
-/** 拒绝（Pending 单解冻；原因必填） */
 export async function rejectWithdraw(
   id: string,
   remark: string,
@@ -207,7 +181,6 @@ export async function rejectWithdraw(
   });
 }
 
-/** 广播失败退款终态（净额+手续费退回用户可用；前提：链上确认未付出） */
 export async function refundWithdraw(
   id: string,
   remark: string,
@@ -219,13 +192,10 @@ export async function refundWithdraw(
   });
 }
 
-/** 重试广播失败单，服务端按原打款钱包核验广播结果。 */
 export async function retryWithdraw(id: string): Promise<void> {
   await request(`${BASE}/${id}/retry`, { method: 'POST', ...WD_REQ });
 }
 
-/** 人工完结，补录哈希须匹配原广播钱包、nonce 和代币转账。 */
-// 提现单 ID 在路径中，补录哈希在查询参数中。
 export async function completeWithdraw(
   id: string,
   txHash: string,
@@ -236,7 +206,6 @@ export async function completeWithdraw(
   });
 }
 
-/** 配置提现热钱包（地址+私钥 body 传递；私钥与地址必须匹配，密文入库不回显） */
 export async function setWithdrawVault(
   address: string,
   privateKey: string,
@@ -249,12 +218,10 @@ export async function setWithdrawVault(
   });
 }
 
-/** 存量余额开账回填（上线提现前执行一次；幂等可重跑） */
 export async function backfillOpening(): Promise<WithdrawOpeningBackfillResultDto> {
   return request(`${BASE}/backfill-opening`, { method: 'POST', ...WD_REQ });
 }
 
-/** 确认已知（Anomaly → Acked 终态；note 为核实备注） */
 export async function ackHotWalletTxn(
   id: string,
   note?: string,
@@ -266,7 +233,6 @@ export async function ackHotWalletTxn(
   });
 }
 
-/** 提现总开关（资金面高危杠杆：开=广播 worker 付币/提交放行；WithdrawAdmin 权限位端点） */
 export async function setWithdrawEnabled(enabled: boolean): Promise<void> {
   await request(`${BASE}/set-withdraw-enabled`, {
     method: 'POST',
@@ -275,7 +241,6 @@ export async function setWithdrawEnabled(enabled: boolean): Promise<void> {
   });
 }
 
-/** 提现总闸（Halt=紧急停机：拒新提交+阻断审批；与总开关同权限位治理，确认弹窗在前端） */
 export async function setWithdrawHalt(halt: boolean): Promise<void> {
   await request(`${BASE}/set-withdraw-halt`, {
     method: 'POST',

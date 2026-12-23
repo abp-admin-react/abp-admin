@@ -1,6 +1,9 @@
-import { PageContainer, type ProColumns } from '@ant-design/pro-components';
+import {
+  PageContainer,
+  type ProColumns,
+  ProTable,
+} from '@ant-design/pro-components';
 import { history, Link, useAccess, useLocation, useModel } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
 import {
   Alert,
   Button,
@@ -39,12 +42,11 @@ import {
   ConfigurationPage,
   useConfigurationLocation,
 } from '@/components/ContextConfiguration';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { formatUtc } from '@/components/table/fields';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+import UserNameWithId from '@/components/UserNameWithId';
+
 import { useModuleEnabled } from '@/hooks/useModuleAvailability';
-import { useScopedGridQuery } from '@/hooks/useScopedGridQuery';
 import { isNotFound } from '@/requestErrorConfig';
 import { formatForDisplay } from '@/utils/time';
 import DepositsPage from '../collection/deposits';
@@ -105,6 +107,7 @@ function PaymentDetails({
 }) {
   const access = useAccess();
   const { initialState } = useModel('@@initialState');
+  const { state } = useLocation();
   const [payment, setPayment] = useState<CollectionPaymentAdminDto>();
   const [error, setError] = useState<string>();
   const [querying, setQuerying] = useState(false);
@@ -128,6 +131,13 @@ function PaymentDetails({
   if (error) return <Alert title={error} type="error" showIcon />;
   if (!payment) return <Spin />;
 
+  const original = new URLSearchParams(
+    (state as { orderSearch?: string } | null)?.orderSearch,
+  );
+  const orderHref =
+    payment.businessId && original.get('orderId') === payment.businessId
+      ? `/collection/orders?${original}`
+      : orderRecordUrl(payment.businessId || '');
   async function refreshPayment() {
     setQuerying(true);
     try {
@@ -142,18 +152,40 @@ function PaymentDetails({
 
   return (
     <Space orientation="vertical" size="large" style={{ width: '100%' }}>
-      {access.canReconcileCollectionPayments && (
-        <Button loading={querying} onClick={refreshPayment}>
-          查询渠道支付状态
-        </Button>
-      )}
       <Descriptions
         column={1}
         size="small"
         items={[
-          { key: 'no', label: '收款单号', children: payment.collectionNo },
-          { key: 'id', label: '收款 ID', children: payment.id },
-          { key: 'userId', label: '用户 ID', children: payment.userId },
+          {
+            key: 'amount',
+            label: '收款金额',
+            children: <strong>{formatAmount(payment)}</strong>,
+          },
+          {
+            key: 'status',
+            label: '状态',
+            children: <PaymentStatus payment={payment} />,
+          },
+          ...(payment.statusNote
+            ? [{ key: 'note', label: '状态说明', children: payment.statusNote }]
+            : []),
+          {
+            key: 'no',
+            label: '收款单号',
+            children: (
+              <Typography.Text copyable>{payment.collectionNo}</Typography.Text>
+            ),
+          },
+          {
+            key: 'userId',
+            label: '用户',
+            children: (
+              <UserNameWithId
+                id={payment.userId}
+                name={payment.userDisplayName}
+              />
+            ),
+          },
           {
             key: 'businessType',
             label: '业务类型',
@@ -161,19 +193,24 @@ function PaymentDetails({
           },
           {
             key: 'businessId',
-            label: '业务单 ID',
-            children:
-              payment.businessType === 'Order' &&
-              payment.businessId &&
-              (access.canViewAllOrders ||
-                (access.canViewOwnOrders &&
-                  initialState?.currentUser?.userid === payment.userId)) ? (
-                <Link to={orderRecordUrl(payment.businessId)}>
+            label: '关联单据',
+            children: payment.businessId ? (
+              <Space wrap>
+                {payment.businessType === 'Order' &&
+                  (access.canViewAllOrders ||
+                    (access.canViewOwnOrders &&
+                      payment.userId &&
+                      initialState?.currentUser?.userid ===
+                        payment.userId)) && (
+                    <Link to={orderHref}>查看订单</Link>
+                  )}
+                <Typography.Text type="secondary" copyable>
                   {payment.businessId}
-                </Link>
-              ) : (
-                payment.businessId
-              ),
+                </Typography.Text>
+              </Space>
+            ) : (
+              '—'
+            ),
           },
           {
             key: 'channel',
@@ -183,18 +220,18 @@ function PaymentDetails({
           {
             key: 'trade',
             label: '渠道交易号',
-            children: payment.channelTradeNo ?? '—',
+            children: payment.channelTradeNo ? (
+              <Typography.Text copyable>
+                {payment.channelTradeNo}
+              </Typography.Text>
+            ) : (
+              '—'
+            ),
           },
-          { key: 'amount', label: '收款金额', children: formatAmount(payment) },
           {
-            key: 'status',
-            label: '状态',
-            children: <PaymentStatus payment={payment} />,
-          },
-          {
-            key: 'note',
-            label: '状态说明',
-            children: payment.statusNote ?? '—',
+            key: 'id',
+            label: '收款 ID',
+            children: <Typography.Text copyable>{payment.id}</Typography.Text>,
           },
           {
             key: 'created',
@@ -213,6 +250,16 @@ function PaymentDetails({
           },
         ]}
       />
+      {access.canReconcileCollectionPayments && (
+        <Space wrap>
+          <Button loading={querying} onClick={refreshPayment}>
+            查询渠道支付状态
+          </Button>
+          <Typography.Text type="secondary">
+            向渠道核对支付结果，不发起退款。
+          </Typography.Text>
+        </Space>
+      )}
       <PaymentRefunds
         payment={payment}
         canRefund={access.canRefundCollectionPayments}
@@ -223,7 +270,6 @@ function PaymentDetails({
   );
 }
 
-// 当前外部收款渠道的原路退款币种，与 CollectionCurrency 合同一致。
 const refundCurrencies: Record<string, number> = { Cny: 1, Usd: 2 };
 const refundCurrencyCodes: Record<number, string> = {
   1: 'CNY',
@@ -495,6 +541,18 @@ function PaymentRefunds({
             ) : (
               <Popconfirm
                 title="按填写金额发起原路退款？"
+                description={() => (
+                  <div style={{ maxWidth: 300, overflowWrap: 'anywhere' }}>
+                    收款单 {payment.collectionNo || payment.id}
+                    <br />
+                    {channelLabels[payment.channel] ?? payment.channel} ·{' '}
+                    {form.getFieldValue('amount')?.trim() || '未填写金额'}{' '}
+                    {currencyLabels[payment.currency] ?? payment.currency}
+                    <br />
+                    确认将向支付渠道提交退款，请先核对已登记的人工退款。
+                  </div>
+                )}
+                okButtonProps={{ danger: true }}
                 onConfirm={() => form.submit()}
               >
                 <Button danger loading={busy}>
@@ -565,6 +623,11 @@ export default function PaymentsPage() {
       <ConfigurationPage
         parent="收款管理"
         title={depositSettings ? '账户充值配置' : '第三方渠道配置'}
+        help={
+          depositSettings
+            ? '设置账户充值的受理条件和入账规则。'
+            : '维护第三方收款渠道的接入参数和启用状态。'
+        }
         returnTo={activeView ? link() : undefined}
       >
         {canConfigurePayments && canConfigureDeposits && (
@@ -719,23 +782,26 @@ function PaymentRecords({
     if (id) history.push(target);
     else history.replace(target);
   }
-  const actionRef = useRef<{ reload: () => void }>(undefined);
 
   const columns: ProColumns<CollectionPaymentAdminDto>[] = [
     {
+      sorter: { multiple: 100 },
       title: '收款单号',
       dataIndex: 'collectionNo',
       ellipsis: true,
       width: 190,
     },
     {
+      sorter: { multiple: 99 },
       title: '渠道',
       dataIndex: 'channel',
+      search: false,
       valueType: 'select',
       valueEnum: channelLabels,
       width: 135,
     },
     {
+      sorter: { multiple: 98 },
       title: '状态',
       dataIndex: 'status',
       valueType: 'select',
@@ -744,6 +810,7 @@ function PaymentRecords({
       width: 155,
     },
     {
+      sorter: { multiple: 97 },
       title: '金额',
       dataIndex: 'amount',
       align: 'right',
@@ -751,17 +818,21 @@ function PaymentRecords({
       render: (_, payment) => formatAmount(payment),
     },
     {
+      sorter: { multiple: 96 },
       title: '渠道交易号',
       dataIndex: 'channelTradeNo',
       ellipsis: true,
       width: 180,
     },
     {
-      title: '创建时间',
+      sorter: { multiple: 95 },
+      render: (_, row) => formatUtc(row.creationTime),
+      title: '创建时间（UTC）',
       dataIndex: 'creationTime',
       width: 180,
     },
     {
+      fixed: 'right' as const,
       title: '操作',
       valueType: 'option',
       width: 80,
@@ -778,17 +849,16 @@ function PaymentRecords({
   ];
 
   const paymentsGridScope = gridScope({ channel: selectedChannel });
-  const paymentsGrid = useSearchableRemoteGrid<CollectionPaymentAdminDto>({
-    ariaLabel: '收款订单',
-    getRowId: ({ data }) => String(data.id),
-    query: useScopedGridQuery(businessGridQueries.payments, paymentsGridScope),
-    columnDefs: toGridColumns<CollectionPaymentAdminDto>(columns, {
-      pro: true,
-      utcDateFields: ['creationTime'],
-      kinds: { amount: 'decimal' },
-    }),
-  });
-  actionRef.current = { reload: paymentsGrid.refresh };
+  const paymentsGrid = useProQuery<CollectionPaymentAdminDto>(
+    businessGridQueries.payments,
+    {
+      name: '收款订单',
+      remember: true,
+      columns,
+      kinds: { creationTime: 'date', amount: 'decimal' },
+      scope: paymentsGridScope,
+    },
+  );
   return (
     <>
       {!acceptsPayments && (
@@ -800,9 +870,9 @@ function PaymentRecords({
           style={{ marginBottom: 12 }}
         />
       )}
-      {paymentsGrid.searchBox}
-      {(() => [
-        <Space key="channel">
+      <div className="admin-table-toolbar">
+        {paymentsGrid.searchBox}
+        <Space>
           <label htmlFor="third-party-channel">渠道</label>
           <Select
             id="third-party-channel"
@@ -822,9 +892,16 @@ function PaymentRecords({
               history.push({ pathname, search: `?${next}`, hash });
             }}
           />
-        </Space>,
-      ])()}
-      <AgGridReact<CollectionPaymentAdminDto> {...paymentsGrid.gridProps} />
+        </Space>
+      </div>
+      <ProTable<CollectionPaymentAdminDto>
+        {...listDefaults}
+        aria-label="收款订单"
+        scroll={{ x: 985 }}
+        rowKey="id"
+        columns={columns}
+        {...paymentsGrid.queryProps}
+      />
       <Drawer
         title="收款记录详情"
         open={!!detailId}
@@ -835,7 +912,7 @@ function PaymentRecords({
           <PaymentDetails
             key={detailId}
             id={detailId}
-            onQueried={() => actionRef.current?.reload()}
+            onQueried={paymentsGrid.refresh}
             retryInput={unresolvedRefunds[detailId]}
             onUnresolvedRefund={(input) => onUnresolvedRefund(detailId, input)}
           />

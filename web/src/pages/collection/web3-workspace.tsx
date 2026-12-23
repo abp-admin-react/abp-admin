@@ -26,11 +26,7 @@ export function Web3Workspace({
     sections.find((section) => section.key === requested) ?? sections[0];
 
   return (
-    <PageContainer
-      title={title}
-      breadcrumb={{ items: [{ title }] }}
-      extra={extra}
-    >
+    <PageContainer title={title} extra={extra}>
       {notice}
       {active ? (
         <Tabs

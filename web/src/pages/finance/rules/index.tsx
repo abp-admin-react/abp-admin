@@ -1,9 +1,9 @@
-import { AgGridReact } from 'ag-grid-react';
-import { Alert, Tag } from 'antd';
+import { Alert, Table, type TableColumnsType, Tag } from 'antd';
 import { useEffect, useState } from 'react';
 import { type FinPostingRuleDto, getPostingRules } from '@/abp/finance';
 import { FinanceStateView, useFinanceLoad } from '@/components/FinanceState';
-import { toGridColumns, useSearchableLocalGrid } from '@/components/remoteGrid';
+import { localSorter } from '@/components/table/localValues';
+import { useLocalRows } from '@/components/table/useLocalRows';
 
 export function FinancePostingRules() {
   const load = useFinanceLoad();
@@ -18,9 +18,55 @@ export function FinancePostingRules() {
       active = false;
     };
   }, [guard, nonce]);
-  const grid = useSearchableLocalGrid<FinPostingRuleDto>({
-    ariaLabel: '过账规则',
-    rowData: rules,
+  const columns: TableColumnsType<FinPostingRuleDto> = [
+    {
+      sorter: localSorter('bizType'),
+      title: 'BizType',
+      dataIndex: 'bizType',
+      width: 140,
+    },
+    {
+      sorter: localSorter('phase'),
+      title: 'Phase',
+      dataIndex: 'phase',
+      width: 120,
+    },
+    {
+      sorter: localSorter('version', 'number'),
+      title: '版本',
+      dataIndex: 'version',
+      width: 70,
+    },
+    {
+      sorter: localSorter('status'),
+      title: '状态',
+      dataIndex: 'status',
+      width: 90,
+      render: (_, r) => <Tag color="green">{r.status}</Tag>,
+    },
+    {
+      sorter: localSorter('debitAccountCode'),
+      title: '借方科目',
+      dataIndex: 'debitAccountCode',
+      width: 110,
+    },
+    {
+      sorter: localSorter('creditAccountCode'),
+      title: '贷方科目',
+      dataIndex: 'creditAccountCode',
+      width: 110,
+    },
+    {
+      sorter: localSorter('summary'),
+      title: '说明',
+      dataIndex: 'summary',
+      ellipsis: true,
+    },
+  ];
+  const grid = useLocalRows<FinPostingRuleDto>(rules, {
+    name: '过账规则',
+    columns,
+    kinds: { version: 'number' },
     keywordFields: [
       'bizType',
       'phase',
@@ -29,32 +75,6 @@ export function FinancePostingRules() {
       'debitAccountCode',
       'creditAccountCode',
     ],
-    getRowId: ({ data }) => data.id,
-    columnDefs: toGridColumns<FinPostingRuleDto>(
-      [
-        { title: 'BizType', dataIndex: 'bizType', width: 140 },
-        { title: 'Phase', dataIndex: 'phase', width: 120 },
-        { title: '版本', dataIndex: 'version', width: 70 },
-        {
-          title: '状态',
-          dataIndex: 'status',
-          width: 90,
-          render: (_, r) => <Tag color="green">{r.status}</Tag>,
-        },
-        {
-          title: '借方科目',
-          dataIndex: 'debitAccountCode',
-          width: 110,
-        },
-        {
-          title: '贷方科目',
-          dataIndex: 'creditAccountCode',
-          width: 110,
-        },
-        { title: '说明', dataIndex: 'summary', ellipsis: true },
-      ],
-      { pro: true, kinds: { version: 'number' } },
-    ),
   });
   return (
     <>
@@ -69,8 +89,16 @@ export function FinancePostingRules() {
         errorText={load.errorText}
         onRetry={load.retry}
       >
-        {grid.searchBox}
-        <AgGridReact {...grid.gridProps} />
+        <div className="admin-table-toolbar">{grid.searchBox}</div>
+        <Table<FinPostingRuleDto>
+          size="middle"
+          scroll={{ x: 'max-content' }}
+          aria-label="过账规则"
+          rowKey="id"
+          columns={columns}
+          dataSource={grid.dataSource}
+          pagination={{ defaultPageSize: 20, hideOnSinglePage: true }}
+        />
       </FinanceStateView>
     </>
   );

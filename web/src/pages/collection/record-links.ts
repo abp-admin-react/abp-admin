@@ -28,10 +28,6 @@ export function withdrawalRecordUrl(withdrawalId: string) {
   return `/collection/withdrawals?${new URLSearchParams({ withdrawalId })}`;
 }
 
-export function sweepDepositUrl(depositId: string) {
-  return `/web3/operations?${new URLSearchParams({ view: 'sweeps', depositId })}`;
-}
-
 export function sweepTaskUrl(sweepTaskId: string) {
   return `/web3/operations?${new URLSearchParams({ view: 'sweeps', sweepTaskId })}`;
 }

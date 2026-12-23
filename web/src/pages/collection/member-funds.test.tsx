@@ -5,16 +5,8 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
-import type { ColDef, GridApi } from 'ag-grid-community';
-import type { AgGridReactProps } from 'ag-grid-react';
-import {
-  type ComponentPropsWithoutRef,
-  type ReactNode,
-  useEffect,
-  useState,
-} from 'react';
+import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MemberBalanceGridRowDto } from '@/abp/collectionAdmin';
 import MemberFundsPage from './member-funds';
 
 const mocks = vi.hoisted(() => ({
@@ -38,7 +30,8 @@ vi.mock('@umijs/max', () => ({
     <a href={to} {...props} />
   ),
 }));
-vi.mock('@ant-design/pro-components', () => ({
+vi.mock('@ant-design/pro-components', async (original) => ({
+  ...(await original<typeof import('@ant-design/pro-components')>()),
   PageContainer: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('@/abp/identity', () => ({
@@ -50,70 +43,6 @@ vi.mock('@/abp/collectionAdmin', () => ({
   getMemberBalances: mocks.balances,
   getMemberTxns: mocks.transactions,
 }));
-vi.mock('ag-grid-react', () => ({
-  AgGridReact: ({
-    datasource,
-    rowData,
-    columnDefs,
-  }: AgGridReactProps<MemberBalanceGridRowDto>) => {
-    const [rows, setRows] = useState<MemberBalanceGridRowDto[]>([]);
-    useEffect(() => {
-      let destroyed = false;
-      void datasource?.getRows({
-        startRow: 0,
-        endRow: 20,
-        context: {},
-        filterModel: {},
-        sortModel: (columnDefs as ColDef<MemberBalanceGridRowDto>[]).flatMap(
-          (col) =>
-            (col.sort === 'asc' || col.sort === 'desc') && col.field
-              ? [{ colId: col.field, sort: col.sort }]
-              : [],
-        ),
-        api: {
-          isDestroyed: () => destroyed,
-          setGridOption: vi.fn(),
-          updateGridOptions: vi.fn(),
-        } as unknown as GridApi<MemberBalanceGridRowDto>,
-        successCallback: setRows,
-        failCallback: vi.fn(),
-      });
-      return () => {
-        destroyed = true;
-      };
-    }, [datasource]);
-    const columns =
-      columnDefs?.filter(
-        (column): column is ColDef<MemberBalanceGridRowDto> =>
-          !('children' in column),
-      ) ?? [];
-    return (
-      <table>
-        <tbody>
-          {(rowData ?? rows).map((row) => (
-            <tr key={row.userId}>
-              {columns.map((column) => (
-                <td key={column.field ?? column.colId}>
-                  {column.cellRenderer
-                    ? column.cellRenderer({
-                        ...column.cellRendererParams,
-                        data: row,
-                        value: column.field ? row[column.field] : undefined,
-                        node: { rowIndex: 0 },
-                      })
-                    : column.field
-                      ? row[column.field]
-                      : null}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    );
-  },
-}));
-
 function balance(value: string) {
   return {
     items: [{ currency: 'Usdt', balance: value, frozen: '0', total: value }],
@@ -210,13 +139,19 @@ describe('用户余额查询', () => {
           usdcBalance: '0',
           usdcFrozen: '0',
           updatedAt: '2026-11-17T01:00:00Z',
+          userDisplayName: '财务小林',
           userName: 'alice',
           email: 'a@x.com',
         },
       ],
     });
     renderPage();
-    expect(await screen.findByText('alice (a@x.com)')).toBeTruthy();
+    expect(await screen.findByText('财务小林')).toBeVisible();
+    expect(screen.getByText('a@x.com')).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: '复制用户 ID（财务小林）' }),
+    ).toBeVisible();
+    expect(screen.queryByText('alice')).toBeNull();
     expect(screen.getByText('1.5')).toBeTruthy();
     expect(screen.getByText('0.25')).toBeTruthy();
     expect(screen.getByRole('link', { name: '流水' })).toHaveAttribute(
@@ -229,9 +164,15 @@ describe('用户余额查询', () => {
         skipCount: 0,
         maxResultCount: 20,
         filters: [],
-        sort: [{ field: 'updatedAt', direction: 'desc' }],
+        sort: [],
       },
       expect.any(AbortSignal),
+    );
+    fireEvent.click(screen.getByRole('columnheader', { name: /USDT 可用/ }));
+    await waitFor(() =>
+      expect(mocks.accounts.mock.lastCall?.[0].sort).toEqual([
+        { field: 'usdtBalance', direction: 'asc' },
+      ]),
     );
   });
 
@@ -302,9 +243,24 @@ describe('用户余额查询', () => {
     fireEvent.change(input, { target: { value: userId } });
     fireEvent.click(query);
     await waitFor(() => expect(mocks.balances).toHaveBeenCalledWith(userId));
-    expect(mocks.transactions).toHaveBeenCalledWith(
-      expect.objectContaining({ userId }),
+    await waitFor(() =>
+      expect(mocks.transactions).toHaveBeenCalledWith(
+        expect.objectContaining({ userId }),
+      ),
     );
+    expect(mocks.users).not.toHaveBeenCalled();
+  });
+
+  it('从流水链接进入时直接使用本次余额返回的用户名，不额外加载目录', async () => {
+    mocks.search.mockReturnValue(`?userId=${userId}`);
+    mocks.balances.mockResolvedValue({
+      ...balance('8.13'),
+      userDisplayName: '财务小林',
+    });
+    renderPage();
+    expect(
+      await screen.findByRole('button', { name: '复制用户 ID（财务小林）' }),
+    ).toBeVisible();
     expect(mocks.users).not.toHaveBeenCalled();
   });
 

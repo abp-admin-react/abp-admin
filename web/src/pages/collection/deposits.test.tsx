@@ -1,5 +1,3 @@
-vi.mock('ag-grid-react', () => import('../../../tests/gridTestDouble'));
-
 import { render, screen } from '@testing-library/react';
 import { App } from 'antd';
 import type { ComponentPropsWithoutRef } from 'react';

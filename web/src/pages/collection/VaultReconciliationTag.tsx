@@ -13,7 +13,6 @@ const labels = {
   readonly [string, string]
 >;
 
-/** 旧版响应没有核对依据；保留原始金额，只有服务端确认的缺口才标红。 */
 export default function VaultReconciliationTag({
   status,
 }: {

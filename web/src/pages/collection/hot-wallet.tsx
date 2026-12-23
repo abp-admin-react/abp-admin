@@ -1,6 +1,9 @@
-import { PageContainer } from '@ant-design/pro-components';
+import {
+  PageContainer,
+  type ProColumns,
+  ProTable,
+} from '@ant-design/pro-components';
 import { Link, useAccess } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
 import {
   Alert,
   App,
@@ -16,13 +19,9 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { useCallback, useEffect, useRef as useGridRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { businessGridQueries, gridScope } from '@/abp/businessGrid';
-import {
-  type ChainConnState,
-  onChainConnState,
-  onChainHotWalletChanged,
-} from '@/abp/chainSignalR';
+import { onChainHotWalletChanged } from '@/abp/chainSignalR';
 import { financeErrorText } from '@/abp/finance';
 import {
   ackHotWalletTxn,
@@ -36,20 +35,14 @@ import {
   type WithdrawHotWalletStatusDto,
   type WithdrawStatusDto,
 } from '@/abp/withdrawal';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
-import { useScopedGridQuery } from '@/hooks/useScopedGridQuery';
+import { pageBreadcrumb } from '@/components/PageHelp';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+
+import ChainConnectionTag from './ChainConnectionTag';
 import { trailingRefresh } from './use-chain-record-refresh';
 
 const { Text } = Typography;
 
-/**
- * 提现钱包监控（/collection/hot-wallet）：
- * 状态卡（热钱包余额/熔断 + 各币监控游标 + 未处置异常红点）+ 流水表
- * （出/入方向、匹配提现单、异常行「确认已知」终态化）；SignalR 新异常实时刷新。
- */
 export default function HotWalletWatchPage({
   embedded = false,
 }: {
@@ -57,26 +50,28 @@ export default function HotWalletWatchPage({
 } = {}) {
   const access = useAccess();
   const { message } = App.useApp();
-  const refreshGrid = useGridRef<() => void>(undefined);
-  const cardRefresh = useGridRef<ReturnType<typeof trailingRefresh> | undefined>(undefined);
+  const cardRefresh = useRef<ReturnType<typeof trailingRefresh> | undefined>(
+    undefined,
+  );
   const [statusFilter, setStatusFilter] = useState<string | undefined>();
   const [directionFilter, setDirectionFilter] = useState<string | undefined>();
   const [watch, setWatch] = useState<HotWalletWatchStatusDto | null>();
-  const [hotWallet, setHotWallet] = useState<WithdrawHotWalletStatusDto | null>();
+  const [hotWallet, setHotWallet] =
+    useState<WithdrawHotWalletStatusDto | null>();
   const [status, setStatus] = useState<WithdrawStatusDto | null>();
   const [ackTarget, setAckTarget] = useState<HotWalletTxnDto>();
   const [ackNote, setAckNote] = useState('');
   const [acting, setActing] = useState(false);
-  const [connState, setConnState] = useState<ChainConnState>('disconnected');
-
-  const reload = useCallback(() => refreshGrid.current?.(), []);
 
   const reloadCards = useCallback(() => cardRefresh.current?.run(), []);
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    async function read<T>(request: Promise<T>, update: (value: T | null) => void) {
+    async function read<T>(
+      request: Promise<T>,
+      update: (value: T | null) => void,
+    ) {
       const result = await request.catch(() => null);
       if (!signal.aborted) update(result);
     }
@@ -96,29 +91,6 @@ export default function HotWalletWatchPage({
     };
   }, []);
 
-  useEffect(() => {
-    const offConn = onChainConnState(setConnState);
-    // 异常突发（一轮可到上百条）合并刷新：3s 尾沿防抖，避免 K 条事件 × K 组请求打满后端/RPC
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const offHotWallet = onChainHotWalletChanged(() => {
-      if (timer != null) {
-        clearTimeout(timer);
-      }
-      timer = setTimeout(() => {
-        timer = null;
-        reload();
-        reloadCards();
-      }, 3000);
-    });
-    return () => {
-      if (timer != null) {
-        clearTimeout(timer);
-      }
-      offConn();
-      offHotWallet();
-    };
-  }, [reload, reloadCards]);
-
   const doAck = async () => {
     if (!ackTarget) return;
     setActing(true);
@@ -127,7 +99,7 @@ export default function HotWalletWatchPage({
       message.success('已确认（终态留痕）');
       setAckTarget(undefined);
       setAckNote('');
-      await reload();
+      hotWalletGrid.refresh();
       await reloadCards();
     } catch (e) {
       message.error(financeErrorText(e));
@@ -141,31 +113,31 @@ export default function HotWalletWatchPage({
     const d = new Date(v);
     return Number.isNaN(d.getTime()) ? v : d.toLocaleString();
   };
-  const connView =
-    connState === 'connected'
-      ? { color: 'success' as const, text: '实时推送：已连接' }
-      : connState === 'connecting'
-        ? { color: 'warning' as const, text: '连接中…' }
-        : { color: 'error' as const, text: '已断开，重连中' };
-
-  const columns = [
+  const columns: ProColumns<HotWalletTxnDto>[] = [
     {
+      sorter: { multiple: 100 },
       title: '时间',
       dataIndex: 'creationTime',
       width: 150,
-      render: (v: string) => fmtTime(v),
+      render: (_, row) => fmtTime(row.creationTime),
     },
-    { title: '代币', dataIndex: 'symbol', width: 70 },
+    { sorter: { multiple: 99 }, title: '代币', dataIndex: 'symbol', width: 70 },
     {
+      sorter: { multiple: 98 },
       title: '方向',
       dataIndex: 'direction',
+      search: false,
       width: 60,
-      render: (v: string) => {
-        const cfg = HW_DIRECTION_LABELS[v] ?? { color: 'default', text: v };
+      render: (_, row) => {
+        const cfg = HW_DIRECTION_LABELS[row.direction] ?? {
+          color: 'default',
+          text: row.direction,
+        };
         return <Tag color={cfg.color}>{cfg.text}</Tag>;
       },
     },
     {
+      sorter: { multiple: 97 },
       title: '对手方',
       dataIndex: 'counterparty',
       width: 150,
@@ -185,65 +157,79 @@ export default function HotWalletWatchPage({
       },
     },
     {
+      sorter: { multiple: 96 },
       title: '金额',
       dataIndex: 'amount',
       width: 120,
       align: 'right' as const,
-      render: (v: string | undefined, row: HotWalletTxnDto) =>
-        v ?? (
+      render: (_, row) =>
+        row.amount ?? (
           <Tooltip title={`RawAmount: ${row.rawAmount}`}>
             <Text type="warning">超精度</Text>
           </Tooltip>
         ),
     },
     {
+      sorter: { multiple: 95 },
       title: '状态',
       dataIndex: 'status',
+      search: false,
       width: 110,
-      render: (v: string) => {
-        const cfg = HW_TXN_STATUS_LABELS[v] ?? { color: 'default', text: v };
+      render: (_, row) => {
+        const cfg = HW_TXN_STATUS_LABELS[row.status] ?? {
+          color: 'default',
+          text: row.status,
+        };
         return <Tag color={cfg.color}>{cfg.text}</Tag>;
       },
     },
     {
+      sorter: { multiple: 94 },
       title: '匹配提现单',
       dataIndex: 'matchedWithdrawId',
       width: 130,
-      render: (v: string | undefined) =>
-        v ? (
-          <Tooltip title={v}>
+      render: (_, row) =>
+        row.matchedWithdrawId ? (
+          <Tooltip title={row.matchedWithdrawId}>
             <Text
               style={{ fontFamily: 'monospace', fontSize: 11 }}
-            >{`${v.slice(0, 8)}...`}</Text>
+            >{`${row.matchedWithdrawId.slice(0, 8)}...`}</Text>
           </Tooltip>
         ) : (
           '-'
         ),
     },
     {
+      sorter: { multiple: 93 },
       title: '交易哈希',
       dataIndex: 'txHash',
       width: 160,
       ellipsis: true,
-      render: (v: string) => (
+      render: (_, row) => (
         <Text
-          copyable={{ text: v }}
+          copyable={{ text: row.txHash }}
           style={{ fontFamily: 'monospace', fontSize: 11 }}
         >
-          {`${v.slice(0, 12)}...${v.slice(-6)}`}
+          {`${row.txHash.slice(0, 12)}...${row.txHash.slice(-6)}`}
         </Text>
       ),
     },
-    { title: '区块', dataIndex: 'blockNumber', width: 90 },
     {
+      sorter: { multiple: 92 },
+      title: '区块',
+      dataIndex: 'blockNumber',
+      width: 90,
+    },
+    {
+      sorter: { multiple: 91 },
       title: '确认留痕',
       dataIndex: 'ackedBy',
       width: 160,
       ellipsis: true,
-      render: (v: string | undefined, row: HotWalletTxnDto) =>
-        v ? (
+      render: (_, row) =>
+        row.ackedBy ? (
           <Tooltip title={`${row.ackNote ?? ''}（${fmtTime(row.ackedAt)}）`}>
-            {`${v} · ${fmtTime(row.ackedAt)}`}
+            {`${row.ackedBy} · ${fmtTime(row.ackedAt)}`}
           </Tooltip>
         ) : (
           '-'
@@ -276,18 +262,40 @@ export default function HotWalletWatchPage({
     status: statusFilter,
     direction: directionFilter,
   });
-  const hotWalletGrid = useSearchableRemoteGrid<HotWalletTxnDto>({
-    ariaLabel: '热钱包流水',
-    getRowId: ({ data }) => String(data.id),
-    query: useScopedGridQuery(
-      businessGridQueries.hotWallet,
-      hotWalletGridScope,
-    ),
-    columnDefs: toGridColumns<HotWalletTxnDto>(columns, {
-      kinds: { amount: 'decimal', blockNumber: 'number', creationTime: 'date' },
-    }),
-  });
-  refreshGrid.current = hotWalletGrid.refresh;
+  const hotWalletGrid = useProQuery<HotWalletTxnDto>(
+    businessGridQueries.hotWallet,
+    {
+      scope: hotWalletGridScope,
+      name: '热钱包流水',
+      remember: true,
+      columns,
+      kinds: {
+        amount: 'decimal',
+        blockNumber: 'number',
+        creationTime: 'date',
+      },
+    },
+  );
+  const { refresh } = hotWalletGrid;
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const offHotWallet = onChainHotWalletChanged(() => {
+      if (timer != null) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        refresh();
+        reloadCards();
+      }, 3000);
+    });
+    return () => {
+      if (timer != null) {
+        clearTimeout(timer);
+      }
+      offHotWallet();
+    };
+  }, [refresh, reloadCards]);
   const content = (
     <>
       <Space orientation="vertical" style={{ width: '100%' }} size={16}>
@@ -296,11 +304,7 @@ export default function HotWalletWatchPage({
           showIcon
           title="提现钱包出账按交易哈希与提现单核对。请先在链上核实未匹配的出账，再确认异常。转入为外部补币。"
         />
-        <Card
-          title="监控状态"
-          size="small"
-          extra={<Tag color={connView.color}>{connView.text}</Tag>}
-        >
+        <Card title="监控状态" size="small" extra={<ChainConnectionTag />}>
           {watch ? (
             <Space size={32} wrap>
               {watch.anomalyOpenCount > 0 ? (
@@ -370,18 +374,17 @@ export default function HotWalletWatchPage({
           </div>
         </Card>
 
-        <Card
-          title="提现钱包流水"
-          extra={
-            <Space>
+        <Card title="提现钱包流水">
+          <div className="admin-table-toolbar">
+            {hotWalletGrid.searchBox}
+            <Space wrap>
               <Select
+                aria-label="流水状态"
                 placeholder="状态"
                 allowClear
                 style={{ width: 130 }}
                 value={statusFilter}
-                onChange={(v) => {
-                  setStatusFilter(v);
-                }}
+                onChange={setStatusFilter}
                 options={Object.entries(HW_TXN_STATUS_LABELS).map(
                   ([value, cfg]) => ({
                     value,
@@ -390,13 +393,12 @@ export default function HotWalletWatchPage({
                 )}
               />
               <Select
+                aria-label="流水方向"
                 placeholder="方向"
                 allowClear
                 style={{ width: 90 }}
                 value={directionFilter}
-                onChange={(v) => {
-                  setDirectionFilter(v);
-                }}
+                onChange={setDirectionFilter}
                 options={Object.entries(HW_DIRECTION_LABELS).map(
                   ([value, cfg]) => ({
                     value,
@@ -405,10 +407,14 @@ export default function HotWalletWatchPage({
                 )}
               />
             </Space>
-          }
-        >
-          {hotWalletGrid.searchBox}
-          <AgGridReact<HotWalletTxnDto> {...hotWalletGrid.gridProps} />
+          </div>
+          <ProTable<HotWalletTxnDto>
+            {...listDefaults}
+            aria-label="热钱包流水"
+            rowKey="id"
+            columns={columns}
+            {...hotWalletGrid.queryProps}
+          />
         </Card>
       </Space>
 
@@ -452,9 +458,11 @@ export default function HotWalletWatchPage({
   return (
     <PageContainer
       title="提现钱包监控"
-      breadcrumb={{
-        items: [{ title: 'Web3 充值提现' }, { title: '提现钱包监控' }],
-      }}
+      breadcrumb={pageBreadcrumb(
+        '钱包与链网',
+        '提现钱包监控',
+        '检查提现钱包的余额和运行状态，排查打款异常。',
+      )}
       extra={
         <Space wrap>
           {access.canViewCollections && (

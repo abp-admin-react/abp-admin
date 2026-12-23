@@ -4,9 +4,6 @@ vi.mock('@umijs/max', () => ({ request: vi.fn() }));
 
 import { isMock, resolveFinanceUserId } from './finance';
 
-// 开关语义锁：默认 live；mock 仅由 localStorage `abpadmin:finance.useMock`（storageKeys
-// .financeUseMock）= '1' 开启；live 无传入 id 时必须返回空串、绝不回落假身份——
-// resolveFinanceUserId 的返回值驱动 vouchers 页自批拦截与 reopen 权限比较。
 describe('isMock / resolveFinanceUserId', () => {
   afterEach(() => {
     localStorage.clear();

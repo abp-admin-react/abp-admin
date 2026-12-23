@@ -13,12 +13,10 @@ import {
   updateAdjust,
 } from './finance';
 
-// 调账写接口由页面 onActionError 出中文提示，必须跳过全局报错，避免 403 双提示。
-// runReconcile 的 skipErrorHandler 曾真实漏过一次（OCR 修复记录），全部写路径逐一上锁。
 describe('adjust write requests skip global error handler', () => {
-  beforeEach(() =>
-    request.mockReset().mockResolvedValue({ id: 'a1', status: 0 }),
-  );
+  beforeEach(() => {
+    request.mockReset().mockResolvedValue({ id: 'a1', status: 0 });
+  });
 
   const cases: Array<[string, () => Promise<unknown>]> = [
     [
@@ -48,7 +46,10 @@ describe('adjust write requests skip global error handler', () => {
   ];
 
   it.each(cases)('%s 携带 skipErrorHandler', async (_name, call) => {
-    await call().catch(() => {});
-    expect(request.mock.calls[0][1]).toMatchObject({ skipErrorHandler: true });
+    await call();
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ skipErrorHandler: true }),
+    );
   });
 });

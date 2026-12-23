@@ -1,4 +1,5 @@
 import { request } from '@umijs/max';
+import type { PagedResult } from './types';
 
 const BASE = '/api/app/collection-balance-adjustment';
 
@@ -8,12 +9,15 @@ export interface BalanceAdjustmentDto {
   id: string;
   requestId: string;
   userId: string;
+  userDisplayName?: string | null;
   currency: number;
   amount: string;
   reason: string;
   status: BalanceAdjustmentStatus;
   applicantId: string;
+  applicantName?: string | null;
   reviewerId: string | null;
+  reviewerName?: string | null;
   reviewedAt: string | null;
   reviewNote: string | null;
   balanceTxnId: string | null;
@@ -36,7 +40,7 @@ export function getBalanceAdjustments(query: {
   userId?: string;
   status?: BalanceAdjustmentStatus;
   filter?: string;
-}): Promise<{ items: BalanceAdjustmentDto[]; totalCount: number }> {
+}): Promise<PagedResult<BalanceAdjustmentDto>> {
   return request(BASE, {
     params: {
       SkipCount: query.skipCount,

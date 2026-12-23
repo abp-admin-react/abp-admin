@@ -1,22 +1,19 @@
-/**
- * 余额域管理端 API 镜像（对应 CollectionBalanceAdminAppService，收款查看权限）：
- * 会员资金（member-*）和资金看板（dashboard）。会员目录搜索沿用 identity.getUsers。
- */
 import { request } from '@umijs/max';
 import { type GridQuery, postGridQuery } from './gridQuery';
+import type { PagedResult } from './types';
 
 const BASE = '/api/app/collection-balance-admin';
 const PAYMENTS_BASE = '/api/app/collection-payment-admin';
 const PAYMENT_OPERATIONS = '/api/app/collection-payments';
 const REFUNDS_BASE = '/api/app/collection-refunds';
 
-/** 管理端收款记录。金额保留服务端十进制字符串。 */
 export interface CollectionPaymentAdminDto {
   id: string;
   collectionNo: string;
   businessType: string;
   businessId: string;
   userId: string;
+  userDisplayName?: string | null;
   channel: string;
   currency: string;
   amount: string;
@@ -35,7 +32,7 @@ export function getCollectionPayments(params: {
   filter?: string;
   status?: string;
   channel?: string;
-}): Promise<{ totalCount: number; items: CollectionPaymentAdminDto[] }> {
+}): Promise<PagedResult<CollectionPaymentAdminDto>> {
   return request(PAYMENTS_BASE, {
     params: {
       SkipCount: params.skipCount,
@@ -104,7 +101,6 @@ export function queryCollectionRefund(
   return request(`${REFUNDS_BASE}/${id}/query`, { method: 'POST' });
 }
 
-/** 会员余额行（与用户侧 MyBalanceDto 同形） */
 export type MemberBalanceDto = {
   currency: string;
   balance: string;
@@ -112,7 +108,6 @@ export type MemberBalanceDto = {
   total: string;
 };
 
-/** 已有余额行的用户（一人一行）。没有资金往来的用户不在列表中；缺的币种为 0。 */
 export type MemberBalanceAccountDto = {
   userId: string;
   usdtBalance: string;
@@ -122,8 +117,8 @@ export type MemberBalanceAccountDto = {
   updatedAt: string;
 };
 
-/** 身份字段仅在操作者可查看会员目录时返回，邮箱沿用身份模块的脱敏权限。 */
 export type MemberBalanceGridRowDto = MemberBalanceAccountDto & {
+  userDisplayName?: string | null;
   userName: string | null;
   email: string | null;
 };
@@ -131,7 +126,7 @@ export type MemberBalanceGridRowDto = MemberBalanceAccountDto & {
 export function queryMemberBalanceAccounts(
   input: GridQuery,
   signal: AbortSignal,
-): Promise<{ totalCount: number; items: MemberBalanceGridRowDto[] }> {
+): Promise<PagedResult<MemberBalanceGridRowDto>> {
   return postGridQuery<MemberBalanceGridRowDto>(
     `${BASE}/member-balance-accounts/query`,
     input,
@@ -142,7 +137,7 @@ export function queryMemberBalanceAccounts(
 export async function getMemberBalanceAccounts(params: {
   skipCount?: number;
   maxResultCount?: number;
-}): Promise<{ totalCount: number; items: MemberBalanceAccountDto[] }> {
+}): Promise<PagedResult<MemberBalanceAccountDto>> {
   return request(`${BASE}/member-balance-accounts`, {
     params: {
       SkipCount: params.skipCount,
@@ -151,7 +146,6 @@ export async function getMemberBalanceAccounts(params: {
   });
 }
 
-/** 会员流水行（与用户侧 BalanceTxnDto 同形，充值行带链上凭证） */
 export type BalanceTxnDto = {
   id: string;
   action: string;
@@ -166,21 +160,19 @@ export type BalanceTxnDto = {
   depositOrderId: string | null;
 };
 
-// ABP 把 userId 绑定为路径参数。
 export async function getMemberBalances(
   userId: string,
-): Promise<{ items: MemberBalanceDto[] }> {
+): Promise<{ items: MemberBalanceDto[]; userDisplayName?: string | null }> {
   return request(`${BASE}/member-balances/${userId}`);
 }
 
-/** 会员流水：userId 路径段 + 分页 query */
 export async function getMemberTxns(params: {
   userId: string;
   skipCount?: number;
   maxResultCount?: number;
   txnId?: string;
   withdrawalId?: string;
-}): Promise<{ totalCount: number; items: BalanceTxnDto[] }> {
+}): Promise<PagedResult<BalanceTxnDto>> {
   return request(`${BASE}/member-txns/${params.userId}`, {
     params: {
       SkipCount: params.skipCount,
@@ -191,7 +183,6 @@ export async function getMemberTxns(params: {
   });
 }
 
-/** 余额动作（与后端 BalanceActions 对齐）：色板与文案是页面唯一口径 */
 export const BALANCE_ACTION_LABELS: Record<
   string,
   { color: string; text: string }
@@ -206,7 +197,6 @@ export const BALANCE_ACTION_LABELS: Record<
   WithdrawRefund: { color: 'default', text: '提现退款' },
 };
 
-/** 状态桶（计数 + 金额合计） */
 export interface StatusBucketDto {
   status: string;
   currency?: string;
@@ -214,7 +204,7 @@ export interface StatusBucketDto {
   total: string;
 }
 
-export interface UserBalanceBucketDto {
+interface UserBalanceBucketDto {
   currency: string;
   balance: string;
   frozen: string;
@@ -232,19 +222,16 @@ export interface VaultCheckLatestDto {
   symbol: string;
   vaultBalance: string;
   userTotal: string;
-  /** 同次核对的原始观测差，核对结论由服务端给出。 */
   difference: string;
   reconciliationStatus: VaultReconciliationStatus;
   referenceBlock: number | null;
   referenceVaultAddress: string | null;
   pendingCredit: string | null;
   postedAfterBlock: string | null;
-  /** 参考区块口径的核对结果。历史记录或证据不足时为 null，界面需与零差额区分。 */
   reconciledDifference: string | null;
   checkedAt: string;
 }
 
-/** 资金看板（纯 DB 聚合；热钱包余额/熔断在热钱包监控页） */
 export interface TreasuryDashboardDto {
   generatedAt: string;
   depositByStatus: StatusBucketDto[];
@@ -255,19 +242,15 @@ export interface TreasuryDashboardDto {
   depositTodayAmount: string;
   withdrawTodayCount: number;
   withdrawTodayAmount: string;
-  /** 充值手续费累计（Swept） */
   depositFeeTotal: string;
-  /** 一种币时的提现手续费。多种币时为 0，看 withdrawFees */
   withdrawFeeTotal: string;
   withdrawFees?: { currency: string; amount: string }[];
-  /** 审核后未清偿净额，含广播失败。多种币时为 0，看 withdrawInFlight */
   withdrawInFlightAmount: string;
   withdrawInFlight?: { currency: string; amount: string }[];
   userBalances: UserBalanceBucketDto[];
   vaultChecks: VaultCheckLatestDto[];
 }
 
-/** 资金看板聚合（收款查看权限位；今日 = UTC 日界，与当日笔数限额同口径） */
 export async function getTreasuryDashboard(): Promise<TreasuryDashboardDto> {
   return request(`${BASE}/dashboard`);
 }

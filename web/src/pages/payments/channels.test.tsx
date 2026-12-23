@@ -1,4 +1,3 @@
-import { fetchGridBlock } from '@root/tests/gridInteraction';
 import {
   fireEvent,
   render,
@@ -12,7 +11,6 @@ import { ModuleAvailabilityContext } from '@/hooks/useModuleAvailability';
 import PaymentsPage from './index';
 
 const mocks = vi.hoisted(() => ({
-  table: vi.fn(),
   getPayments: vi.fn(),
   getPayment: vi.fn(),
   getRefunds: vi.fn(),
@@ -35,7 +33,8 @@ vi.mock('@umijs/max', () => ({
     <a href={to}>{children}</a>
   ),
 }));
-vi.mock('@ant-design/pro-components', () => ({
+vi.mock('@ant-design/pro-components', async (actual) => ({
+  ...(await actual<typeof import('@ant-design/pro-components')>()),
   PageContainer: ({
     children,
     extra,
@@ -52,12 +51,6 @@ vi.mock('@ant-design/pro-components', () => ({
 vi.mock('@/abp/businessGrid', async (original) => ({
   ...(await original<typeof import('@/abp/businessGrid')>()),
   businessGridQueries: { payments: mocks.getPayments },
-}));
-vi.mock('ag-grid-react', () => ({
-  AgGridReact: (props: unknown) => {
-    mocks.table(props);
-    return null;
-  },
 }));
 vi.mock('@/abp/collectionAdmin', () => ({
   getCollectionPayments: mocks.getPayments,
@@ -110,16 +103,86 @@ describe('渠道收款记录', () => {
       search: `?view=${view}`,
     });
     render(<PaymentsPage />);
-    const props = mocks.table.mock.calls.at(-1)?.[0];
-    await fetchGridBlock(props, {
-      startRow: 10,
-      endRow: 20,
-      filterModel: { status: { filterType: 'text', type: 'choice:Completed' } },
+    await waitFor(() =>
+      expect(mocks.getPayments).toHaveBeenCalledWith(
+        expect.objectContaining({
+          skipCount: 0,
+          maxResultCount: 20,
+          filters: [],
+        }),
+        expect.any(AbortSignal),
+        `?channel=${channel}`,
+      ),
+    );
+    expect(
+      screen.getByRole('columnheader', { name: /渠道$/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '第三方收款' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+  });
+
+  it('渠道只有一个入口，从第二页切换时回到首页并保留状态条件', async () => {
+    mocks.useLocation.mockReturnValue({
+      pathname: '/operations/payments',
+      search: '?view=all',
     });
+    mocks.getPayments.mockImplementation(
+      async ({ skipCount, filters }, _signal, scope) => ({
+        items: [
+          {
+            id: 'pay-1',
+            collectionNo: scope
+              ? '筛选后'
+              : `第${skipCount}条-${filters.length}`,
+            amount: '20.50',
+            currency: 'Cny',
+            status: 'Completed',
+            channel: 'AlipayPrecreate',
+            creationTime: '2026-01-01T00:30:00+08:00',
+          },
+        ],
+        totalCount: scope ? 1 : 21,
+      }),
+    );
+    const view = render(<PaymentsPage />);
+    await screen.findByText('第0条-0');
     expect(mocks.getPayments).toHaveBeenCalledWith(
+      expect.objectContaining({ filters: [] }),
+      expect.any(AbortSignal),
+      '',
+    );
+    expect(screen.getByText('全部外部渠道')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^筛\s*选$/ }));
+    await screen.findByText('应用筛选');
+    expect(screen.getAllByRole('combobox', { name: '渠道' })).toHaveLength(1);
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '状态' }));
+    fireEvent.click(
+      await screen.findByText('已完成', {
+        selector: '.ant-select-item-option-content',
+      }),
+    );
+    fireEvent.click(screen.getByText('应用筛选'));
+    await screen.findByText('第0条-1');
+    fireEvent.click(screen.getByText('2', { selector: 'a' }));
+    await screen.findByText('第20条-1');
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '渠道' }));
+    fireEvent.click(
+      await screen.findByText('支付宝', {
+        selector: '.ant-select-item-option-content',
+      }),
+    );
+    const target = mocks.push.mock.lastCall?.[0];
+    expect(target.search).toContain('channel=AlipayPrecreate');
+    mocks.useLocation.mockReturnValue(target);
+    view.rerender(<PaymentsPage />);
+    await screen.findByText('筛选后');
+    expect(mocks.getPayments).toHaveBeenCalledTimes(4);
+    expect(mocks.getPayments).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        skipCount: 10,
-        maxResultCount: 10,
+        skipCount: 0,
+        maxResultCount: 20,
         filters: [
           {
             field: 'status',
@@ -129,66 +192,44 @@ describe('渠道收款记录', () => {
         ],
       }),
       expect.any(AbortSignal),
-      `?channel=${channel}`,
+      '?channel=AlipayPrecreate',
     );
-    expect(
-      props.columnDefs.some((c: { field?: string }) => c.field === 'channel'),
-    ).toBe(true);
-    expect(screen.getByRole('tab', { name: '第三方收款' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
-  });
-
-  it('第三方收款提供表内渠道筛选，旧“全部”不加渠道限制', async () => {
-    mocks.useLocation.mockReturnValue({
-      pathname: '/operations/payments',
-      search: '?view=all',
-    });
-    render(<PaymentsPage />);
-    const props = mocks.table.mock.calls.at(-1)?.[0];
-    await fetchGridBlock(props);
-    expect(mocks.getPayments).toHaveBeenCalledWith(
-      expect.objectContaining({ filters: [] }),
-      expect.any(AbortSignal),
-      '',
-    );
-    expect(screen.getByRole('combobox', { name: '渠道' })).toBeTruthy();
-    expect(screen.getByText('全部外部渠道')).toBeTruthy();
   });
 
   it('收款创建时间显示和查询使用同一 UTC 日期', async () => {
-    render(<PaymentsPage />);
-    const props = mocks.table.mock.calls.at(-1)?.[0];
-    const column = props.columnDefs.find(
-      (c: { field?: string }) => c.field === 'creationTime',
-    );
-    expect(column.headerName).toBe('创建时间（UTC）');
-    const value = column.valueGetter({
-      data: { creationTime: '2026-01-01T00:30:00+08:00' },
-    });
-    expect(column.valueFormatter({ value })).toBe('2025-12-31 16:30:00');
-    await fetchGridBlock(props, {
-      filterModel: {
-        creationTime: {
-          filterType: 'date',
-          type: 'equals',
-          dateFrom: '2025-12-31 00:00:00',
+    mocks.getPayments.mockResolvedValue({
+      items: [
+        {
+          id: 'pay-1',
+          amount: '20.50',
+          currency: 'Cny',
+          status: 'Completed',
+          creationTime: '2026-01-01T00:30:00+08:00',
         },
-      },
+      ],
+      totalCount: 1,
     });
-    expect(mocks.getPayments).toHaveBeenCalledWith(
-      expect.objectContaining({
-        filters: [
-          {
-            field: 'creationTime',
-            join: 'and',
-            conditions: [{ op: 'eq', value: '2025-12-31' }],
-          },
-        ],
-      }),
-      expect.any(AbortSignal),
-      '',
+    render(<PaymentsPage />);
+    await screen.findByText('2025-12-31 16:30:00');
+    fireEvent.click(screen.getByRole('button', { name: /^筛\s*选$/ }));
+    fireEvent.change(await screen.findByLabelText('创建时间（UTC）'), {
+      target: { value: '2025-12-31' },
+    });
+    fireEvent.click(screen.getByText('应用筛选'));
+    await waitFor(() =>
+      expect(mocks.getPayments).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filters: [
+            {
+              field: 'creationTime',
+              join: 'and',
+              conditions: [{ op: 'eq', value: '2025-12-31' }],
+            },
+          ],
+        }),
+        expect.any(AbortSignal),
+        '',
+      ),
     );
   });
 
@@ -210,7 +251,8 @@ describe('渠道收款记录', () => {
         initialStatus: 'Confirmed',
       }),
     );
-    expect(mocks.table).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('收款订单')).toBeNull();
+    expect(mocks.getPayments).not.toHaveBeenCalled();
     expect(mocks.getPayment).not.toHaveBeenCalled();
   });
 
@@ -256,7 +298,7 @@ describe('渠道收款记录', () => {
       });
       render(<PaymentsPage />);
       await screen.findByText('order-id');
-      const order = screen.queryByRole('link', { name: 'order-id' });
+      const order = screen.queryByRole('link', { name: '查看订单' });
       if (linked)
         expect(order).toHaveAttribute(
           'href',
@@ -274,7 +316,8 @@ describe('渠道收款记录', () => {
     });
     render(<PaymentsPage />);
     expect(screen.getByText('渠道配置面板')).toBeTruthy();
-    expect(mocks.table).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('收款订单')).toBeNull();
+    expect(mocks.getPayments).not.toHaveBeenCalled();
     expect(mocks.getPayment).not.toHaveBeenCalled();
     expect(mocks.getRefunds).not.toHaveBeenCalled();
   });

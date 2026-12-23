@@ -4,8 +4,7 @@ import {
   StatisticCard,
 } from '@ant-design/pro-components';
 import { Link, useAccess, useIntl } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
-import { Alert, Space, Spin } from 'antd';
+import { Alert, Space, Spin, Table, type TableColumnsType } from 'antd';
 import { useEffect, useState } from 'react';
 import { type FinOverviewDto, getFinanceOverview } from '@/abp/finance';
 import {
@@ -13,13 +12,14 @@ import {
   ConfigurationPage,
   useConfigurationLocation,
 } from '@/components/ContextConfiguration';
-import FinanceHelpIcon, { financeHelpHeader } from '@/components/FinanceHelp';
+import { financeHelp, financeHelpHeader } from '@/components/FinanceHelp';
 import {
   FinanceEmpty,
   FinanceStateView,
   useFinanceLoad,
 } from '@/components/FinanceState';
-import { toGridColumns, useSearchableLocalGrid } from '@/components/remoteGrid';
+import { localSorter } from '@/components/table/localValues';
+
 import { SettingsForm } from '../../settings/channel';
 import { FinanceAccounts } from '../accounts';
 import { FinancePeriod } from '../period';
@@ -44,7 +44,7 @@ export default function OverviewPage() {
         defaultMessage: '会计科目',
       }),
       content: <FinanceAccounts />,
-      help: <FinanceHelpIcon page="A2" />,
+      help: financeHelp.A2,
     },
     {
       key: 'rules',
@@ -54,7 +54,7 @@ export default function OverviewPage() {
         defaultMessage: '自动记账规则',
       }),
       content: <FinancePostingRules />,
-      help: <FinanceHelpIcon page="A2b" />,
+      help: financeHelp.A2b,
     },
     {
       key: 'period',
@@ -64,7 +64,7 @@ export default function OverviewPage() {
         defaultMessage: '会计期间',
       }),
       content: <FinancePeriod />,
-      help: <FinanceHelpIcon page="A4" />,
+      help: financeHelp.A4,
     },
     {
       key: 'ledger',
@@ -74,6 +74,7 @@ export default function OverviewPage() {
         defaultMessage: '高级运行设置',
       }),
       content: <SettingsForm path="/finance/settings" />,
+      help: '调整自动记账的运行参数。保存前请核对对后续凭证处理的影响。',
     },
   ].filter(({ allowed }) => allowed);
   const current = sections.find(({ key }) => key === setting) ?? sections[0];
@@ -90,6 +91,7 @@ export default function OverviewPage() {
       <ConfigurationPage
         parent={overview}
         title={configuration}
+        help={current.help}
         returnTo={canViewRecords ? link() : undefined}
       >
         <nav aria-label={configuration} style={{ marginBottom: 12 }}>
@@ -108,7 +110,6 @@ export default function OverviewPage() {
                 {label}
               </Link>
             ))}
-            {current.help}
           </Space>
         </nav>
         {current.content}
@@ -158,42 +159,42 @@ function OverviewRecords({
   const hasDifference =
     !!data && (!data.balanced || data.unreconciledCount > 0);
 
-  const detailGrid1 = useSearchableLocalGrid<
+  const currencyColumns: TableColumnsType<
     NonNullable<FinOverviewDto['currencyTotals']>[number]
-  >({
-    ariaLabel: '币种资金汇总',
-    rowData: data?.currencyTotals,
-    keywordFields: ['currency'],
-    pagination: false,
-    getRowId: ({ data }) => String(data.currency),
-    columnDefs: toGridColumns<
-      NonNullable<FinOverviewDto['currencyTotals']>[number]
-    >(
-      [
-        { title: '币种', dataIndex: 'currency' },
-        { title: '今日收款', dataIndex: 'todayIncome' },
-        { title: '今日支出', dataIndex: 'todayExpense' },
-        { title: '可用', dataIndex: 'available' },
-        { title: '冻结', dataIndex: 'frozen' },
-        { title: '预收', dataIndex: 'unearned' },
-        {
-          title: '试算',
-          dataIndex: 'isBalanced',
-          render: (value: boolean) => (value ? '平衡' : '不平衡'),
-        },
-      ],
-      {
-        kinds: {
-          isBalanced: 'boolean',
-          todayIncome: 'decimal',
-          todayExpense: 'decimal',
-          available: 'decimal',
-          frozen: 'decimal',
-          unearned: 'decimal',
-        },
-      },
-    ),
-  });
+  > = [
+    { sorter: localSorter('currency'), title: '币种', dataIndex: 'currency' },
+    {
+      sorter: localSorter('todayIncome', 'decimal'),
+      title: '今日收款',
+      dataIndex: 'todayIncome',
+    },
+    {
+      sorter: localSorter('todayExpense', 'decimal'),
+      title: '今日支出',
+      dataIndex: 'todayExpense',
+    },
+    {
+      sorter: localSorter('available', 'decimal'),
+      title: '可用',
+      dataIndex: 'available',
+    },
+    {
+      sorter: localSorter('frozen', 'decimal'),
+      title: '冻结',
+      dataIndex: 'frozen',
+    },
+    {
+      sorter: localSorter('unearned', 'decimal'),
+      title: '预收',
+      dataIndex: 'unearned',
+    },
+    {
+      sorter: localSorter('isBalanced', 'boolean'),
+      title: '试算',
+      dataIndex: 'isBalanced',
+      render: (value: boolean) => (value ? '平衡' : '不平衡'),
+    },
+  ];
   return (
     <PageContainer
       {...financeHelpHeader('A1', title)}
@@ -289,11 +290,14 @@ function OverviewRecords({
               </ProCard>
               {(data.currencyTotals?.length ?? 0) > 0 && (
                 <ProCard title="按币种" style={{ marginTop: 16 }}>
-                  {detailGrid1.searchBox}
-                  <AgGridReact<
-                    NonNullable<FinOverviewDto['currencyTotals']>[number]
-                  >
-                    {...detailGrid1.gridProps}
+                  <Table<NonNullable<FinOverviewDto['currencyTotals']>[number]>
+                    size="middle"
+                    scroll={{ x: 'max-content' }}
+                    aria-label="币种资金汇总"
+                    rowKey={(data) => String(data.currency)}
+                    columns={currencyColumns}
+                    dataSource={data?.currencyTotals}
+                    pagination={false}
                   />
                 </ProCard>
               )}

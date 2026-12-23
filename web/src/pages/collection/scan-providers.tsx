@@ -1,4 +1,3 @@
-import { AgGridReact } from 'ag-grid-react';
 import {
   Alert,
   Button,
@@ -12,6 +11,8 @@ import {
   Select,
   Space,
   Switch,
+  Table,
+  type TableColumnsType,
   Tag,
   Typography,
 } from 'antd';
@@ -44,7 +45,9 @@ import {
   testScanProviderBalance,
   updateScanProvider,
 } from '@/abp/scanProviders';
-import { toGridColumns, useSearchableLocalGrid } from '@/components/remoteGrid';
+import { localSorter } from '@/components/table/localValues';
+import { useLocalRows } from '@/components/table/useLocalRows';
+
 import { AnkrBalanceAmounts } from './AnkrBalanceCard';
 import { useCredentialProbe } from './useCredentialProbe';
 
@@ -495,137 +498,136 @@ export default function ScanProvidersPage() {
     );
   }
 
-  const detailGrid1 = useSearchableLocalGrid<ScanProviderDto>({
-    ariaLabel: '扫链服务商',
-    rowData: providers,
-    keywordFields: ['provider', 'label', 'keyMasked'],
-    pagination: false,
-    getRowId: ({ data }) => String(data.id),
-    columnDefs: toGridColumns<ScanProviderDto>(
-      [
-        {
-          title: '顺序',
-          dataIndex: 'sortOrder',
-          render: (_, entry) =>
-            providers.findIndex((row) => row.id === entry.id) + 1,
-        },
-        {
-          title: '服务商',
-          dataIndex: 'provider',
-          render: (type: ScanProvider) => providerNames[type],
-        },
-        {
-          title: '备注',
-          dataIndex: 'label',
-          render: (label: string | null) => label || '—',
-        },
-        { title: 'API 密钥', dataIndex: 'keyMasked' },
-        {
-          title: '适用网络',
-          key: 'networks',
-          render: (_, entry) => (
-            <Space wrap>
-              {entry.networks.map(({ networkId }) => (
-                <Tag key={networkId}>
-                  {networks.find(({ id }) => id === networkId)?.name ??
-                    networkId}
-                </Tag>
-              ))}
-            </Space>
-          ),
-        },
-        {
-          title: '状态',
-          dataIndex: 'isEnabled',
-          render: (_, entry) => (
-            <Tag color={entry.isEnabled ? 'success' : 'default'}>
-              {entry.isEnabled ? '已启用' : '已停用'}
+  const providerColumns: TableColumnsType<ScanProviderDto> = [
+    {
+      sorter: localSorter('sortOrder', 'number'),
+      title: '顺序',
+      dataIndex: 'sortOrder',
+      render: (_, entry) =>
+        providers.findIndex((row) => row.id === entry.id) + 1,
+    },
+    {
+      sorter: localSorter('provider'),
+      title: '服务商',
+      dataIndex: 'provider',
+      render: (type: ScanProvider) => providerNames[type],
+    },
+    {
+      sorter: localSorter('label'),
+      title: '备注',
+      dataIndex: 'label',
+      render: (label: string | null) => label || '—',
+    },
+    {
+      sorter: localSorter('keyMasked'),
+      title: 'API 密钥',
+      dataIndex: 'keyMasked',
+    },
+    {
+      title: '适用网络',
+      key: 'networks',
+      render: (_, entry) => (
+        <Space wrap>
+          {entry.networks.map(({ networkId }) => (
+            <Tag key={networkId}>
+              {networks.find(({ id }) => id === networkId)?.name ?? networkId}
             </Tag>
-          ),
-        },
-        {
-          title: '操作',
-          key: 'actions',
-          render: (_, entry) => {
-            const index = providers.findIndex((row) => row.id === entry.id);
-            return (
-              <Space wrap size="small">
-                <Button
-                  type="link"
-                  size="small"
-                  aria-label={`编辑 ${entryName(entry)}`}
-                  disabled={busy}
-                  onClick={() => setEditing(entry)}
-                >
-                  编辑
-                </Button>
-                <Button
-                  type="link"
-                  size="small"
-                  aria-label={`上移 ${entryName(entry)}`}
-                  aria-disabled={busy || index === 0}
-                  className="aria-disabled:opacity-50"
-                  onClick={(event) =>
-                    move(index, index - 1, event.currentTarget)
-                  }
-                >
-                  上移
-                </Button>
-                <Button
-                  type="link"
-                  size="small"
-                  aria-label={`下移 ${entryName(entry)}`}
-                  aria-disabled={busy || index === providers.length - 1}
-                  className="aria-disabled:opacity-50"
-                  onClick={(event) =>
-                    move(index, index + 1, event.currentTarget)
-                  }
-                >
-                  下移
-                </Button>
-                {list?.legacyBalancePending &&
-                  entry.provider === 'ankr' &&
-                  !entry.platformKeyMasked &&
-                  entry.networks.some(
-                    ({ networkId }) => networkId === bscNetwork?.id,
-                  ) && (
-                    <Popconfirm
-                      title={`将原有余额查询凭据关联到 ${entryName(entry)}？`}
-                      onConfirm={() =>
-                        save(
-                          () => claimLegacyScanProviderBalance(entry.id),
-                          '已关联 Ankr 余额凭据',
-                        )
-                      }
-                    >
-                      <Button type="link" size="small" disabled={busy}>
-                        关联旧余额凭据
-                      </Button>
-                    </Popconfirm>
-                  )}
+          ))}
+        </Space>
+      ),
+    },
+    {
+      sorter: localSorter('isEnabled', 'boolean'),
+      title: '状态',
+      dataIndex: 'isEnabled',
+      render: (_, entry) => (
+        <Tag color={entry.isEnabled ? 'success' : 'default'}>
+          {entry.isEnabled ? '已启用' : '已停用'}
+        </Tag>
+      ),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      render: (_, entry) => {
+        const index = providers.findIndex((row) => row.id === entry.id);
+        return (
+          <Space wrap size="small">
+            <Button
+              type="link"
+              size="small"
+              aria-label={`编辑 ${entryName(entry)}`}
+              disabled={busy}
+              onClick={() => setEditing(entry)}
+            >
+              编辑
+            </Button>
+            <Button
+              type="link"
+              size="small"
+              aria-label={`上移 ${entryName(entry)}`}
+              aria-disabled={busy || index === 0}
+              className="aria-disabled:opacity-50"
+              onClick={(event) => move(index, index - 1, event.currentTarget)}
+            >
+              上移
+            </Button>
+            <Button
+              type="link"
+              size="small"
+              aria-label={`下移 ${entryName(entry)}`}
+              aria-disabled={busy || index === providers.length - 1}
+              className="aria-disabled:opacity-50"
+              onClick={(event) => move(index, index + 1, event.currentTarget)}
+            >
+              下移
+            </Button>
+            {list?.legacyBalancePending &&
+              entry.provider === 'ankr' &&
+              !entry.platformKeyMasked &&
+              entry.networks.some(
+                ({ networkId }) => networkId === bscNetwork?.id,
+              ) && (
                 <Popconfirm
-                  title={`删除 ${entryName(entry)}？`}
+                  title={`将原有余额查询凭据关联到 ${entryName(entry)}？`}
                   onConfirm={() =>
-                    save(() => deleteScanProvider(entry.id), '扫链服务商已删除')
+                    save(
+                      () => claimLegacyScanProviderBalance(entry.id),
+                      '已关联 Ankr 余额凭据',
+                    )
                   }
                 >
-                  <Button
-                    danger
-                    type="link"
-                    size="small"
-                    aria-label={`删除 ${entryName(entry)}`}
-                    disabled={busy}
-                  >
-                    删除
+                  <Button type="link" size="small" disabled={busy}>
+                    关联旧余额凭据
                   </Button>
                 </Popconfirm>
-              </Space>
-            );
-          },
-        },
-      ],
-      { kinds: { sortOrder: 'number', isEnabled: 'boolean' } },
-    ),
+              )}
+            <Popconfirm
+              title={`删除 ${entryName(entry)}？`}
+              onConfirm={() =>
+                save(() => deleteScanProvider(entry.id), '扫链服务商已删除')
+              }
+            >
+              <Button
+                danger
+                type="link"
+                size="small"
+                aria-label={`删除 ${entryName(entry)}`}
+                disabled={busy}
+              >
+                删除
+              </Button>
+            </Popconfirm>
+          </Space>
+        );
+      },
+    },
+  ];
+  const providerList = useLocalRows<ScanProviderDto>(providers, {
+    name: '扫链服务商',
+    columns: providerColumns,
+    kinds: { sortOrder: 'number', isEnabled: 'boolean' },
+    keywordFields: ['provider', 'label', 'keyMasked'],
   });
   return (
     <Card
@@ -667,15 +669,23 @@ export default function ScanProvidersPage() {
           showIcon
           type="error"
           title={error}
-          action={<Button onClick={load}>刷新</Button>}
+          action={<Button onClick={load}>重试加载</Button>}
           style={{ marginBlockEnd: 12 }}
         />
       )}
       <div role="status" className="sr-only">
         {notice}
       </div>
-      {detailGrid1.searchBox}
-      <AgGridReact<ScanProviderDto> {...detailGrid1.gridProps} />
+      <div className="admin-table-toolbar">{providerList.searchBox}</div>
+      <Table<ScanProviderDto>
+        size="middle"
+        scroll={{ x: 'max-content' }}
+        aria-label="扫链服务商"
+        rowKey="id"
+        columns={providerColumns}
+        dataSource={providerList.dataSource}
+        pagination={false}
+      />
       <Drawer
         title={
           editing ? `编辑 ${providerNames[editing.provider]}` : '添加扫链服务商'

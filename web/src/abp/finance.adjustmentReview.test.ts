@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  deleteAdjust,
   getAdjust,
   getAdjustmentClient,
   getVoucher,
+  reopenAdjust,
+  reverseAdjust,
   submitAdjust,
+  updateAdjust,
 } from './finance';
 import { STORAGE_KEYS } from './storageKeys';
 
@@ -44,24 +48,24 @@ describe('演示账簿调账使用会话身份和授权', () => {
     });
   });
 
+  async function createPending() {
+    const created = await getAdjustmentClient(
+      session('owner', 'Create'),
+    ).create(draft);
+    expect(created).toMatchObject({
+      applicantId: 'owner',
+      applicantName: '审核员 owner',
+    });
+    await submitAdjust(created.id);
+    return created.id;
+  }
+
   describe.each(['Approve', 'Reject'] as const)('%s', (action) => {
     async function review(user: string, permissions: string[], id: string) {
       const client = getAdjustmentClient(session(user, ...permissions));
       return action === 'Approve'
         ? client.approve(id)
         : client.reject(id, ' 账目待核实 ');
-    }
-
-    async function createPending() {
-      const created = await getAdjustmentClient(
-        session('owner', 'Create'),
-      ).create(draft);
-      expect(created).toMatchObject({
-        applicantId: 'owner',
-        applicantName: '审核员 owner',
-      });
-      await submitAdjust(created.id);
-      return created.id;
     }
 
     it.each([
@@ -128,6 +132,63 @@ describe('演示账簿调账使用会话身份和授权', () => {
     ).rejects.toMatchObject({
       response: { status: 400 },
       info: { code: 'Finance:Adjust:RejectReasonRequired' },
+    });
+  });
+
+  it.each([
+    ['修改', (id: string) => updateAdjust(id, { amount: 99 })],
+    ['删除', deleteAdjust],
+    ['重复提交', submitAdjust],
+    ['红冲', reverseAdjust],
+    [
+      '重新编辑',
+      (id: string) => reopenAdjust(id, { id: 'owner', canCreate: true }),
+    ],
+  ] as const)('待审核单据禁止%s，原状态及金额保持不变', async (_, action) => {
+    const id = await createPending();
+    await expect(action(id)).rejects.toMatchObject({
+      response: { status: 400 },
+      info: { code: 'Finance:Adjust:InvalidStatus' },
+    });
+    expect(await getAdjust(id)).toMatchObject({
+      status: 'Pending',
+      amount: 12,
+    });
+  });
+
+  it('驳回后只允许仍有创建权的原制单人重开，重新提交保留驳回意见', async () => {
+    const id = await createPending();
+    await getAdjustmentClient(session('reviewer', 'Reject')).reject(
+      id,
+      '补附件',
+    );
+    await expect(
+      reopenAdjust(id, { id: 'owner', canCreate: false }),
+    ).rejects.toMatchObject({
+      response: { status: 403 },
+      info: { code: 'Finance:Adjust:CreateDenied' },
+    });
+    await expect(
+      reopenAdjust(id, { id: 'other', canCreate: true }),
+    ).rejects.toMatchObject({
+      response: { status: 403 },
+      info: { code: 'Finance:Adjust:ReopenDenied' },
+    });
+    expect(
+      await reopenAdjust(id, { id: 'owner', canCreate: true }),
+    ).toMatchObject({ status: 'Draft' });
+    expect(await submitAdjust(id)).toMatchObject({
+      status: 'Pending',
+      rejectReason: '补附件',
+    });
+  });
+
+  it('已过账单据仅能红冲一次', async () => {
+    const id = await createPending();
+    await getAdjustmentClient(session('reviewer', 'Approve')).approve(id);
+    expect(await reverseAdjust(id)).toMatchObject({ status: 'Reversed' });
+    await expect(reverseAdjust(id)).rejects.toMatchObject({
+      info: { code: 'Finance:Adjust:InvalidStatus' },
     });
   });
 });
