@@ -1,8 +1,5 @@
-import { type GridQuery, postGridQuery } from './gridQuery';
-/**
- * 通知管理 API，对齐 INotificationManagementAppService。
- */
 import { request } from '@umijs/max';
+import { type GridQuery, postGridQuery } from './gridQuery';
 
 const path = '/api/app/notification-management';
 
@@ -16,11 +13,12 @@ export interface NotificationListItem {
   completionTime: string | null;
   failureReason: string | null;
   creationTime: string;
+  retryForNotificationId: string | null;
   retryCount: number;
   finalSuccess: boolean | null;
 }
 
-export interface NotificationAttempt {
+interface NotificationAttempt {
   id: string;
   success: boolean | null;
   completionTime: string | null;
@@ -29,7 +27,6 @@ export interface NotificationAttempt {
 }
 
 export interface NotificationDetail extends NotificationListItem {
-  retryForNotificationId: string | null;
   notificationInfoProperties: Record<string, unknown> | null;
   attempts: NotificationAttempt[];
 }
@@ -49,6 +46,11 @@ export interface NotificationBroadcast {
   completionTime: string | null;
 }
 
+export type NotificationSession = {
+  expectedUserId: string;
+  expectedTenantId: string | null;
+};
+
 export interface BroadcastInput {
   targetType: string;
   targetId?: string;
@@ -59,61 +61,79 @@ export interface BroadcastInput {
   smsProperties?: Record<string, unknown>;
 }
 
-export async function getNotifications(params: {
-  current?: number;
-  pageSize?: number;
-  notificationMethod?: string;
-  success?: boolean;
-  pendingOnly?: boolean;
-  userName?: string;
-  creationTimeStart?: string;
-  creationTimeEnd?: string;
-  includeRetries?: boolean;
-}) {
-  const maxResultCount = params.pageSize ?? 10;
-  const skipCount = ((params.current ?? 1) - 1) * maxResultCount;
-  return request<{ items: NotificationListItem[]; totalCount: number }>(path, {
-    params: {
-      SkipCount: skipCount,
-      MaxResultCount: maxResultCount,
-      NotificationMethod: params.notificationMethod || undefined,
-      Success: params.success,
-      PendingOnly: params.pendingOnly,
-      UserName: params.userName || undefined,
-      CreationTimeStart: params.creationTimeStart,
-      CreationTimeEnd: params.creationTimeEnd,
-      IncludeRetries: params.includeRetries,
-    },
-  });
-}
-
 export async function getNotificationDetail(id: string) {
   return request<NotificationDetail>(`${path}/${id}`);
 }
 
-export async function retryNotification(id: string) {
-  return request<void>(`${path}/${id}/retry`, { method: 'POST' });
+export async function retryNotification(
+  id: string,
+  session: NotificationSession,
+) {
+  return request<void>(`${path}/${id}/retry`, {
+    method: 'POST',
+    ...session,
+    showRequestError: true,
+  });
 }
 
-export async function broadcastNotification(data: BroadcastInput) {
-  return request<string>(`${path}/broadcast`, { method: 'POST', data });
+export function previewAudience(
+  data: {
+    targetType: string;
+    targetId?: string | null;
+    userIds?: string[] | null;
+  },
+  session: NotificationSession,
+  signal: AbortSignal,
+) {
+  return request<{
+    tenantId: string | null;
+    tenantName: string | null;
+    count: number;
+  }>(`${path}/preview-audience`, {
+    method: 'POST',
+    data,
+    ...session,
+    showRequestError: true,
+    signal,
+  });
 }
 
-export async function sendNotificationToUsers(data: {
-  userIds: string[];
-  notificationMethods: string[];
-  title: string;
-  body: string;
-  smsText?: string;
-  smsProperties?: Record<string, unknown>;
-  /** 宿主发往租户用户时显式传入（ABP CurrentTenant.Change）；有 `__tenant` 头时可省略 */
-  tenantId?: string;
-}) {
-  return request<void>(`${path}/send-to-users`, { method: 'POST', data });
+export async function broadcastNotification(
+  data: BroadcastInput,
+  session: NotificationSession,
+) {
+  return request<string>(`${path}/broadcast`, {
+    method: 'POST',
+    data,
+    ...session,
+    showRequestError: true,
+  });
 }
 
-export async function getBroadcast(id: string) {
-  return request<NotificationBroadcast>(`${path}/${id}/broadcast`);
+export async function sendNotificationToUsers(
+  data: {
+    userIds: string[];
+    notificationMethods: string[];
+    title: string;
+    body: string;
+    smsText?: string;
+    smsProperties?: Record<string, unknown>;
+    tenantId?: string;
+  },
+  session: NotificationSession,
+) {
+  return request<void>(`${path}/send-to-users`, {
+    method: 'POST',
+    data,
+    ...session,
+    showRequestError: true,
+  });
+}
+
+export async function getBroadcast(id: string, session: NotificationSession) {
+  return request<NotificationBroadcast>(`${path}/${id}/broadcast`, {
+    ...session,
+  });
 }
 
 export function queryNotifications(

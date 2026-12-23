@@ -13,10 +13,6 @@ export type TextTemplate = {
   isSandboxed: boolean;
 };
 
-export function getTextTemplates(filter?: string) {
-  return request<TextTemplate[]>(path, { params: { Filter: filter } });
-}
-
 export function getTextTemplateContent(name: string, cultureName?: string) {
   return request<TextTemplate>(`${path}/content`, {
     params: { Name: name, CultureName: cultureName },

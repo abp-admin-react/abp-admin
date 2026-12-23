@@ -132,14 +132,13 @@ export const orderAndPaymentSettings = [
   ...thirdPartyPaymentChannels,
 ] as const;
 
-export const dedicatedSettingGroupNames = new Set([
+const dedicatedSettingGroupNames = new Set([
   'Web3',
   ...Object.values(dedicatedSettingPages).flatMap((page) =>
     page.panels.map((panel) => panel.groupName),
   ),
 ]);
 
-// 租户菜单来自各自的套餐快照。保留原有通用配置入口，宿主使用专用设置页。
 export const tenantGeneralSettingGroupNames = new Set(['Ordering', 'Finance']);
 
 const dedicatedPanels = Object.values(dedicatedSettingPages).flatMap(
@@ -162,7 +161,6 @@ export function getUnclaimedChannelSettings(group: API.SettingGroup) {
   return settingInfos?.length ? { ...group, settingInfos } : undefined;
 }
 
-/** 保留服务端字段名和元数据，按页面白名单收窄表单提交、重置范围。 */
 export function selectSettingGroup(
   groups: API.SettingGroup[],
   panel: SettingPanelDefinition,

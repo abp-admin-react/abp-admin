@@ -9,17 +9,11 @@ import {
 } from '@/services/fileManagement';
 import { parseAllowedExtensions } from './utils';
 
-/** 文件行：FileInfoDto + 后端下发的缩略图 URL（仅图片且生成完成时存在） */
 export type FileRow = API.FileInfoDto & { thumbnailUrl?: string };
 
-/**
- * 文件操作集合（下载/预览/重命名/删除/移动/上传预校验）与对应的 message 提示。
- * 组件只管装配，文案与交互语义集中在这里，便于统一走 intl。
- */
 export function useFileActions(canDownload: boolean) {
   const { message } = App.useApp();
   const intl = useIntl();
-  // 原图预览（点击缩略图打开；先用缩略图秒开，拿到下载凭证后替换成原图）
   const [previewSrc, setPreviewSrc] = useState<string | undefined>();
   const previewRequest = useRef(0);
   const closePreview = () => {
@@ -27,7 +21,6 @@ export function useFileActions(canDownload: boolean) {
     setPreviewSrc(undefined);
   };
 
-  // 两步下载：先拿 downloadUrl（EasyAbp 5.x 已把 token 拼进 URL），再开新窗口下载
   const handleDownload = useCallback(
     async (record: API.FileInfoDto) => {
       if (!record.id) return;
@@ -39,8 +32,6 @@ export function useFileActions(canDownload: boolean) {
           );
           return;
         }
-        // downloadUrl 指向后端签发的外部文件地址（非同源相对路径）：noopener/noreferrer
-        // 防止目标页拿到 window.opener 反向操纵本页
         window.open(info.downloadUrl, '_blank', 'noopener,noreferrer');
       } catch {
         message.error(
@@ -51,7 +42,6 @@ export function useFileActions(canDownload: boolean) {
     [intl, message],
   );
 
-  // 点击缩略图：先以缩略图打开预览弹窗，同时取原图下载凭证，拿到后切换成原图
   const handlePreview = useCallback(
     async (record: FileRow) => {
       if (!record.id || !record.thumbnailUrl) return;
@@ -60,13 +50,11 @@ export function useFileActions(canDownload: boolean) {
       if (!canDownload) return;
       try {
         const info = await getDownloadInfo(record.id);
-        // EasyAbp 5.x 的 downloadUrl 自带 ?token=，不能再拼一次（重复参数会绑定成数组导致校验失败）
+        // 外部约束：EasyAbp 5.x 返回的 downloadUrl 已含 token。修改风险：再次拼接会将参数绑定成数组，导致下载校验失败。
         if (request === previewRequest.current && info.downloadUrl) {
           setPreviewSrc(info.downloadUrl);
         }
-      } catch {
-        // 拿不到原图凭证时保留缩略图预览
-      }
+      } catch {}
     },
     [canDownload],
   );
@@ -96,14 +84,12 @@ export function useFileActions(canDownload: boolean) {
       newFileName: string,
     ) => {
       if (!record.id) return;
-      // NewFileName 是 [Required]，不改名也必须传当前文件名
       await moveFile(record.id, newParentId, newFileName);
       message.success(intl.formatMessage({ id: 'pages.files.move.success' }));
     },
     [intl, message],
   );
 
-  // 上传前预校验：大小 + 扩展名
   const buildBeforeUpload = useCallback(
     (config?: API.PublicFileContainerConfiguration) =>
       (file: File): boolean => {

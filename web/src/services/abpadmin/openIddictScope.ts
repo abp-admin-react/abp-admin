@@ -1,10 +1,6 @@
-// @ts-ignore
-/* eslint-disable */
 import { request } from "@umijs/max";
 
-/** 此处后端没有提供注释 GET /api/app/open-iddict-scope */
 export async function getApiAppOpenIddictScope(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppOpenIddictScopeParams,
   options?: { [key: string]: any }
 ) {
@@ -20,7 +16,6 @@ export async function getApiAppOpenIddictScope(
   );
 }
 
-/** 此处后端没有提供注释 POST /api/app/open-iddict-scope */
 export async function postApiAppOpenIddictScope(
   body: API.CreateOpenIddictScopeDto,
   options?: { [key: string]: any }
@@ -35,9 +30,7 @@ export async function postApiAppOpenIddictScope(
   });
 }
 
-/** 此处后端没有提供注释 PUT /api/app/open-iddict-scope/${param0} */
 export async function putApiAppOpenIddictScopeId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiAppOpenIddictScopeIdParams,
   body: API.UpdateOpenIddictScopeDto,
   options?: { [key: string]: any }
@@ -57,9 +50,7 @@ export async function putApiAppOpenIddictScopeId(
   );
 }
 
-/** 此处后端没有提供注释 DELETE /api/app/open-iddict-scope/${param0} */
 export async function deleteApiAppOpenIddictScopeId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.deleteApiAppOpenIddictScopeIdParams,
   options?: { [key: string]: any }
 ) {

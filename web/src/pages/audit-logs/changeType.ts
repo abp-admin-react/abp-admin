@@ -1,4 +1,3 @@
-/** 实体变更类型（EntityChange.ChangeType）→ 展示文案的唯一出处。 */
 const CHANGE_TYPE_TEXT: Record<number, string> = {
   0: '新增',
   1: '修改',

@@ -1,13 +1,18 @@
 import { postGridQuery } from '@/abp/gridQuery';
 
 vi.mock('@/abp/gridQuery', () => ({ postGridQuery: vi.fn() }));
-vi.mock('ag-grid-react', () => import('@/../tests/gridTestDouble'));
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import * as service from './service';
+import * as service from '@/abp/dataDictionary';
 
 const allAccess = {
   canViewDataDictionary: true,
@@ -17,12 +22,12 @@ const allAccess = {
 };
 let mockAccess: Partial<typeof allAccess> = allAccess;
 
-// Mock 服务层：页面不直接依赖生成客户端，mock 这一层即可
-vi.mock('./service', async () => {
-  const actual = await vi.importActual<typeof import('./service')>('./service');
+vi.mock('@/abp/dataDictionary', async () => {
+  const actual = await vi.importActual<typeof import('@/abp/dataDictionary')>(
+    '@/abp/dataDictionary',
+  );
   return {
     ...actual,
-    getDataDictionaries: vi.fn(),
     getDataDictionaryByCode: vi.fn(),
     createDataDictionary: vi.fn(),
     deleteDataDictionary: vi.fn(),
@@ -32,7 +37,6 @@ vi.mock('./service', async () => {
 
 vi.mock('@umijs/max', () => ({
   useAccess: () => mockAccess,
-  // 字典标签色白名单来自 initialState（application-configuration 下发，见组件内注释）
   useModel: () => ({
     initialState: {
       dataDictionaryTagTypes: [
@@ -46,28 +50,6 @@ vi.mock('@umijs/max', () => ({
     },
   }),
 }));
-
-// Mock ProComponents：ProTable 真正执行 request 并渲染可点击的行；
-// EditableProTable 渲染传入的完整 items。其余保留语义化 testid。
-vi.mock('@ant-design/pro-components', async () => {
-  const _React = await import('react');
-  return {
-    PageContainer: ({ children }: any) => (
-      <div data-testid="page-container">{children}</div>
-    ),
-    ProCard: ({ children }: any) => (
-      <div data-testid="pro-card">{children}</div>
-    ),
-    ModalForm: ({ children, title, trigger }: any) => (
-      <div data-testid="modal-form" data-title={title}>
-        {trigger}
-        {children}
-      </div>
-    ),
-    ProFormText: ({ label }: any) => <input aria-label={label} />,
-    ProFormTextArea: ({ label }: any) => <textarea aria-label={label} />,
-  };
-});
 
 const genderDict = {
   id: 'dict-1',
@@ -95,7 +77,6 @@ const renderPage = async () => {
   const { default: Page } = await import('./index');
   return render(
     <QueryClientProvider client={queryClient}>
-      {/* App.useApp() 需要 antd App 上下文，否则 message 是空对象 */}
       <AntdApp>
         <Page />
       </AntdApp>
@@ -111,7 +92,6 @@ describe('DataDictionaryPage', () => {
       items: [genderDict, customDict],
       totalCount: 2,
     } as never);
-    // 按 code 分流两个夹具：Gender=静态字典（项不可删、编码不可改），CustomerLevel=非静态
     vi.mocked(service.getDataDictionaryByCode).mockImplementation(
       (code: string) =>
         Promise.resolve(
@@ -144,7 +124,21 @@ describe('DataDictionaryPage', () => {
               },
         ) as never,
     );
-    vi.mocked(service.saveDataDictionaryItems).mockResolvedValue({} as never);
+    vi.mocked(service.saveDataDictionaryItems).mockImplementation(
+      async (code, { displayText, description, items }) => ({
+        code,
+        displayText,
+        description: description ?? null,
+        isStatic: code === 'Gender',
+        items: items.map((item, order) => ({
+          ...item,
+          description: item.description ?? null,
+          tagType: item.tagType ?? null,
+          isStatic: code === 'Gender',
+          order,
+        })),
+      }),
+    );
   });
 
   it('挂载即请求字典列表', async () => {
@@ -163,7 +157,7 @@ describe('DataDictionaryPage', () => {
     await renderPage();
 
     const columns = await screen.findAllByRole('columnheader');
-    const titles = columns.map((c) => c.getAttribute('aria-label'));
+    const titles = columns.map((c) => c.textContent?.trim());
     expect(titles).toContain('编码');
     expect(titles).toContain('显示名');
     expect(titles).toContain('静态');
@@ -188,6 +182,89 @@ describe('DataDictionaryPage', () => {
     expect(await screen.findByRole('cell', { name: 'Male' })).toBeTruthy();
   });
 
+  it('在筛选结果中编辑只改变该项，保存仍含隐藏项的原顺序与展示元数据', async () => {
+    await renderPage();
+    fireEvent.click(await screen.findByRole('cell', { name: 'Gender' }));
+    await screen.findByRole('cell', { name: 'Male' });
+    const search = screen.getByLabelText('搜索字典项');
+    fireEvent.change(search, { target: { value: 'Unknown' } });
+    fireEvent.keyDown(search, { key: 'Enter', keyCode: 13 });
+    expect(screen.queryByRole('cell', { name: 'Male' })).toBeNull();
+    const row = screen.getByRole('cell', { name: 'Unknown' }).closest('tr');
+    if (!row) throw new Error('未找到选中字典项');
+    fireEvent.click(within(row).getByRole('button', { name: /编\s*辑/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('显示名'), {
+      target: { value: '未设置' },
+    });
+    const form = dialog.querySelector('form');
+    if (!form) throw new Error('缺少字典项表单');
+    fireEvent.submit(form);
+    await screen.findByRole('cell', { name: '未设置' });
+    vi.mocked(service.saveDataDictionaryItems).mockResolvedValueOnce({
+      code: 'Gender',
+      displayText: '性别',
+      description: null,
+      isStatic: true,
+      items: [
+        {
+          code: 'Unknown',
+          displayText: '服务端确认值',
+          order: 0,
+          isStatic: true,
+          description: null,
+          tagType: null,
+        },
+        {
+          code: 'Male',
+          displayText: '男',
+          order: 1,
+          isStatic: true,
+          description: null,
+          tagType: 'blue',
+        },
+      ],
+    });
+    fireEvent.click(screen.getByText('保存全部字典项'));
+    await waitFor(() =>
+      expect(service.saveDataDictionaryItems).toHaveBeenCalledWith(
+        'Gender',
+        expect.objectContaining({
+          items: [
+            expect.objectContaining({ code: 'Unknown', displayText: '未设置' }),
+            expect.objectContaining({
+              code: 'Male',
+              displayText: '男',
+              tagType: 'blue',
+            }),
+          ],
+        }),
+      ),
+    );
+    await screen.findByText('已保存');
+    expect(
+      await screen.findByRole('cell', { name: '服务端确认值' }),
+    ).toBeInTheDocument();
+    expect(postGridQuery).toHaveBeenCalledOnce();
+    expect(service.getDataDictionaryByCode).toHaveBeenCalledTimes(2);
+  });
+
+  it('点击其他字典的编辑不切换右侧草稿', async () => {
+    await renderPage();
+    fireEvent.click(await screen.findByRole('cell', { name: 'Gender' }));
+    await screen.findByRole('cell', { name: 'Male' });
+    const row = screen
+      .getByRole('cell', { name: 'CustomerLevel' })
+      .closest('tr');
+    if (!row) throw new Error('未找到字典行');
+    fireEvent.click(within(row).getByRole('button', { name: /编\s*辑/ }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(
+      'CustomerLevel',
+    );
+    expect(screen.getByRole('cell', { name: 'Male' })).toBeInTheDocument();
+    expect(service.getDataDictionaryByCode).toHaveBeenCalledOnce();
+  });
+
   it('保存是单端点原子提交：显示信息 + 完整 items + 展示元数据一次 PUT', async () => {
     await renderPage();
 
@@ -197,7 +274,6 @@ describe('DataDictionaryPage', () => {
     fireEvent.click(screen.getByText('保存全部字典项'));
 
     await waitFor(() => {
-      // 原子保存：同一后端工作单元提交，替代"模块 UpdateAsync + items-meta"两次调用
       expect(service.saveDataDictionaryItems).toHaveBeenCalledWith(
         'CustomerLevel',
         expect.objectContaining({
@@ -221,8 +297,6 @@ describe('DataDictionaryPage', () => {
     fireEvent.click(await screen.findByRole('cell', { name: 'CustomerLevel' }));
     await screen.findByRole('cell', { name: 'VIP' });
 
-    // 服务端整单拒绝（编码重复/静态结构锁/非法 tagType）：错误必须可见，
-    // 吞掉异常时弹窗只是转一下 spinner，用户不知道保存没发生
     vi.mocked(service.saveDataDictionaryItems).mockRejectedValueOnce(
       new Error('编码不能重复'),
     );

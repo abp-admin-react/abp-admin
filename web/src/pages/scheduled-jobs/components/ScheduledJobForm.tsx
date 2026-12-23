@@ -6,14 +6,13 @@ import {
   ProFormTextArea,
 } from '@ant-design/pro-components';
 import { Form } from 'antd';
-import React from 'react';
-import type { JobTypeOption, ScheduledJob } from '../service';
+import type React from 'react';
+import type { JobTypeOption, ScheduledJob } from '@/abp/scheduledJobs';
 import CronInput from './CronInput';
 
 interface ScheduledJobFormProps {
   title: string;
   trigger: React.ReactElement;
-  /** 作业类型下拉数据：由页面加载一次后下发。本页每行渲染一个表单实例，若各自拉取会放大成 N+1 请求。 */
   jobTypes: JobTypeOption[];
   initialValues?: Partial<ScheduledJob>;
   onFinish: (values: {
@@ -26,12 +25,6 @@ interface ScheduledJobFormProps {
   }) => Promise<boolean>;
 }
 
-/**
- * 新建/编辑定时作业的表单。
- * - 作业类型下拉数据（jobTypes）由页面加载一次后经 props 下发，本组件不自取；
- * - 编辑态（initialValues.id 存在）时 jobType 选择器禁用：handler 绑定是作业的标识，改绑等于换成另一个作业；
- * - onFinish 由页面注入，返回 true 时 ModalForm 自动关窗，本组件随后 resetFields。
- */
 const ScheduledJobForm: React.FC<ScheduledJobFormProps> = ({
   title,
   trigger,
@@ -80,7 +73,12 @@ const ScheduledJobForm: React.FC<ScheduledJobFormProps> = ({
         <CronInput />
       </Form.Item>
       <ProFormSwitch name="isEnabled" label="启用" />
-      <ProFormTextArea name="description" label="描述" />
+      <ProFormTextArea
+        name="description"
+        label="备注"
+        placeholder="说明作业的用途、处理范围和需要留意的结果"
+        fieldProps={{ maxLength: 512, rows: 2 }}
+      />
       <ProFormTextArea
         name="payload"
         label="参数（JSON，可选）"

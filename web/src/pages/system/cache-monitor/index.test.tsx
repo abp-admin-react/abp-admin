@@ -1,18 +1,18 @@
-vi.mock('ag-grid-react', () => import('@/../tests/gridTestDouble'));
 vi.mock('@/abp/gridQuery', () => ({
-  postGridQuery: (url: string, input: unknown) => mockGetCacheKeys(url, input),
+  postGridQuery: (url: string, input: unknown, signal: AbortSignal) =>
+    mockGetCacheKeys(url, input, signal),
 }));
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 import type React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-/**
- * 缓存监控页的交互契约（server-monitor 测试同一套路）：挂载自动扫第一页的口径
- * （恰好一次、带默认过滤词、memory/连接失败不扫）、infoError 告警渲染、
- * 刷新按钮清表重扫。SCAN 分页协议（合成游标）由后端测试钉住，这里只钉前端触发面。
- */
 
 let mockAccess = { canManageCache: true };
 
@@ -29,15 +29,15 @@ const mockRefreshCacheKey = vi.fn();
 vi.mock('@/abp/proModules', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/abp/proModules')>()),
   getCacheMonitorInfo: (...args: unknown[]) => mockGetCacheMonitorInfo(...args),
-  getCacheKeys: (...args: unknown[]) => mockGetCacheKeys(...args),
   getCacheValue: (...args: unknown[]) => mockGetCacheValue(...args),
   deleteCacheKey: vi.fn(),
   updateCacheValue: (...args: unknown[]) => mockUpdateCacheValue(...args),
   refreshCacheKey: (...args: unknown[]) => mockRefreshCacheKey(...args),
 }));
 
-vi.mock('@ant-design/pro-components', () => ({
-  PageContainer: ({ children }: any) => <div>{children}</div>,
+vi.mock('@ant-design/pro-components', async (original) => ({
+  ...(await original<typeof import('@ant-design/pro-components')>()),
+  PageContainer: ({ children }: { children: React.ReactNode }) => children,
 }));
 
 import CacheMonitorPage from './index';
@@ -62,6 +62,7 @@ function renderPage() {
 describe('CacheMonitorPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockGetCacheValue.mockReset();
     mockAccess = { canManageCache: true };
     mockGetCacheKeys.mockResolvedValue({ items: [], totalCount: 1 });
   });
@@ -74,12 +75,40 @@ describe('CacheMonitorPage', () => {
     await waitFor(() => {
       expect(mockGetCacheKeys).toHaveBeenCalledTimes(1);
     });
-    // 默认过滤词 c:（对齐输入框种子的 keyPrefix || 'c:'）；口径漂移（漏传 prefix
-    // 变 [ct]:** 全量）会让"继续扫描"混入租户键——这里钉住首页口径
     expect(mockGetCacheKeys).toHaveBeenCalledWith(
       '/api/app/cache-monitor/query?prefix=c%3A',
       expect.objectContaining({ skipCount: 0, maxResultCount: 20 }),
+      expect.any(AbortSignal),
     );
+  });
+
+  it('切换扫描前缀取消先前请求，迟到的旧键不会覆盖新列表', async () => {
+    mockGetCacheMonitorInfo.mockResolvedValue(redisInfo);
+    const page = (key: string) => ({
+      items: [{ key, type: 'string', sizeBytes: 12, ttlSeconds: 60 }],
+      totalCount: 1,
+    });
+    let release = () => {};
+    mockGetCacheKeys
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve(page('c:old'));
+          }),
+      )
+      .mockResolvedValueOnce(page('t:new'));
+    renderPage();
+    await waitFor(() => expect(mockGetCacheKeys).toHaveBeenCalledOnce());
+    const signal = mockGetCacheKeys.mock.calls[0][2] as AbortSignal;
+    const prefix = screen.getByLabelText('缓存键扫描范围');
+    fireEvent.change(prefix, { target: { value: 't:' } });
+    fireEvent.keyDown(prefix, { key: 'Enter', keyCode: 13 });
+    await screen.findByText('t:new');
+    expect(signal.aborted).toBe(true);
+    await act(async () => release());
+    expect(mockGetCacheKeys).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('c:old')).toBeNull();
+    expect(screen.getByText('t:new')).toBeInTheDocument();
   });
 
   it('配置了隔离前缀时默认过滤词是 keyPrefix（89b0e9 的头号特性：默认只列本应用键）', async () => {
@@ -93,11 +122,10 @@ describe('CacheMonitorPage', () => {
     await waitFor(() => {
       expect(mockGetCacheKeys).toHaveBeenCalledTimes(1);
     });
-    // 种子若退化为恒定 'c:'，共享 Redis 部署会默认列出别家应用的键（服务端守卫兜底
-    // 不返回，但口径本身必须钉住：默认只看本应用）
     expect(mockGetCacheKeys).toHaveBeenCalledWith(
       '/api/app/cache-monitor/query?prefix=AbpAdmin%3A',
       expect.objectContaining({ skipCount: 0, maxResultCount: 20 }),
+      expect.any(AbortSignal),
     );
   });
 
@@ -114,17 +142,39 @@ describe('CacheMonitorPage', () => {
     expect(mockGetCacheKeys).not.toHaveBeenCalled();
   });
 
-  it('连接失败（connectionError）时不自动扫描——红色告警已说明状况', async () => {
-    mockGetCacheMonitorInfo.mockResolvedValue({
-      ...redisInfo,
-      connectionError: 'It was not possible to connect',
-    });
+  it('连接失败时不自动扫描，重试连接后只扫一次默认范围', async () => {
+    mockGetCacheMonitorInfo
+      .mockResolvedValueOnce({
+        ...redisInfo,
+        connectionError: 'It was not possible to connect',
+      })
+      .mockResolvedValue(redisInfo);
 
     renderPage();
-    await waitFor(() => {
-      expect(mockGetCacheMonitorInfo).toHaveBeenCalled();
-    });
+    await screen.findByText('Redis 连接失败');
+    expect(screen.queryByLabelText('缓存键扫描范围')).toBeNull();
     expect(mockGetCacheKeys).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '重试连接' }));
+    await waitFor(() => expect(mockGetCacheKeys).toHaveBeenCalledOnce());
+    expect(screen.queryByText('Redis 连接失败')).toBeNull();
+  });
+
+  it('概览首次读取失败仍可重试，恢复后采用应用隔离前缀', async () => {
+    mockGetCacheMonitorInfo
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({
+        ...redisInfo,
+        keyPrefix: 'AbpAdmin:',
+      });
+    renderPage();
+    await screen.findByText('加载缓存信息失败');
+    expect(mockGetCacheKeys).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '重试连接' }));
+    await waitFor(() => expect(mockGetCacheKeys).toHaveBeenCalledOnce());
+    expect(mockGetCacheKeys.mock.calls[0][0]).toBe(
+      '/api/app/cache-monitor/query?prefix=AbpAdmin%3A',
+    );
+    expect(screen.queryByText('加载缓存信息失败')).toBeNull();
   });
 
   it('infoError 渲染为"连接正常"的降级告警，不显示误报的连接失败', async () => {
@@ -144,7 +194,7 @@ describe('CacheMonitorPage', () => {
     expect(screen.queryByText('Redis 连接失败')).not.toBeInTheDocument();
   });
 
-  it('刷新按钮：重新拉概览并按当前输入框的词重扫首页（清表后的"空表"不该像丢数据）', async () => {
+  it('扫描同时读取概览，同一前缀重扫首页，不提供重复的刷新按钮', async () => {
     mockGetCacheMonitorInfo.mockResolvedValue(redisInfo);
     mockGetCacheKeys.mockResolvedValue({
       items: [{ key: 'c:demo', type: 'hash', sizeBytes: 1, ttlSeconds: null }],
@@ -156,17 +206,54 @@ describe('CacheMonitorPage', () => {
       expect(mockGetCacheKeys).toHaveBeenCalledTimes(1);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '刷 新' }));
+    expect(screen.queryByRole('button', { name: /刷\s*新/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /扫\s*描/ }));
 
     await waitFor(() => {
       expect(mockGetCacheMonitorInfo).toHaveBeenCalledTimes(2);
       expect(mockGetCacheKeys).toHaveBeenCalledTimes(2);
     });
-    // 刷新重扫沿用当前输入框的词（默认种子 c:），保持与首页同一口径
     expect(mockGetCacheKeys).toHaveBeenLastCalledWith(
       '/api/app/cache-monitor/query?prefix=c%3A',
       expect.objectContaining({ skipCount: 0, maxResultCount: 20 }),
+      expect.any(AbortSignal),
     );
+    expect(mockRefreshCacheKey).not.toHaveBeenCalled();
+  });
+
+  it('默认只读键摘要，快速切换不会把旧响应写到新键的编辑框', async () => {
+    const keys = [
+      'c:VeryLongSharedCachePrefix:target-one',
+      'c:VeryLongSharedCachePrefix:target-two',
+    ];
+    mockGetCacheMonitorInfo.mockResolvedValue(redisInfo);
+    mockGetCacheKeys.mockResolvedValue({
+      items: keys.map((key) => ({ key, type: 'string' })),
+      totalCount: 2,
+    });
+    const slow = Promise.withResolvers<{ content: string; type: string }>();
+    mockGetCacheValue
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce({ type: 'string', content: 'new data' });
+    renderPage();
+    const open = await screen.findAllByText('查看');
+    expect(mockGetCacheValue).not.toHaveBeenCalled();
+    expect(screen.queryByText('删除')).toBeNull();
+    expect(screen.getByTitle(keys[1])).toHaveTextContent(/….*target-two/);
+    fireEvent.click(open[0]);
+    fireEvent.click(
+      await screen.findByRole('button', { name: /关\s*闭|close/i }),
+    );
+    fireEvent.click(open[1]);
+    await screen.findByText('new data', { selector: 'pre' });
+    await act(async () =>
+      slow.resolve({ content: 'old data', type: 'string' }),
+    );
+    expect(screen.queryByText('old data', { selector: 'pre' })).toBeNull();
+    expect(screen.getByText(keys[1])).toBeInTheDocument();
+    fireEvent.click(screen.getByText('写值 / 改期'));
+    expect(screen.getByDisplayValue('new data')).toBeInTheDocument();
+    expect(mockUpdateCacheValue).not.toHaveBeenCalled();
   });
 
   it('写值：hash 键预填 data 字段原文，写值请求携带编辑后的值与过期输入', async () => {
@@ -197,10 +284,9 @@ describe('CacheMonitorPage', () => {
       expect(mockGetCacheKeys).toHaveBeenCalledTimes(1);
     });
 
-    // 行内操作是无 href 的 <a>（无 link role），按文本定位
     fireEvent.click(screen.getByText('查看'));
 
-    // 抽屉内的管理区：预填的 data 字段原文可编辑（搜索框也是 textbox，用占位符定位）
+    fireEvent.click(await screen.findByText('写值 / 改期'));
     const textarea = await screen.findByPlaceholderText(
       '未能预填（非 RedisCache 条目或值超限），请粘贴完整值',
     );
@@ -218,7 +304,6 @@ describe('CacheMonitorPage', () => {
       absoluteExpirationSeconds: undefined,
       slidingExpirationSeconds: undefined,
     });
-    // 不传过期 = 沿用既有元数据，改期接口不应被误调
     expect(mockRefreshCacheKey).not.toHaveBeenCalled();
   });
 });

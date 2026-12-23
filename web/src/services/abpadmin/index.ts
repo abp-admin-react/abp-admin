@@ -1,7 +1,3 @@
-// @ts-ignore
-/* eslint-disable */
-// API 更新时间：
-// API 唯一标识：
 import * as abpApiDefinition from "./abpApiDefinition";
 import * as abpApplicationConfiguration from "./abpApplicationConfiguration";
 import * as abpApplicationLocalization from "./abpApplicationLocalization";
@@ -42,7 +38,6 @@ import * as profile from "./profile";
 import * as profileAvatar from "./profileAvatar";
 import * as role from "./role";
 import * as roleDataScope from "./roleDataScope";
-import * as scheduledJob from "./scheduledJob";
 import * as securityLog from "./securityLog";
 import * as tenant from "./tenant";
 import * as tenantPackage from "./tenantPackage";
@@ -91,7 +86,6 @@ export default {
   profileAvatar,
   role,
   roleDataScope,
-  scheduledJob,
   securityLog,
   tenant,
   tenantPackage,

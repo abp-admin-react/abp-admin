@@ -1,15 +1,11 @@
 import { FolderOpenOutlined } from '@ant-design/icons';
 import { useIntl } from '@umijs/max';
 import { Button, Tree } from 'antd';
-import React, { useCallback, useEffect, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { getFileList } from '@/services/fileManagement';
-import type { DirNode } from './utils';
-import { toDirNode, updateTreeData } from './utils';
+import { type DirNode, toDirNode, updateTreeData } from './utils';
 
-/**
- * 左侧目录树面板：根目录一次加载 + 逐节点懒加载，选中/回根交给父级。
- * （files 页拆分自 index.tsx，见 docs/refactor/advisor/files.md 问题 7）
- */
 const DirectoryTreePanel: React.FC<{
   currentDirId: string | undefined;
   onSelect: (dirId: string | undefined, dirName: string) => void;
@@ -18,14 +14,14 @@ const DirectoryTreePanel: React.FC<{
   const [treeData, setTreeData] = useState<DirNode[]>([]);
   const rootLabel = intl.formatMessage({ id: 'pages.files.rootDir' });
 
-  // 加载根目录
   useEffect(() => {
     getFileList({ directoryOnly: true, maxResultCount: 1000 })
-      .then((res) => setTreeData((res.items || []).map(toDirNode)))
+      .then((res) =>
+        setTreeData((res.items || []).map((item) => toDirNode(item))),
+      )
       .catch(() => undefined);
   }, []);
 
-  // 目录树懒加载
   const onLoadData = useCallback((node: DirNode): Promise<void> => {
     if (node.children && node.children.length > 0) {
       return Promise.resolve();
@@ -36,7 +32,9 @@ const DirectoryTreePanel: React.FC<{
       maxResultCount: 1000,
     })
       .then((res) => {
-        const children = (res.items || []).map(toDirNode);
+        const children = (res.items || []).map((item) =>
+          toDirNode(item, node.path),
+        );
         setTreeData((origin) => updateTreeData(origin, node.key, children));
       })
       .catch(() => undefined);
@@ -54,10 +52,12 @@ const DirectoryTreePanel: React.FC<{
         titleRender={(node) => <span>{node.title as React.ReactNode}</span>}
         onSelect={(keys, info) => {
           if (keys.length === 0) {
-            // 点空白处回根目录
             onSelect(undefined, rootLabel);
           } else {
-            onSelect(String(keys[0]), String(info.node.title || ''));
+            onSelect(
+              String(keys[0]),
+              info.node.path || String(info.node.title || ''),
+            );
           }
         }}
       />

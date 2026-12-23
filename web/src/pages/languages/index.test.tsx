@@ -1,13 +1,10 @@
-import { postGridQuery } from '@/abp/gridQuery';
-
-vi.mock('@/abp/gridQuery', () => ({ postGridQuery: vi.fn() }));
-vi.mock('ag-grid-react', () => import('@/../tests/gridTestDouble'));
-
 import { render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { postGridQuery } from '@/abp/gridQuery';
+import Page from './index';
 
-// T2.2 验收：覆盖「列表渲染与无权限时按钮隐藏」。
-// 权限可变的 mock：默认有管理权限，单个用例可覆盖
+vi.mock('@/abp/gridQuery', () => ({ postGridQuery: vi.fn() }));
+
 let mockAccess: Record<string, boolean> = {
   canManageLanguages: true,
   canCreateLanguages: true,
@@ -31,8 +28,8 @@ vi.mock('@/abp/localizationAdmin', async (importOriginal) => ({
   setDefaultLanguage: vi.fn(),
 }));
 
-// Mock ProComponents：保留语义化 testid，便于断言
-vi.mock('@ant-design/pro-components', () => ({
+vi.mock('@ant-design/pro-components', async (original) => ({
+  ...(await original<typeof import('@ant-design/pro-components')>()),
   PageContainer: ({ children }: any) => (
     <div data-testid="page-container">{children}</div>
   ),
@@ -49,6 +46,7 @@ vi.mock('@ant-design/pro-components', () => ({
 }));
 
 const mockLanguages = {
+  totalCount: 2,
   items: [
     {
       id: 'lang-1',
@@ -77,35 +75,27 @@ describe('LanguagesPage', () => {
       canCreateLanguages: true,
       canChangeDefaultLanguage: true,
     };
-    vi.mocked(postGridQuery).mockResolvedValue(mockLanguages as never);
+    vi.mocked(postGridQuery).mockResolvedValue(mockLanguages);
   });
 
   it('挂载即请求语言列表', async () => {
-    const { default: Page } = await import('./index');
     render(<Page />);
 
     await waitFor(() => {
-      expect(postGridQuery).toHaveBeenCalled();
+      expect(postGridQuery).toHaveBeenCalledTimes(1);
     });
   });
 
-  it('渲染规格要求的列', async () => {
-    const { default: Page } = await import('./index');
+  it('首屏合并语言代码并展示启用及默认状态', async () => {
     render(<Page />);
 
+    await screen.findByRole('row', { name: /Chinese.*zh-Hans.*启用.*默认/ });
     const columns = await screen.findAllByRole('columnheader');
-    const titles = columns.map((c) => c.getAttribute('aria-label'));
-    expect(titles).toContain('显示名');
-    expect(titles).toContain('Culture Name');
-    expect(titles).toContain('UI Culture Name');
-    expect(titles).toContain('旗标');
-    expect(titles).toContain('状态');
-    expect(titles).toContain('默认');
-    expect(titles).toContain('操作');
+    const titles = columns.map((c) => c.textContent?.trim());
+    expect(titles).toEqual(['语言', '状态', '默认', '操作']);
   });
 
   it('有管理权限时显示「新增语言」按钮', async () => {
-    const { default: Page } = await import('./index');
     render(<Page />);
 
     expect(await screen.findByText('新增语言')).toBeTruthy();
@@ -113,7 +103,6 @@ describe('LanguagesPage', () => {
 
   it('只有列表权限时隐藏「新增语言」', async () => {
     mockAccess = { canManageLanguages: true };
-    const { default: Page } = await import('./index');
     render(<Page />);
 
     await screen.findByRole('searchbox');

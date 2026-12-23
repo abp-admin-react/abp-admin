@@ -1,20 +1,20 @@
 import { useIntl } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
 import {
   App,
   Button,
   DatePicker,
   Form,
-  Button as GridButton,
-  Space as GridControls,
   InputNumber,
   Modal,
   Popconfirm,
   Space,
+  Table,
+  type TableColumnsType,
   Typography,
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
-import React, { useCallback, useEffect, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   createFileShare,
   deleteFileShare,
@@ -22,9 +22,9 @@ import {
   getAnonymousShareUrl,
   getFileShares,
 } from '@/abp/fileShare';
-import { toGridColumns, useSearchableLocalGrid } from '@/components/remoteGrid';
+import { localSorter } from '@/components/table/localValues';
+import { useLocalRows } from '@/components/table/useLocalRows';
 
-/** 后端 FileShareLinkConsts：相对现在最多 30 天 */
 const MAX_EXPIRE_DAYS = 30;
 
 type ShareFormValues = {
@@ -32,11 +32,6 @@ type ShareFormValues = {
   maxDownloads?: number;
 };
 
-/**
- * 「分享」操作：创建表单（过期时间 ≤30 天、次数 ≥1 可选）+ 该文件已有分享列表（撤销）。
- * 后端与 API 封装本就支持（expireTime/maxDownloads/getFileShares/deleteFileShare），
- * 此前 UI 只能创建「默认 7 天、创建即复制、无法撤销」的链接（问题 9）。
- */
 const ShareAction: React.FC<{
   file: API.FileInfoDto;
   onShared?: () => void;
@@ -74,7 +69,7 @@ const ShareAction: React.FC<{
     try {
       values = await form.validateFields();
     } catch {
-      return; // 校验失败：错误已落在字段内，不向外抛（onFinish 不会捕获 rejection）
+      return;
     }
     setSubmitting(true);
     try {
@@ -91,8 +86,6 @@ const ShareAction: React.FC<{
           intl.formatMessage({ id: 'pages.files.share.copied' }, { url }),
         );
       } catch {
-        // 剪贴板不可用（非安全上下文等）时退化为提示框内展示
-        // （modal 实例与 App.useApp() 的 message 同源，消费 ConfigProvider 上下文）
         modal.success({
           content: url,
           title: intl.formatMessage({
@@ -102,9 +95,7 @@ const ShareAction: React.FC<{
       }
       await loadShares();
       onShared?.();
-    } catch {
-      // 创建失败：错误由全局 errorHandler 统一提示，弹窗与表单值保留供重试
-    } finally {
+    } catch {} finally {
       setSubmitting(false);
     }
   }, [file.id, form, intl, loadShares, message, modal, onShared]);
@@ -118,7 +109,6 @@ const ShareAction: React.FC<{
         );
         await loadShares();
       } catch {
-        // 错误由全局 errorHandler 统一提示（Popconfirm 的 onConfirm 不会捕获 rejection）
       }
     },
     [intl, loadShares, message],
@@ -131,70 +121,66 @@ const ShareAction: React.FC<{
     );
   }, []);
 
-  const shareGrid = useSearchableLocalGrid<FileShareLinkDto>({
-    columnDefs: toGridColumns<FileShareLinkDto>(
-      [
-        {
-          title: intl.formatMessage({
-            id: 'pages.files.share.expiresAt',
-          }),
-          dataIndex: 'expireTime',
-          render: (value: string) => dayjs(value).format('YYYY-MM-DD HH:mm'),
-        },
-        {
-          title: intl.formatMessage({
-            id: 'pages.files.share.downloads',
-          }),
-          dataIndex: 'downloadCount',
-          width: 110,
-          render: (_, record) =>
-            record.maxDownloads == null
-              ? intl.formatMessage(
-                  { id: 'pages.files.share.downloadsCount' },
-                  { count: record.downloadCount },
-                )
-              : intl.formatMessage(
-                  { id: 'pages.files.share.downloadsCountWithMax' },
-                  {
-                    count: record.downloadCount,
-                    max: record.maxDownloads,
-                  },
-                ),
-        },
-        {
-          title: intl.formatMessage({
-            id: 'pages.files.columns.actions',
-          }),
-          width: 90,
-          render: (_, record) => (
-            <Popconfirm
-              title={intl.formatMessage({
-                id: 'pages.files.share.revokeConfirm',
-              })}
-              onConfirm={() => handleRevoke(record.id)}
-            >
-              <a style={{ color: '#ff4d4f' }}>
-                {intl.formatMessage({ id: 'pages.files.share.revoke' })}
-              </a>
-            </Popconfirm>
-          ),
-        },
-      ],
-      { pro: false, kinds: { downloadCount: 'number', expireTime: 'date' } },
-    ),
-    ariaLabel: '文件分享',
-    getRowId: ({ data }) => String(data.id),
-    pageSize: 10,
-    rowData: shares,
-    pagination: false,
+  const shareColumns: TableColumnsType<FileShareLinkDto> = [
+    {
+      sorter: localSorter('expireTime', 'date'),
+      title: intl.formatMessage({
+        id: 'pages.files.share.expiresAt',
+      }),
+      dataIndex: 'expireTime',
+      render: (value: string) => dayjs(value).format('YYYY-MM-DD HH:mm'),
+    },
+    {
+      sorter: localSorter('downloadCount', 'number'),
+      title: intl.formatMessage({
+        id: 'pages.files.share.downloads',
+      }),
+      dataIndex: 'downloadCount',
+      width: 110,
+      render: (_, record) =>
+        record.maxDownloads == null
+          ? intl.formatMessage(
+              { id: 'pages.files.share.downloadsCount' },
+              { count: record.downloadCount },
+            )
+          : intl.formatMessage(
+              { id: 'pages.files.share.downloadsCountWithMax' },
+              {
+                count: record.downloadCount,
+                max: record.maxDownloads,
+              },
+            ),
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.files.columns.actions',
+      }),
+      width: 90,
+      render: (_, record) => (
+        <Popconfirm
+          title={intl.formatMessage({
+            id: 'pages.files.share.revokeConfirm',
+          })}
+          onConfirm={() => handleRevoke(record.id)}
+        >
+          <Button type="link" size="small" style={{ paddingInline: 0 }} danger>
+            {intl.formatMessage({ id: 'pages.files.share.revoke' })}
+          </Button>
+        </Popconfirm>
+      ),
+    },
+  ];
+  const shareGrid = useLocalRows<FileShareLinkDto>(shares, {
+    name: '文件分享',
     keywordFields: ['downloadCount', 'expireTime'],
+    recordId: file.id,
   });
 
   return (
     <>
-      <a onClick={() => setOpen(true)}>
+      <Button type="link" size="small" onClick={() => setOpen(true)}>
         {intl.formatMessage({ id: 'pages.files.actions.share' })}
-      </a>
+      </Button>
       <Modal
         title={intl.formatMessage(
           { id: 'pages.files.share.title' },
@@ -214,8 +200,6 @@ const ShareAction: React.FC<{
               rules={[
                 { required: true },
                 {
-                  // disabledDate 只能约束到「当天」，允许选到 now+30d 当天的 23:59:59，
-                  // 而后端上界是提交时刻的精确 now+30d——提交前按后端口径校验，错误落在字段内
                   validator: (_, value?: Dayjs) =>
                     value?.isAfter(dayjs().add(MAX_EXPIRE_DAYS, 'day'))
                       ? Promise.reject(
@@ -260,15 +244,16 @@ const ShareAction: React.FC<{
               {intl.formatMessage({ id: 'pages.files.share.existing' })}
             </Typography.Title>
 
-            <GridControls wrap style={{ marginBottom: 8 }}>
-              {shareGrid.searchBox}
-              {shareGrid.hasFilters && (
-                <GridButton onClick={shareGrid.clearFilters}>
-                  清空筛选
-                </GridButton>
-              )}
-            </GridControls>
-            <AgGridReact<FileShareLinkDto> {...shareGrid.gridProps} />
+            <div className="admin-table-toolbar">{shareGrid.searchBox}</div>
+            <Table<FileShareLinkDto>
+              size="middle"
+              scroll={{ x: 'max-content' }}
+              aria-label="文件分享"
+              rowKey="id"
+              columns={shareColumns}
+              dataSource={shareGrid.dataSource}
+              pagination={false}
+            />
           </>
         )}
       </Modal>

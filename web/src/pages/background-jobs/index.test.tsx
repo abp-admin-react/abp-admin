@@ -1,11 +1,9 @@
 import { postGridQuery } from '@/abp/gridQuery';
 
 vi.mock('@/abp/gridQuery', () => ({ postGridQuery: vi.fn() }));
-vi.mock('ag-grid-react', () => import('@/../tests/gridTestDouble'));
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
-import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { retryBackgroundJob } from '@/abp/proModules';
 import BackgroundJobsPage from './index';
@@ -14,12 +12,12 @@ let rights: Record<string, boolean> = {};
 vi.mock('@umijs/max', () => ({ useAccess: () => rights }));
 vi.mock('@/abp/proModules', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/abp/proModules')>()),
-  getBackgroundJobs: vi.fn(),
   retryBackgroundJob: vi.fn(),
   abandonBackgroundJob: vi.fn(),
   deleteBackgroundJob: vi.fn(),
 }));
-vi.mock('@ant-design/pro-components', () => ({
+vi.mock('@ant-design/pro-components', async (original) => ({
+  ...(await original<typeof import('@ant-design/pro-components')>()),
   PageContainer: ({ children }: any) => <div>{children}</div>,
 }));
 describe('后台任务操作权限', () => {

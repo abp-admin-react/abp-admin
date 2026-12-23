@@ -1,10 +1,6 @@
-// @ts-ignore
-/* eslint-disable */
 import { request } from "@umijs/max";
 
-/** 此处后端没有提供注释 DELETE /api/app/identity-user-delegation/${param0} */
 export async function deleteApiAppIdentityUserDelegationId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.deleteApiAppIdentityUserDelegationIdParams,
   options?: { [key: string]: any }
 ) {
@@ -16,9 +12,7 @@ export async function deleteApiAppIdentityUserDelegationId(
   });
 }
 
-/** 此处后端没有提供注释 POST /api/app/identity-user-delegation/${param0}/start */
 export async function postApiAppIdentityUserDelegationIdStart(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.postApiAppIdentityUserDelegationIdStartParams,
   options?: { [key: string]: any }
 ) {
@@ -33,7 +27,6 @@ export async function postApiAppIdentityUserDelegationIdStart(
   );
 }
 
-/** 此处后端没有提供注释 POST /api/app/identity-user-delegation/delegate */
 export async function postApiAppIdentityUserDelegationDelegate(
   body: API.CreateUserDelegationInput,
   options?: { [key: string]: any }
@@ -51,7 +44,6 @@ export async function postApiAppIdentityUserDelegationDelegate(
   );
 }
 
-/** 此处后端没有提供注释 GET /api/app/identity-user-delegation/delegated-to-me */
 export async function getApiAppIdentityUserDelegationDelegatedToMe(options?: {
   [key: string]: any;
 }) {
@@ -64,7 +56,6 @@ export async function getApiAppIdentityUserDelegationDelegatedToMe(options?: {
   );
 }
 
-/** 此处后端没有提供注释 GET /api/app/identity-user-delegation/delegated-to-others */
 export async function getApiAppIdentityUserDelegationDelegatedToOthers(options?: {
   [key: string]: any;
 }) {

@@ -1,8 +1,5 @@
-// @ts-ignore
-/* eslint-disable */
 import { request } from "@umijs/max";
 
-/** 此处后端没有提供注释 GET /api/setting-management/timezone */
 export async function getApiSettingManagementTimezone(options?: {
   [key: string]: any;
 }) {
@@ -12,9 +9,7 @@ export async function getApiSettingManagementTimezone(options?: {
   });
 }
 
-/** 此处后端没有提供注释 POST /api/setting-management/timezone */
 export async function postApiSettingManagementTimezone(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.postApiSettingManagementTimezoneParams,
   options?: { [key: string]: any }
 ) {
@@ -27,7 +22,6 @@ export async function postApiSettingManagementTimezone(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/setting-management/timezone/timezones */
 export async function getApiSettingManagementTimezoneTimezones(options?: {
   [key: string]: any;
 }) {

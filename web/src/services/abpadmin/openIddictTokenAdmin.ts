@@ -1,10 +1,6 @@
-// @ts-ignore
-/* eslint-disable */
 import { request } from "@umijs/max";
 
-/** 此处后端没有提供注释 POST /api/app/open-iddict-token-admin/${param0}/revoke-authorization */
 export async function postApiAppOpenIddictTokenAdminIdRevokeAuthorization(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.postApiAppOpenIddictTokenAdminIdRevokeAuthorizationParams,
   options?: { [key: string]: any }
 ) {
@@ -19,9 +15,7 @@ export async function postApiAppOpenIddictTokenAdminIdRevokeAuthorization(
   );
 }
 
-/** 此处后端没有提供注释 POST /api/app/open-iddict-token-admin/${param0}/revoke-token */
 export async function postApiAppOpenIddictTokenAdminIdRevokeToken(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.postApiAppOpenIddictTokenAdminIdRevokeTokenParams,
   options?: { [key: string]: any }
 ) {
@@ -36,9 +30,7 @@ export async function postApiAppOpenIddictTokenAdminIdRevokeToken(
   );
 }
 
-/** 此处后端没有提供注释 GET /api/app/open-iddict-token-admin/authorizations */
 export async function getApiAppOpenIddictTokenAdminAuthorizations(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppOpenIddictTokenAdminAuthorizationsParams,
   options?: { [key: string]: any }
 ) {
@@ -71,7 +63,6 @@ export async function postApiAppOpenIddictTokenAdminPrune(options?: {
 
 /** 吊销某用户全部令牌与授权（等效强制其在所有客户端重新登录并重新授权）。 POST /api/app/open-iddict-token-admin/revoke-by-subject */
 export async function postApiAppOpenIddictTokenAdminRevokeBySubject(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.postApiAppOpenIddictTokenAdminRevokeBySubjectParams,
   options?: { [key: string]: any }
 ) {
@@ -84,9 +75,7 @@ export async function postApiAppOpenIddictTokenAdminRevokeBySubject(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/app/open-iddict-token-admin/tokens */
 export async function getApiAppOpenIddictTokenAdminTokens(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppOpenIddictTokenAdminTokensParams,
   options?: { [key: string]: any }
 ) {

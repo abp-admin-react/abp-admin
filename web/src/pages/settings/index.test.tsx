@@ -84,7 +84,11 @@ describe('设置页简化', () => {
     expect(screen.getByRole('button', { name: '保存时区' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /重\s*置|Reset/ })).toBeNull();
     timezone.unmount();
+    mocks.getSettingGroups.mockResolvedValue([{ groupName: 'Account' }]);
     renderPage();
+    expect(await screen.findByRole('link', { name: '登录策略' })).toHaveAttribute(
+      'href', '/administration/identity/security-logs?settings=policy',
+    );
     expect(screen.getByRole('link', { name: '默认时区' })).toHaveAttribute(
       'href', '/administration/localization/languages?settings=timezone',
     );

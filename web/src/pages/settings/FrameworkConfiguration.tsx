@@ -13,7 +13,6 @@ import {
   TimezoneSettingsPanel,
 } from './StandardSettingPanels';
 
-const accountPanels = [{ groupName: 'Account' }];
 const tenantPanels = [{ groupName: 'Saas' }];
 const auditPanels = [{ groupName: 'Audit' }];
 const smsPanels = [{ groupName: 'Sms', title: '短信' }];
@@ -22,19 +21,33 @@ const legacyNotificationPanels = [
   ...smsPanels,
 ];
 
-type ConfigurationOwner =
-  | 'login'
-  | 'tenant'
-  | 'audit'
-  | 'notification'
-  | 'timezone';
+type ConfigurationOwner = 'tenant' | 'audit' | 'notification' | 'timezone';
 
 const owners = {
-  login: { parent: '登录安全日志', title: '登录策略', section: 'policy' },
-  tenant: { parent: '租户管理', title: '租户策略', section: 'policy' },
-  audit: { parent: '接口审计日志', title: '保留策略', section: 'retention' },
-  notification: { parent: '通知管理', title: '发送渠道', section: 'channels' },
-  timezone: { parent: '语言与区域', title: '默认时区', section: 'timezone' },
+  tenant: {
+    parent: '租户管理',
+    title: '租户策略',
+    section: 'policy',
+    help: '设置平台统一的租户管理规则。单个租户的功能和菜单请在租户列表中调整。',
+  },
+  audit: {
+    parent: '接口审计日志',
+    title: '保留策略',
+    section: 'retention',
+    help: '设置审计日志的保留期限。缩短期限前请确认历史记录是否仍需留存。',
+  },
+  notification: {
+    parent: '通知管理',
+    title: '发送渠道',
+    section: 'channels',
+    help: '配置通知的发送方式和服务商参数。发送结果可在通知管理中查询。',
+  },
+  timezone: {
+    parent: '语言与区域',
+    title: '默认时区',
+    section: 'timezone',
+    help: '设置系统默认时区，统一没有单独指定时区时的时间显示。',
+  },
 };
 
 export default function FrameworkConfiguration({
@@ -48,14 +61,12 @@ export default function FrameworkConfiguration({
   const { setting, link } = useConfigurationLocation();
   const definition = owners[owner];
   const canConfigure = {
-    login: access.canManageSettings,
     tenant: access.canManageTenantPolicy,
     audit: access.canManageSettings,
     notification: access.canManageNotificationChannels,
     timezone: access.canManageTimezone,
   }[owner];
   const canViewRecords = {
-    login: access.canManageSecurityLogs,
     tenant: access.canManageTenants,
     audit: access.canManageAuditLogs,
     notification: access.canManageNotifications,
@@ -67,19 +78,29 @@ export default function FrameworkConfiguration({
       <ConfigurationPage
         parent={definition.parent}
         title={definition.title}
+        help={definition.help}
         returnTo={canViewRecords ? link() : undefined}
       >
         <ProCard>
-          {owner === 'login' && <ChannelSettingsContent panels={accountPanels} />}
-          {owner === 'tenant' && <ChannelSettingsContent panels={tenantPanels} />}
+          {owner === 'tenant' && (
+            <ChannelSettingsContent panels={tenantPanels} />
+          )}
           {owner === 'audit' && <ChannelSettingsContent panels={auditPanels} />}
           {owner === 'timezone' && <TimezoneSettingsPanel />}
           {owner === 'notification' && (
-            <Space orientation="vertical" size="large" style={{ width: '100%' }}>
+            <Space
+              orientation="vertical"
+              size="large"
+              style={{ width: '100%' }}
+            >
               {access.canManageEmailing && <EmailSettingsPanel />}
               {access.canManageSettings && (
                 <ChannelSettingsContent
-                  panels={access.canManageEmailing ? smsPanels : legacyNotificationPanels}
+                  panels={
+                    access.canManageEmailing
+                      ? smsPanels
+                      : legacyNotificationPanels
+                  }
                 />
               )}
             </Space>
@@ -91,7 +112,9 @@ export default function FrameworkConfiguration({
 
   return children(
     canConfigure ? (
-      <ConfigurationLink to={link(definition.section)}>{definition.title}</ConfigurationLink>
+      <ConfigurationLink to={link(definition.section)}>
+        {definition.title}
+      </ConfigurationLink>
     ) : undefined,
   );
 }

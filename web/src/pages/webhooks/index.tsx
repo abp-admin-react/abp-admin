@@ -1,6 +1,9 @@
-import { PageContainer, type ProColumns } from '@ant-design/pro-components';
-import { useAccess } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
+import {
+  PageContainer,
+  type ProColumns,
+  ProTable,
+} from '@ant-design/pro-components';
+import { Link, useAccess, useSearchParams } from '@umijs/max';
 import {
   App,
   Button,
@@ -12,7 +15,7 @@ import {
   Tabs,
   Tag,
 } from 'antd';
-import React, { useState } from 'react';
+import { useState } from 'react';
 import {
   createWebhookSubscription,
   deleteWebhookSendRecord,
@@ -24,20 +27,16 @@ import {
   type WebhookSendRecord,
   type WebhookSubscription,
 } from '@/abp/webhooks';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+import { isNotFound } from '@/requestErrorConfig';
 
-/**
- * Webhook 管理：Tab1 订阅 CRUD（密钥写后不回显，留空=保持）；
- * Tab2 发送记录（终态查看 + 重发/删除）。重发以记录内负载重新入队交付作业。
- */
-const WebhooksPage: React.FC = () => {
+function WebhooksPage({ tab, source }: { tab: string; source: string }) {
+  const [, setParams] = useSearchParams();
   const access = useAccess();
   const { message } = App.useApp();
 
   const [subModalOpen, setSubModalOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [editingSub, setEditingSub] = useState<WebhookSubscription | null>(
     null,
   );
@@ -74,6 +73,7 @@ const WebhooksPage: React.FC = () => {
   };
 
   const submitSub = async () => {
+    if (saving) return;
     const events = subForm.events
       .split(',')
       .map((e) => e.trim())
@@ -86,6 +86,7 @@ const WebhooksPage: React.FC = () => {
       message.warning('地址、事件（逗号分隔）为必填；新建时密钥必填');
       return;
     }
+    setSaving(true);
     try {
       if (editingSub) {
         await updateWebhookSubscription(editingSub.id, {
@@ -108,37 +109,56 @@ const WebhooksPage: React.FC = () => {
       }
       setSubModalOpen(false);
       subscriptions.refresh();
-    } catch {
-      // 服务端拒绝（重名事件等）由全局 errorHandler 呈现，保持弹窗打开
+    } catch (error) {
+      if (isNotFound(error)) {
+        if (editingSub) {
+          message.warning('订阅不存在或已删除，正在刷新列表');
+          setSubModalOpen(false);
+          subscriptions.refresh();
+        } else {
+          message.error('当前服务无法创建订阅');
+        }
+      }
+    } finally {
+      setSaving(false);
     }
   };
 
   const subscriptionColumns: ProColumns<WebhookSubscription>[] = [
     {
+      sorter: true,
       title: '地址',
       dataIndex: 'webhookUri',
       ellipsis: true,
       copyable: true,
     },
     {
+      sorter: true,
       title: '事件',
       dataIndex: 'events',
       ellipsis: true,
       render: (_, record) => record.events.join('、'),
     },
     {
+      sorter: true,
       title: '状态',
       dataIndex: 'isActive',
       width: 80,
       render: (_, record) =>
         record.isActive ? <Tag color="green">启用</Tag> : <Tag>暂停</Tag>,
     },
-    { title: '描述', dataIndex: 'description', ellipsis: true },
+    { sorter: true, title: '描述', dataIndex: 'description', ellipsis: true },
     {
+      fixed: 'right' as const,
       title: '操作',
-      width: 130,
+      width: access.canManageWebhookSendRecords ? 210 : 130,
       render: (_, record) => (
         <Space>
+          {access.canManageWebhookSendRecords && (
+            <Link to={`?tab=records&subscriptionId=${record.id}`}>
+              发送记录
+            </Link>
+          )}
           {access.canUpdateWebhookSubscriptions ? (
             <Button
               size="small"
@@ -169,13 +189,16 @@ const WebhooksPage: React.FC = () => {
   ];
 
   const recordColumns: ProColumns<WebhookSendRecord>[] = [
+    { sorter: true, title: '事件', dataIndex: 'eventName', width: 180 },
     {
-      title: '事件',
-      dataIndex: 'eventName',
-      width: 180,
+      sorter: true,
+      title: '负载',
+      dataIndex: 'payload',
+      ellipsis: true,
+      copyable: true,
     },
-    { title: '负载', dataIndex: 'payload', ellipsis: true, copyable: true },
     {
+      sorter: true,
       title: '结果',
       dataIndex: 'succeeded',
       width: 90,
@@ -188,23 +211,31 @@ const WebhooksPage: React.FC = () => {
         ),
     },
     {
+      sorter: true,
       title: '状态码',
       dataIndex: 'responseStatusCode',
       width: 90,
       render: (_, record) => record.responseStatusCode ?? '-',
     },
-    { title: '尝试', dataIndex: 'attemptCount', width: 70 },
+    { sorter: true, title: '尝试', dataIndex: 'attemptCount', width: 70 },
     {
+      sorter: true,
       title: '最后尝试',
       dataIndex: 'lastAttemptTime',
       width: 160,
       valueType: 'dateTime',
     },
     {
+      fixed: 'right' as const,
       title: '操作',
-      width: 130,
+      width: access.canManageWebhooks ? 210 : 130,
       render: (_, record) => (
         <Space>
+          {access.canManageWebhooks && (
+            <Link to={`?subscriptionId=${record.subscriptionId}`}>
+              来源订阅
+            </Link>
+          )}
           {access.canResendWebhookSendRecords ? (
             <Popconfirm
               title="重发此 Webhook？"
@@ -239,34 +270,53 @@ const WebhooksPage: React.FC = () => {
     },
   ];
 
-  const records = useSearchableRemoteGrid<WebhookSendRecord>({
-    columnDefs: toGridColumns<WebhookSendRecord>(recordColumns, {
-      pro: true,
-      kinds: {
-        succeeded: 'boolean',
-        responseStatusCode: 'number',
-        attemptCount: 'number',
-        lastAttemptTime: 'date',
-      },
-    }),
-    getRowId: ({ data }) => data.id,
-    ariaLabel: '发送记录',
-    query: queryWebhookSendRecords,
+  const records = useProQuery<WebhookSendRecord>(queryWebhookSendRecords, {
+    name: '发送记录',
+    remember: true,
+    scope: source || undefined,
+    columns: recordColumns,
+    kinds: {
+      succeeded: 'boolean',
+      responseStatusCode: 'number',
+      attemptCount: 'number',
+      lastAttemptTime: 'date',
+    },
   });
 
-  const subscriptions = useSearchableRemoteGrid<WebhookSubscription>({
-    columnDefs: toGridColumns<WebhookSubscription>(subscriptionColumns, {
-      pro: true,
+  const subscriptions = useProQuery<WebhookSubscription>(
+    queryWebhookSubscriptions,
+    {
+      name: 'Webhook 订阅',
+      remember: true,
+      scope: source || undefined,
+      columns: subscriptionColumns,
       kinds: { isActive: 'boolean' },
-    }),
-    getRowId: ({ data }) => data.id,
-    ariaLabel: 'Webhook 订阅',
-    query: queryWebhookSubscriptions,
-  });
+    },
+  );
 
   return (
     <PageContainer title="事件回调订阅">
+      {source && (
+        <Space wrap style={{ marginBottom: 12 }}>
+          <span>
+            订阅 ID {source}
+            {tab === 'subscriptions' && '（已删除的订阅只保留发送记录）'}
+          </span>
+          <Button
+            type="link"
+            onClick={() => setParams({ tab }, { replace: true })}
+          >
+            查看全部{tab === 'records' ? '发送记录' : '订阅'}
+          </Button>
+        </Space>
+      )}
       <Tabs
+        activeKey={tab}
+        onChange={(next) =>
+          setParams(
+            source ? { tab: next, subscriptionId: source } : { tab: next },
+          )
+        }
         items={[
           ...(access.canManageWebhooks
             ? [
@@ -275,31 +325,20 @@ const WebhooksPage: React.FC = () => {
                   label: '订阅',
                   children: (
                     <>
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          alignItems: 'center',
-                          gap: 8,
-                          marginBottom: 8,
-                        }}
-                      >
-                        {'Webhook 订阅'}
+                      <div className="admin-table-toolbar">
                         {subscriptions.searchBox}
-                        {[
-                          access.canCreateWebhookSubscriptions ? (
-                            <Button
-                              key="create"
-                              type="primary"
-                              onClick={openCreateSub}
-                            >
-                              新建订阅
-                            </Button>
-                          ) : null,
-                        ]}
+                        {access.canCreateWebhookSubscriptions && (
+                          <Button type="primary" onClick={openCreateSub}>
+                            新建订阅
+                          </Button>
+                        )}
                       </div>
-                      <AgGridReact<WebhookSubscription>
-                        {...subscriptions.gridProps}
+                      <ProTable<WebhookSubscription>
+                        {...listDefaults}
+                        columns={subscriptionColumns}
+                        {...subscriptions.queryProps}
+                        aria-label="Webhook 订阅"
+                        rowKey="id"
                       />
                     </>
                   ),
@@ -313,19 +352,17 @@ const WebhooksPage: React.FC = () => {
                   label: '发送记录',
                   children: (
                     <>
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          alignItems: 'center',
-                          gap: 8,
-                          marginBottom: 8,
-                        }}
-                      >
-                        {'发送记录（交付终态）'}
+                      <div className="admin-table-toolbar">
+                        发送记录（交付终态）
                         {records.searchBox}
                       </div>
-                      <AgGridReact<WebhookSendRecord> {...records.gridProps} />
+                      <ProTable<WebhookSendRecord>
+                        {...listDefaults}
+                        columns={recordColumns}
+                        {...records.queryProps}
+                        aria-label="发送记录"
+                        rowKey="id"
+                      />
                     </>
                   ),
                 },
@@ -338,13 +375,20 @@ const WebhooksPage: React.FC = () => {
         title={editingSub ? '编辑订阅' : '新建订阅'}
         open={subModalOpen}
         onOk={submitSub}
-        onCancel={() => setSubModalOpen(false)}
+        confirmLoading={saving}
+        cancelButtonProps={{ disabled: saving }}
+        onCancel={() => {
+          if (!saving) setSubModalOpen(false);
+        }}
+        afterClose={() => setSubForm((prior) => ({ ...prior, secret: '' }))}
         destroyOnHidden
       >
         <Space orientation="vertical" style={{ width: '100%' }} size="middle">
           <div>
             <div style={{ marginBottom: 4 }}>Webhook 地址</div>
             <Input
+              aria-label="Webhook 地址"
+              disabled={saving}
               value={subForm.webhookUri}
               onChange={(e) =>
                 setSubForm((f) => ({ ...f, webhookUri: e.target.value }))
@@ -357,6 +401,8 @@ const WebhooksPage: React.FC = () => {
               {editingSub ? '密钥（留空 = 保持原值）' : 'HMAC 密钥'}
             </div>
             <Input.Password
+              aria-label={editingSub ? '密钥（留空 = 保持原值）' : 'HMAC 密钥'}
+              disabled={saving}
               value={subForm.secret}
               onChange={(e) =>
                 setSubForm((f) => ({ ...f, secret: e.target.value }))
@@ -367,6 +413,8 @@ const WebhooksPage: React.FC = () => {
           <div>
             <div style={{ marginBottom: 4 }}>订阅事件（逗号分隔）</div>
             <Input
+              aria-label="订阅事件（逗号分隔）"
+              disabled={saving}
               value={subForm.events}
               onChange={(e) =>
                 setSubForm((f) => ({ ...f, events: e.target.value }))
@@ -377,6 +425,8 @@ const WebhooksPage: React.FC = () => {
           <div>
             <div style={{ marginBottom: 4 }}>描述</div>
             <Input
+              aria-label="描述"
+              disabled={saving}
               value={subForm.description}
               onChange={(e) =>
                 setSubForm((f) => ({ ...f, description: e.target.value }))
@@ -386,6 +436,8 @@ const WebhooksPage: React.FC = () => {
           <div>
             <span style={{ marginRight: 8 }}>启用</span>
             <Switch
+              aria-label="启用"
+              disabled={saving}
               checked={subForm.isActive}
               onChange={(checked) =>
                 setSubForm((f) => ({ ...f, isActive: checked }))
@@ -396,6 +448,16 @@ const WebhooksPage: React.FC = () => {
       </Modal>
     </PageContainer>
   );
-};
+}
 
-export default WebhooksPage;
+export default function Webhooks() {
+  const [params] = useSearchParams();
+  const access = useAccess();
+  const tab =
+    !access.canManageWebhooks ||
+    (access.canManageWebhookSendRecords && params.get('tab') === 'records')
+      ? 'records'
+      : 'subscriptions';
+  const source = params.get('subscriptionId') || '';
+  return <WebhooksPage key={`${tab}/${source}`} tab={tab} source={source} />;
+}

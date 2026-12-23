@@ -1,8 +1,5 @@
-// @ts-ignore
-/* eslint-disable */
 import { request } from "@umijs/max";
 
-/** 此处后端没有提供注释 GET /api/setting-management/emailing */
 export async function getApiSettingManagementEmailing(options?: {
   [key: string]: any;
 }) {
@@ -12,7 +9,6 @@ export async function getApiSettingManagementEmailing(options?: {
   });
 }
 
-/** 此处后端没有提供注释 POST /api/setting-management/emailing */
 export async function postApiSettingManagementEmailing(
   body: API.UpdateEmailSettingsDto,
   options?: { [key: string]: any }
@@ -27,7 +23,6 @@ export async function postApiSettingManagementEmailing(
   });
 }
 
-/** 此处后端没有提供注释 POST /api/setting-management/emailing/send-test-email */
 export async function postApiSettingManagementEmailingSendTestEmail(
   body: API.SendTestEmailInput,
   options?: { [key: string]: any }

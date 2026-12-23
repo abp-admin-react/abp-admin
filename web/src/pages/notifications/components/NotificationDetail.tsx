@@ -1,8 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, Descriptions, Drawer, Tag, Timeline } from 'antd';
-import React from 'react';
+import { Alert, Button, Descriptions, Drawer, Timeline } from 'antd';
+import type React from 'react';
 import { getNotificationDetail } from '@/abp/notificationManagement';
+import UserNameWithId from '@/components/UserNameWithId';
 import { isNotFound } from '@/requestErrorConfig';
+import StatusTag from './StatusTag';
 
 interface Props {
   id?: string;
@@ -10,18 +12,6 @@ interface Props {
   onClose: () => void;
 }
 
-function statusTag(success?: boolean | null) {
-  if (success === null || success === undefined) {
-    return <Tag color="processing">待发送</Tag>;
-  }
-  return success ? (
-    <Tag color="success">成功</Tag>
-  ) : (
-    <Tag color="error">失败</Tag>
-  );
-}
-
-/** 通知详情抽屉：基本信息 + 正文（ExtraProperties）+ 完整尝试链（T3.5 第 12 步）。 */
 const NotificationDetailDrawer: React.FC<Props> = ({ id, open, onClose }) => {
   const { data, error, isLoading, refetch } = useQuery({
     queryKey: ['notification-management', 'detail', id],
@@ -62,12 +52,14 @@ const NotificationDetailDrawer: React.FC<Props> = ({ id, open, onClose }) => {
               {
                 key: 'user',
                 label: '接收人',
-                children: `${data.userName ?? ''} (${data.userId})`,
+                children: (
+                  <UserNameWithId id={data.userId} name={data.userName} />
+                ),
               },
               {
                 key: 'state',
                 label: '状态',
-                children: statusTag(data.success),
+                children: <StatusTag success={data.success} />,
               },
               {
                 key: 'time',
@@ -94,7 +86,6 @@ const NotificationDetailDrawer: React.FC<Props> = ({ id, open, onClose }) => {
             ]}
           />
           <h4 style={{ marginTop: 16 }}>内容</h4>
-          {/* 正文在 NotificationInfo.ExtraProperties 里（模块没有结构化正文列） */}
           <pre
             style={{
               background: '#f5f5f5',
@@ -115,13 +106,10 @@ const NotificationDetailDrawer: React.FC<Props> = ({ id, open, onClose }) => {
                   : a.success === false
                     ? 'red'
                     : 'blue',
-              // antd v6：items.children 已弃用，改用 items.content（消除控制台弃用告警）。
-              // children 仍兼容渲染、不会丢内容，只是触发告警；
-              // 渲染契约由 notifications/index.test.tsx 的「详情抽屉渲染尝试链」用例钉住
               content: (
                 <>
                   <div>
-                    第 {i + 1} 次 {statusTag(a.success)}{' '}
+                    第 {i + 1} 次 <StatusTag success={a.success} />{' '}
                     {new Date(a.creationTime).toLocaleString()}
                   </div>
                   {a.failureReason && (

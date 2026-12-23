@@ -1,15 +1,16 @@
 import { PageContainer, ProCard } from '@ant-design/pro-components';
 import { history, Link, useAccess, useLocation } from '@umijs/max';
-import { Alert, Button, Empty, Spin, Tabs, Typography } from 'antd';
+import { Alert, Button, Collapse, Empty, Spin, Tabs, Typography } from 'antd';
 import { useEffect, useState } from 'react';
-import { getSettingGroups } from '@/abp/settingUi';
+import { getSettingGroup2, getSettingGroups } from '@/abp/settingUi';
+import { pageBreadcrumb } from '@/components/PageHelp';
 import { isNotFound } from '@/requestErrorConfig';
 import {
   dedicatedSettingPages,
   orderAndPaymentSettings,
+  type SettingPanelDefinition,
   selectSettingGroup,
   thirdPartyPaymentChannels,
-  type SettingPanelDefinition,
 } from './channelGroups';
 import SettingGroupPanel from './SettingGroupPanel';
 
@@ -52,7 +53,10 @@ export function ChannelSettingsContent({
     };
   }, [panels, revision]);
 
-  const reload = () => setRevision((value) => value + 1);
+  const reload = () => {
+    setLoading(true);
+    setRevision((value) => value + 1);
+  };
 
   if (loading) return <Spin aria-label="加载设置" />;
   if (failed) {
@@ -68,8 +72,85 @@ export function ChannelSettingsContent({
   if (!groups.length) {
     return <Empty description="暂无可管理的设置。" />;
   }
+  if (groups.length === 1 && groups[0].groupName === 'Account') {
+    return <LoginPolicy group={groups[0]} reload={reload} />;
+  }
   return (
     <SettingGroupPanel group={groups} columns={columns} onChanged={reload} />
+  );
+}
+
+const loginLabels: Record<string, string> = {
+  Login: '无密码登录',
+  Security: '邮箱安全',
+  Session: '登录会话',
+  Captcha: '验证码',
+  Weixin: '微信',
+  OtpAndMagicLink: '验证码或登录链接',
+  MagicLinkOnly: '仅登录链接',
+  OtpOnly: '仅验证码',
+  Disabled: '不限制并发',
+  LogoutFromAllDevices: '仅保留最新会话',
+  LogoutFromSameTypeDevices: '同类设备仅保留最新会话',
+  Image: '图片验证码',
+};
+
+function LoginPolicy({
+  group,
+  reload,
+}: {
+  group: API.SettingGroup;
+  reload: () => void;
+}) {
+  const sections = new Map<string, API.SettingInfo[]>();
+  for (const info of group.settingInfos ?? []) {
+    const key =
+      info.name?.split('.ExternalLogin.')[1]?.split('.')[0] ||
+      getSettingGroup2(info);
+    const fields = sections.get(key) ?? [];
+    fields.push(info);
+    sections.set(key, fields);
+  }
+  return (
+    <Collapse
+      accordion
+      destroyOnHidden
+      items={[...sections].map(([key, fields]) => {
+        const enabled = fields.find(
+          (info) =>
+            info.name?.endsWith('.Enabled') ||
+            info.name?.endsWith('.PreventEmailEnumeration'),
+        )?.value;
+        const mode = fields.find(
+          (info) =>
+            info.name?.endsWith('LoginMode') ||
+            info.name?.endsWith('.Provider'),
+        )?.value;
+        const summary =
+          enabled?.toLowerCase() === 'false'
+            ? '未启用'
+            : mode
+              ? (loginLabels[mode] ?? mode)
+              : enabled?.toLowerCase() === 'true'
+                ? '已启用'
+                : undefined;
+        const label = loginLabels[key] ?? key;
+        return {
+          key,
+          label:
+            getSettingGroup2(fields[0]) === 'ExternalLogin'
+              ? `${label} 登录`
+              : label,
+          extra: <Typography.Text type="secondary">{summary}</Typography.Text>,
+          children: (
+            <SettingGroupPanel
+              group={{ ...group, settingInfos: fields }}
+              onChanged={reload}
+            />
+          ),
+        };
+      })}
+    />
   );
 }
 
@@ -132,7 +213,15 @@ export default function ChannelSettingsPage() {
   return (
     <PageContainer
       title={title}
-      breadcrumb={title ? { items: [{ title }] } : undefined}
+      breadcrumb={
+        title
+          ? pageBreadcrumb(
+              '业务中心',
+              title,
+              '选择要配置的订单或收款渠道，核对参数后保存。',
+            )
+          : undefined
+      }
       extra={
         page?.recordsPath &&
         access.canViewCollectionPayments && (

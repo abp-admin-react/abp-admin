@@ -1,10 +1,6 @@
-// @ts-ignore
-/* eslint-disable */
 import { request } from "@umijs/max";
 
-/** 此处后端没有提供注释 GET /api/app/tenant */
 export async function getApiAppTenant(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppTenantParams,
   options?: { [key: string]: any }
 ) {
@@ -41,9 +37,7 @@ export async function postApiAppTenant(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/app/tenant/${param0} */
 export async function getApiAppTenantId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppTenantIdParams,
   options?: { [key: string]: any }
 ) {
@@ -55,9 +49,7 @@ export async function getApiAppTenantId(
   });
 }
 
-/** 此处后端没有提供注释 PUT /api/app/tenant/${param0} */
 export async function putApiAppTenantId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiAppTenantIdParams,
   body: API.TenantUpdateDto,
   options?: { [key: string]: any }
@@ -74,9 +66,7 @@ export async function putApiAppTenantId(
   });
 }
 
-/** 此处后端没有提供注释 DELETE /api/app/tenant/${param0} */
 export async function deleteApiAppTenantId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.deleteApiAppTenantIdParams,
   options?: { [key: string]: any }
 ) {
@@ -94,7 +84,6 @@ export async function deleteApiAppTenantId(
 懒拷贝据此过滤；套餐解析/守卫规则收敛在 AbpAdmin.Tenants.TenantPackageManager。
 POST /api/app/tenant/{id}/apply-package POST /api/app/tenant/${param0}/apply-package */
 export async function postApiAppTenantIdApplyPackage(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.postApiAppTenantIdApplyPackageParams,
   body: API.ApplyTenantPackageDto,
   options?: { [key: string]: any }
@@ -114,7 +103,6 @@ export async function postApiAppTenantIdApplyPackage(
 /** 校验连接串：尝试建立一次数据库连接并立即关闭。纯校验，不写库。
 POST /api/app/tenant/{id}/check-connection-string POST /api/app/tenant/${param0}/check-connection-string */
 export async function postApiAppTenantIdCheckConnectionString(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.postApiAppTenantIdCheckConnectionStringParams,
   body: API.CheckTenantConnectionStringInput,
   options?: { [key: string]: any }
@@ -137,7 +125,6 @@ export async function postApiAppTenantIdCheckConnectionString(
 /** 连接字符串管理视图：当前记录（掩码）+ 功能开关 + 是否使用共享数据库。
 GET /api/app/tenant/{id}/connection-strings GET /api/app/tenant/${param0}/connection-strings */
 export async function getApiAppTenantIdConnectionStrings(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppTenantIdConnectionStringsParams,
   options?: { [key: string]: any }
 ) {
@@ -159,7 +146,6 @@ Items 语义：掩码/空 = 保持原值；含掩码字面量 = 拒绝；从提�
 前端连接串抽屉把 Default 作为 Items 一项走本端点，这里是生产主路径。
 PUT /api/app/tenant/{id}/connection-strings PUT /api/app/tenant/${param0}/connection-strings */
 export async function putApiAppTenantIdConnectionStrings(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiAppTenantIdConnectionStringsParams,
   body: API.UpdateTenantConnectionStringsInput,
   options?: { [key: string]: any }
@@ -178,7 +164,6 @@ export async function putApiAppTenantIdConnectionStrings(
 
 /** 管理侧 API 永不返回明文：有值时返回固定掩码。 GET /api/app/tenant/${param0}/default-connection-string */
 export async function getApiAppTenantIdDefaultConnectionString(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppTenantIdDefaultConnectionStringParams,
   options?: { [key: string]: any }
 ) {
@@ -198,7 +183,6 @@ export async function getApiAppTenantIdDefaultConnectionString(
 触发独立租户库的运行期建库+schema 迁移——幂等，重复保存可作迁移失败的重试手段。
 设置项禁用该功能时返回业务异常（不是静默忽略）。 PUT /api/app/tenant/${param0}/default-connection-string */
 export async function putApiAppTenantIdDefaultConnectionString(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiAppTenantIdDefaultConnectionStringParams,
   options?: { [key: string]: any }
 ) {
@@ -212,9 +196,7 @@ export async function putApiAppTenantIdDefaultConnectionString(
   });
 }
 
-/** 此处后端没有提供注释 DELETE /api/app/tenant/${param0}/default-connection-string */
 export async function deleteApiAppTenantIdDefaultConnectionString(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.deleteApiAppTenantIdDefaultConnectionStringParams,
   options?: { [key: string]: any }
 ) {
@@ -237,9 +219,7 @@ export async function getApiAppTenantAvailableDatabases(options?: {
   });
 }
 
-/** 此处后端没有提供注释 GET /api/multi-tenancy/tenants */
 export async function getApiMultiTenancyTenants(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiMultiTenancyTenantsParams,
   options?: { [key: string]: any }
 ) {
@@ -252,7 +232,6 @@ export async function getApiMultiTenancyTenants(
   });
 }
 
-/** 此处后端没有提供注释 POST /api/multi-tenancy/tenants */
 export async function postApiMultiTenancyTenants(
   body: API.TenantCreateDto,
   options?: { [key: string]: any }
@@ -267,9 +246,7 @@ export async function postApiMultiTenancyTenants(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/multi-tenancy/tenants/${param0} */
 export async function getApiMultiTenancyTenantsId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiMultiTenancyTenantsIdParams,
   options?: { [key: string]: any }
 ) {
@@ -281,9 +258,7 @@ export async function getApiMultiTenancyTenantsId(
   });
 }
 
-/** 此处后端没有提供注释 PUT /api/multi-tenancy/tenants/${param0} */
 export async function putApiMultiTenancyTenantsId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiMultiTenancyTenantsIdParams,
   body: API.TenantUpdateDto,
   options?: { [key: string]: any }
@@ -300,9 +275,7 @@ export async function putApiMultiTenancyTenantsId(
   });
 }
 
-/** 此处后端没有提供注释 DELETE /api/multi-tenancy/tenants/${param0} */
 export async function deleteApiMultiTenancyTenantsId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.deleteApiMultiTenancyTenantsIdParams,
   options?: { [key: string]: any }
 ) {
@@ -314,9 +287,7 @@ export async function deleteApiMultiTenancyTenantsId(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/multi-tenancy/tenants/${param0}/default-connection-string */
 export async function getApiMultiTenancyTenantsIdDefaultConnectionString(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiMultiTenancyTenantsIdDefaultConnectionStringParams,
   options?: { [key: string]: any }
 ) {
@@ -331,9 +302,7 @@ export async function getApiMultiTenancyTenantsIdDefaultConnectionString(
   );
 }
 
-/** 此处后端没有提供注释 PUT /api/multi-tenancy/tenants/${param0}/default-connection-string */
 export async function putApiMultiTenancyTenantsIdDefaultConnectionString(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiMultiTenancyTenantsIdDefaultConnectionStringParams,
   options?: { [key: string]: any }
 ) {
@@ -350,9 +319,7 @@ export async function putApiMultiTenancyTenantsIdDefaultConnectionString(
   );
 }
 
-/** 此处后端没有提供注释 DELETE /api/multi-tenancy/tenants/${param0}/default-connection-string */
 export async function deleteApiMultiTenancyTenantsIdDefaultConnectionString(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.deleteApiMultiTenancyTenantsIdDefaultConnectionStringParams,
   options?: { [key: string]: any }
 ) {

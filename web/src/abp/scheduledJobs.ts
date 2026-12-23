@@ -1,23 +1,12 @@
-/**
- * 定时作业 API（T0.3 生成的客户端之上的薄封装）。
- * 页面只调本文件，不直接依赖生成代码的命名。
- */
-import {
-  deleteApiAppScheduledJobId,
-  getApiAppScheduledJob,
-  getApiAppScheduledJobIdExecutions,
-  getApiAppScheduledJobJobTypes,
-  postApiAppScheduledJob,
-  postApiAppScheduledJobIdSetEnabled,
-  postApiAppScheduledJobIdTrigger,
-  postApiAppScheduledJobPreviewCron,
-  putApiAppScheduledJobId,
-} from '@/services/abpadmin/scheduledJob';
+import { request } from '@umijs/max';
 import { type GridQuery, postGridQuery } from './gridQuery';
+
+const base = '/api/app/scheduled-job';
 
 export interface ScheduledJob {
   id: string;
   name: string;
+  displayName: string;
   jobType: string;
   cronExpression: string;
   isEnabled: boolean;
@@ -48,98 +37,64 @@ export interface JobTypeOption {
 export interface CronPreview {
   isValid: boolean;
   errorMessage?: string | null;
-  nextFireTimes?: string[];
+  nextFireTimes: string[];
 }
 
-export async function getScheduledJobs(params: {
-  current?: number;
-  pageSize?: number;
-  name?: string;
-  jobType?: string;
-  isEnabled?: boolean;
-}) {
-  const maxResultCount = params.pageSize ?? 10;
-  const skipCount = ((params.current ?? 1) - 1) * maxResultCount;
-  return getApiAppScheduledJob({
-    SkipCount: skipCount,
-    MaxResultCount: maxResultCount,
-    Name: params.name,
-    JobType: params.jobType,
-    IsEnabled: params.isEnabled,
-  }) as Promise<{ items?: ScheduledJob[]; totalCount?: number }>;
-}
+type JobInput = Pick<
+  ScheduledJob,
+  'name' | 'cronExpression' | 'description' | 'payload'
+>;
 
-export async function createScheduledJob(data: {
-  name: string;
-  jobType: string;
-  cronExpression: string;
-  isEnabled?: boolean;
-  description?: string;
-  payload?: string;
-}) {
-  return postApiAppScheduledJob(data) as Promise<ScheduledJob>;
-}
-
-export async function updateScheduledJob(
-  id: string,
-  data: {
-    name: string;
-    cronExpression: string;
-    description?: string;
-    payload?: string;
-  },
+export function createScheduledJob(
+  data: JobInput & { jobType: string; isEnabled?: boolean },
 ) {
-  return putApiAppScheduledJobId({ id }, data) as Promise<ScheduledJob>;
+  return request<ScheduledJob>(base, { method: 'POST', data });
 }
 
-export async function deleteScheduledJob(id: string) {
-  return deleteApiAppScheduledJobId({ id });
+export function updateScheduledJob(id: string, data: JobInput) {
+  return request<ScheduledJob>(`${base}/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    data,
+  });
 }
 
-export async function setJobEnabled(id: string, isEnabled: boolean) {
-  return postApiAppScheduledJobIdSetEnabled({
-    id,
-    isEnabled,
-  }) as Promise<ScheduledJob>;
+export function deleteScheduledJob(id: string) {
+  return request<void>(`${base}/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }
 
-export async function triggerJob(id: string) {
-  return postApiAppScheduledJobIdTrigger({ id });
+export function setJobEnabled(id: string, isEnabled: boolean) {
+  return request<ScheduledJob>(
+    `${base}/${encodeURIComponent(id)}/set-enabled`,
+    {
+      method: 'POST',
+      params: { IsEnabled: isEnabled },
+    },
+  );
 }
 
-export async function getExecutions(
-  id: string,
-  params: { current?: number; pageSize?: number },
-) {
-  const maxResultCount = params.pageSize ?? 10;
-  const skipCount = ((params.current ?? 1) - 1) * maxResultCount;
-  return getApiAppScheduledJobIdExecutions({
-    id,
-    SkipCount: skipCount,
-    MaxResultCount: maxResultCount,
-  }) as Promise<{ items?: ScheduledJobExecution[]; totalCount?: number }>;
+export function triggerJob(id: string) {
+  return request<void>(`${base}/${encodeURIComponent(id)}/trigger`, {
+    method: 'POST',
+  });
 }
 
-export async function getJobTypes() {
-  // skipErrorHandler：失败由调用页局部提示（它是下拉为空的直接原因），
-  // 避免全局 errorHandler 再弹一次形成双提示（umi 全局处理后仍会 reject 到调用方）
-  return getApiAppScheduledJobJobTypes({
+export function getJobTypes() {
+  return request<{ items: JobTypeOption[] }>(`${base}/job-types`, {
     skipErrorHandler: true,
-  }) as Promise<{ items?: JobTypeOption[] }>;
+  });
 }
 
-export async function previewCron(cronExpression: string) {
-  return postApiAppScheduledJobPreviewCron({
-    cronExpression,
-  }) as Promise<CronPreview>;
+export function previewCron(cronExpression: string) {
+  return request<CronPreview>(`${base}/preview-cron`, {
+    method: 'POST',
+    params: { CronExpression: cronExpression },
+  });
 }
 
 export function queryScheduledJobs(input: GridQuery, signal: AbortSignal) {
-  return postGridQuery<ScheduledJob>(
-    '/api/app/scheduled-job/query',
-    input,
-    signal,
-  );
+  return postGridQuery<ScheduledJob>(`${base}/query`, input, signal);
 }
 
 export function queryExecutions(
@@ -148,7 +103,7 @@ export function queryExecutions(
   signal: AbortSignal,
 ) {
   return postGridQuery<ScheduledJobExecution>(
-    `/api/app/scheduled-job/${encodeURIComponent(jobId)}/query-executions`,
+    `${base}/${encodeURIComponent(jobId)}/query-executions`,
     input,
     signal,
   );

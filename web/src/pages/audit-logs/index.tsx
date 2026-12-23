@@ -1,19 +1,27 @@
 import { DownloadOutlined } from '@ant-design/icons';
-import { PageContainer, ProDescriptions } from '@ant-design/pro-components';
-import { useAccess, useSearchParams } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
 import {
+  PageContainer,
+  type ProColumns,
+  ProDescriptions,
+  ProTable,
+} from '@ant-design/pro-components';
+import { useQuery } from '@tanstack/react-query';
+import { useAccess, useSearchParams } from '@umijs/max';
+import {
+  Alert,
+  App,
   Button,
   Drawer,
-  Button as GridButton,
-  Space as GridControls,
   Input,
   Modal,
-  message,
+  Space,
+  Table,
+  type TableColumnsType,
   Tag,
   Tooltip,
 } from 'antd';
 import React, { useState } from 'react';
+import type { GridQuery } from '@/abp/gridQuery';
 import {
   exportAuditLogs,
   getAuditLog,
@@ -22,81 +30,83 @@ import {
   unmarkAuditLogHandled,
 } from '@/abp/proModules';
 import CorrelationIdText from '@/components/CorrelationIdText';
-import {
-  toGridColumns,
-  useSearchableLocalGrid,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { localSorter } from '@/components/table/localValues';
+import { useLocalRows } from '@/components/table/useLocalRows';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+import { useDictionary } from '@/hooks/useDictionary';
+import { useMenuPaths } from '@/hooks/useMenuPaths';
 import FrameworkConfiguration from '@/pages/settings/FrameworkConfiguration';
-import { dictionaryRequest } from '@/utils/dictionary';
+import { formatForDisplay } from '@/utils/time';
 import { changeTypeText } from './changeType';
 import PropertyChangesTable, {
   type PropertyChangeRow,
 } from './components/PropertyChangesTable';
 import EntityChangeHistoryDrawer from './EntityChangeHistoryDrawer';
 
-const formatHandledAt = (value?: string | null) =>
-  value ? new Date(value).toLocaleString() : '';
-
-const AuditLogsPage: React.FC<{ configurationEntry?: React.ReactNode }> = ({
-  configurationEntry,
-}) => {
+const AuditLogsPage: React.FC<{
+  configurationEntry?: React.ReactNode;
+  initialCorrelationId?: string;
+}> = ({ configurationEntry, initialCorrelationId }) => {
+  const { message } = App.useApp();
   const [propertyTarget, setPropertyTarget] = useState<PropertyChangeRow[]>();
-  const [detail, setDetail] = useState<any>();
+  const [detailId, setDetailId] = useState('');
+  const detailQuery = useQuery({
+    queryKey: ['audit-log', detailId],
+    enabled: !!detailId,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+    queryFn: async ({ signal }) => {
+      const data = await getAuditLog(detailId, signal);
+      signal.throwIfAborted();
+      return {
+        ...data,
+        actions: data.actions?.map((row, key) => ({ ...row, key })),
+        entityChanges: data.entityChanges?.map((row, key) => ({ ...row, key })),
+      };
+    },
+  });
+  const detail = detailQuery.data;
   const [historyDrawer, setHistoryDrawer] = useState<{
     open: boolean;
     entityTypeFullName?: string;
     entityId?: string;
   }>({ open: false });
+  const [exportQuery, setExportQuery] = useState<GridQuery>();
   const [exporting, setExporting] = useState(false);
   const access = useAccess();
-  // 支持从操作日志详情跳转过来（?correlationId=xxx 串联同一次请求的两类日志）
-  const [searchParams] = useSearchParams();
-  // 只作受控筛选的初始值：用户清空筛选后不应被 URL 初始值粘住（审查修复）。
-  // 列头筛选走官网「可控的筛选」模式（columns.filteredValue + onChange）：
-  // 导出与列表同口径，直接读这份状态。
-  const initialCorrelationId = searchParams.get('correlationId') ?? undefined;
-  // 「方法」筛选选项来自数据字典（异步），落到列头 filters 需要同步数组
-  const [methodFilters, setMethodFilters] = useState<
-    { text: string; value: string }[]
-  >([]);
+  const menuPaths = useMenuPaths();
+  const operationsLink =
+    access.canManageOperationLogs &&
+    menuPaths.has('/administration/operation-logs')
+      ? '/administration/operation-logs'
+      : undefined;
+  const methods = useDictionary('AuditLogHttpMethod');
   React.useEffect(() => {
-    let alive = true;
-    dictionaryRequest('AuditLogHttpMethod')()
-      .then((options) => {
-        if (alive) {
-          setMethodFilters(
-            options.map((o) => ({ text: o.label, value: String(o.value) })),
-          );
-        }
-      })
-      .catch(() => {
-        // 失败要可见：静默吞掉会让「方法」筛选菜单永远为空
-        if (alive) message.error('加载方法筛选选项失败');
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
+    if (methods.isError) message.error('加载方法筛选选项失败');
+  }, [methods.isError, message]);
 
-  // 「标记已处理」弹窗目标行与备注
-  const [handleTarget, setHandleTarget] = useState<any>();
+  const [handleTarget, setHandleTarget] = useState<API.AuditLogDto>();
   const [handleNote, setHandleNote] = useState('');
   const [handling, setHandling] = useState(false);
+  React.useEffect(() => {
+    if (!access.canHandleAuditLogErrors) {
+      setHandleTarget(undefined);
+      setHandleNote('');
+    }
+  }, [access.canHandleAuditLogErrors]);
 
-  const isAuditLogError = (record: any) =>
+  const isAuditLogError = (record: API.AuditLogDto) =>
     (record?.httpStatusCode ?? 0) >= 400 || !!record?.exceptions;
 
-  // 处理状态三态：已处理（Tooltip 带处理人/时间/备注）/ 未处理（错误口径）/ 非错误无标记。
-  // 独立渲染函数而非链式三元（前端规则组：no nested ternaries）
-  const renderHandleState = (_: any, record: any) => {
+  const renderHandleState = (_: React.ReactNode, record: API.AuditLogDto) => {
     if (record.isHandled) {
       return (
         <Tooltip
-          title={`处理人：${record.handledBy ?? '-'}\n时间：${formatHandledAt(record.handledAt)}${
+          title={`处理人：${record.handledBy ?? '-'}\n时间：${formatForDisplay(record.handledAt)}${
             record.handleNote ? `\n备注：${record.handleNote}` : ''
           }`}
-          overlayInnerStyle={{ whiteSpace: 'pre-wrap' }}
+          styles={{ container: { whiteSpace: 'pre-wrap' } }}
         >
           <Tag color="success">已处理</Tag>
         </Tooltip>
@@ -110,12 +120,8 @@ const AuditLogsPage: React.FC<{ configurationEntry?: React.ReactNode }> = ({
     return <Tag>-</Tag>;
   };
 
-  const openDetail = async (id: string) => {
-    setDetail(await getAuditLog(id));
-  };
-
   const confirmMarkHandled = async () => {
-    if (!handleTarget) {
+    if (!access.canHandleAuditLogErrors || !handleTarget?.id) {
       return;
     }
     setHandling(true);
@@ -126,39 +132,38 @@ const AuditLogsPage: React.FC<{ configurationEntry?: React.ReactNode }> = ({
       setHandleNote('');
       auditGrid.refresh();
       if (detail?.id === handleTarget.id) {
-        await openDetail(handleTarget.id);
+        await detailQuery.refetch();
       }
-    } catch (e: any) {
-      message.error(e?.message || '操作失败');
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '操作失败');
     } finally {
       setHandling(false);
     }
   };
 
-  const handleUnmarkHandled = async (record: any) => {
+  const handleUnmarkHandled = async (record: API.AuditLogDto) => {
+    if (!access.canHandleAuditLogErrors || !record.id) return;
     try {
       await unmarkAuditLogHandled(record.id);
       message.success('已取消已处理标记');
       auditGrid.refresh();
       if (detail?.id === record.id) {
-        await openDetail(record.id);
+        await detailQuery.refetch();
       }
-    } catch (e: any) {
-      message.error(e?.message || '操作失败');
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '操作失败');
     }
   };
 
   const handleExport = async () => {
     setExporting(true);
     try {
-      const gridQuery = auditGrid.getQuery();
-      if (!gridQuery) return;
-      const result = await exportAuditLogs({ grid: gridQuery });
+      if (!exportQuery) return;
+      const result = await exportAuditLogs({ grid: exportQuery });
 
       if (result.isQueued) {
         message.info('结果集较大，已转为后台任务，完成后将邮件通知');
       } else {
-        // 同步下载
         const blob = new Blob([result.blob], {
           type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         });
@@ -172,303 +177,364 @@ const AuditLogsPage: React.FC<{ configurationEntry?: React.ReactNode }> = ({
         URL.revokeObjectURL(url);
         message.success('导出成功');
       }
-    } catch (e: any) {
-      message.error(e?.message || '导出失败');
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '导出失败');
     } finally {
       setExporting(false);
     }
   };
 
-  const auditGrid = useSearchableRemoteGrid<any>({
-    columnDefs: toGridColumns<any>(
-      [
-        {
-          title: '时间',
-          dataIndex: 'executionTime',
-          valueType: 'dateTime',
-        },
-        {
-          title: '用户',
-          dataIndex: 'userName',
-        },
-        {
-          title: '方法',
-          dataIndex: 'httpMethod',
-
-          valueEnum: Object.fromEntries(
-            methodFilters.map((x) => [x.value, x.text]),
-          ),
-        },
-        {
-          title: 'URL',
-          dataIndex: 'url',
-          ellipsis: true,
-        },
-        {
-          title: '状态',
-          dataIndex: 'httpStatusCode',
-        },
-        {
-          title: '关联 ID',
-          dataIndex: 'correlationId',
-          width: 130,
-          copyable: true,
-          ellipsis: true,
-
-          render: (_, record) => (
-            <CorrelationIdText
-              value={record.correlationId}
-              linkTo={
-                access.canManageOperationLogs
-                  ? '/administration/operation-logs'
-                  : undefined
-              }
-              linkText="查关联操作日志"
-            />
-          ),
-        },
-        {
-          title: '处理状态',
-          dataIndex: 'isHandled',
-          width: 110,
-
-          render: renderHandleState,
-        },
-        {
-          title: '未处理错误',
-          dataIndex: 'unhandledError',
-          render: (_, row) =>
-            !row.isHandled && isAuditLogError(row) ? '是' : '否',
-        },
-        {
-          title: '有异常',
-          dataIndex: 'hasException',
-          render: (_, record) => (record.exceptions ? '是' : '否'),
-        },
-        { title: '耗时(ms)', dataIndex: 'executionDuration' },
-        {
-          title: '操作',
-          valueType: 'option',
-          render: (_, record) => [
-            <a key="detail" onClick={() => openDetail(record.id)}>
-              详情
-            </a>,
-            ...(access.canHandleAuditLogErrors
-              ? [
-                  record.isHandled ? (
-                    <a
-                      key="unhandle"
-                      onClick={() => handleUnmarkHandled(record)}
-                    >
-                      取消处理
-                    </a>
-                  ) : (
-                    <a
-                      key="handle"
-                      onClick={() => {
-                        setHandleNote('');
-                        setHandleTarget(record);
-                      }}
-                    >
-                      标记已处理
-                    </a>
-                  ),
-                ]
-              : []),
-          ],
-        },
-      ],
-      {
-        pro: true,
-        kinds: {
-          executionDuration: 'number',
-          httpStatusCode: 'number',
-          isHandled: 'boolean',
-          hasException: 'boolean',
-          unhandledError: 'boolean',
-        },
+  const auditColumns: ProColumns<API.AuditLogDto>[] = [
+    {
+      sorter: { multiple: 98 },
+      title: '方法',
+      dataIndex: 'httpMethod',
+      width: 92,
+      valueEnum: methods.valueEnum,
+      search: methods.items.length > 0,
+    },
+    {
+      sorter: { multiple: 97 },
+      title: '请求路径',
+      dataIndex: 'url',
+      width: 230,
+      ellipsis: true,
+      render: (_, r) => {
+        const path = r.url?.split(/[?#]/)[0]?.replace(/^https?:\/\/[^/]+/i, '');
+        return (
+          <span title={r.url}>
+            {path && path.length > 31 ? `…${path.slice(-30)}` : path || '—'}
+          </span>
+        );
       },
-    ),
-    ariaLabel: '接口审计日志',
-    getRowId: ({ data }) => String(data.id),
-    pageSize: 10,
-    initialState: initialCorrelationId
-      ? {
-          filter: {
-            filterModel: {
-              correlationId: {
-                filterType: 'text',
-                type: 'equals',
-                filter: initialCorrelationId,
-              },
-            },
+    },
+    {
+      sorter: { multiple: 96 },
+      title: 'HTTP 状态',
+      dataIndex: 'httpStatusCode',
+      width: 115,
+      render: (_, row) =>
+        row.httpStatusCode ? (
+          <Tag color={row.httpStatusCode >= 400 ? 'error' : undefined}>
+            {row.httpStatusCode}
+          </Tag>
+        ) : (
+          '—'
+        ),
+    },
+    {
+      sorter: { multiple: 91 },
+      title: '耗时(ms)',
+      dataIndex: 'executionDuration',
+      width: 103,
+    },
+    {
+      sorter: { multiple: 94 },
+      title: '处理状态',
+      dataIndex: 'isHandled',
+      width: 110,
+      render: renderHandleState,
+    },
+    {
+      sorter: { multiple: 100 },
+      title: '时间',
+      dataIndex: 'executionTime',
+      valueType: 'dateTime',
+      width: 185,
+      render: (_, row) => formatForDisplay(row.executionTime),
+    },
+    {
+      sorter: { multiple: 99 },
+      title: '用户',
+      dataIndex: 'userName',
+      width: 135,
+      ellipsis: true,
+    },
+    {
+      sorter: { multiple: 95 },
+      title: '关联 ID',
+      dataIndex: 'correlationId',
+      width: 460,
+      render: (_, record) => (
+        <CorrelationIdText
+          value={record.correlationId}
+          linkTo={operationsLink}
+          linkText="查关联操作日志"
+        />
+      ),
+    },
+    { title: '未处理错误', dataIndex: 'unhandledError', hideInTable: true },
+    { title: '有异常', dataIndex: 'hasException', hideInTable: true },
+    {
+      width: 72,
+      fixed: 'right',
+      title: '操作',
+      valueType: 'option',
+      render: (_, record) => (
+        <Button
+          type="link"
+          size="small"
+          disabled={!record.id}
+          onClick={() => record.id && setDetailId(record.id)}
+        >
+          详情
+        </Button>
+      ),
+    },
+  ];
+  const auditGrid = useProQuery(queryAuditLogs, {
+    onQueryChange: setExportQuery,
+    name: '接口审计日志',
+    scope: initialCorrelationId,
+    remember: true,
+    detailId,
+    restoreDetail: (id, rows) => {
+      if (rows.some((item) => item.id === id)) setDetailId(id);
+    },
+    columns: auditColumns,
+    kinds: {
+      executionDuration: 'number',
+      httpStatusCode: 'number',
+      isHandled: 'boolean',
+      hasException: 'boolean',
+      unhandledError: 'boolean',
+    },
+    initialFilters: initialCorrelationId
+      ? [
+          {
+            field: 'correlationId',
+            join: 'and',
+            conditions: [{ op: 'eq', value: initialCorrelationId }],
           },
-        }
-      : undefined,
-    query: queryAuditLogs,
+        ]
+      : [],
   });
-  const actionGrid = useSearchableLocalGrid<any>({
-    columnDefs: toGridColumns<any>(
-      [
-        { title: '服务', dataIndex: 'serviceName', ellipsis: true },
-        { title: '方法', dataIndex: 'methodName' },
-        { title: '耗时(ms)', dataIndex: 'executionDuration', width: 120 },
-      ],
-      { pro: true, kinds: { executionDuration: 'number' } },
-    ),
-    ariaLabel: '调用',
-    getRowId: ({ data }) => String(data.id),
-    pageSize: 10,
-    rowData: detail?.actions || [],
-    pagination: false,
+  const actionColumns: TableColumnsType<API.AuditLogActionDto> = [
+    {
+      sorter: localSorter('serviceName'),
+      title: '服务',
+      dataIndex: 'serviceName',
+      ellipsis: true,
+    },
+    {
+      sorter: localSorter('methodName'),
+      title: '方法',
+      dataIndex: 'methodName',
+    },
+    {
+      sorter: localSorter('executionDuration', 'number'),
+      title: '耗时(ms)',
+      dataIndex: 'executionDuration',
+      width: 120,
+    },
+  ];
+  const actionGrid = useLocalRows(detail?.actions, {
+    name: '调用',
     keywordFields: ['serviceName', 'methodName'],
+    recordId: detail?.id,
   });
-  const changesGrid = useSearchableLocalGrid<any>({
-    columnDefs: toGridColumns<any>(
-      [
-        { title: '实体', dataIndex: 'entityTypeFullName', ellipsis: true },
-        { title: '实体 Id', dataIndex: 'entityId' },
-        {
-          title: '类型',
-          dataIndex: 'changeType',
-          render: (_, record) => changeTypeText(record.changeType),
-        },
-        {
-          title: '操作',
-          valueType: 'option',
-          width: 100,
-          render: (_, record) => [
-            <a
-              key="properties"
-              onClick={() => setPropertyTarget(record.propertyChanges)}
-            >
-              属性变更
-            </a>,
-            <a
-              key="history"
-              onClick={() =>
-                setHistoryDrawer({
-                  open: true,
-                  entityTypeFullName: record.entityTypeFullName,
-                  entityId: record.entityId,
-                })
-              }
-            >
-              完整历史
-            </a>,
-          ],
-        },
-      ],
-      { pro: true, kinds: { changeType: 'number' } },
-    ),
-    ariaLabel: '实体变更',
-    getRowId: ({ data }) => String(data.id),
-    pageSize: 10,
-    rowData: detail?.entityChanges || [],
-    pagination: false,
+  const changesColumns: TableColumnsType<API.EntityChangeDto> = [
+    {
+      sorter: localSorter('entityTypeFullName'),
+      title: '实体',
+      dataIndex: 'entityTypeFullName',
+      ellipsis: true,
+    },
+    {
+      sorter: localSorter('entityId'),
+      title: '实体 Id',
+      dataIndex: 'entityId',
+    },
+    {
+      sorter: localSorter('changeType', 'number'),
+      title: '类型',
+      dataIndex: 'changeType',
+      render: (_, record) => changeTypeText(record.changeType),
+    },
+    {
+      title: '操作',
+      width: 164,
+      render: (_, record) => (
+        <Space size={12}>
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 0 }}
+            onClick={() => setPropertyTarget(record.propertyChanges)}
+          >
+            属性变更
+          </Button>
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 0 }}
+            onClick={() =>
+              setHistoryDrawer({
+                open: true,
+                entityTypeFullName: record.entityTypeFullName,
+                entityId: record.entityId,
+              })
+            }
+          >
+            完整历史
+          </Button>
+        </Space>
+      ),
+    },
+  ];
+  const changesGrid = useLocalRows(detail?.entityChanges, {
+    name: '实体变更',
     keywordFields: ['entityTypeFullName', 'entityId'],
+    recordId: detail?.id,
   });
 
   return (
     <PageContainer title="接口审计日志" extra={configurationEntry}>
-      <GridControls wrap style={{ marginBottom: 8 }}>
+      <div className="admin-table-toolbar">
         {auditGrid.searchBox}
-        {auditGrid.hasFilters && (
-          <GridButton onClick={auditGrid.clearFilters}>清空筛选</GridButton>
-        )}{' '}
         {access.canExportAuditLogs && (
           <Button
             type="primary"
             icon={<DownloadOutlined />}
+            disabled={!exportQuery}
             loading={exporting}
             onClick={handleExport}
           >
             导出 Excel
           </Button>
         )}
-      </GridControls>
-      <AgGridReact<any> {...auditGrid.gridProps} />
+      </div>
+      <ProTable<API.AuditLogDto>
+        {...listDefaults}
+        aria-label="接口审计日志"
+        rowKey="id"
+        columns={auditColumns}
+        pagination={{ ...listDefaults.pagination, defaultPageSize: 10 }}
+        {...auditGrid.queryProps}
+        scroll={{ x: 1502 }}
+      />
 
       <Drawer
         title="审计详情"
-        open={!!detail}
-        onClose={() => setDetail(undefined)}
+        extra={
+          access.canHandleAuditLogErrors &&
+          detail &&
+          !detailQuery.isError &&
+          (detail.isHandled ? (
+            <Button onClick={() => handleUnmarkHandled(detail)}>
+              取消处理
+            </Button>
+          ) : (
+            isAuditLogError(detail) && (
+              <Button
+                onClick={() => {
+                  setHandleNote('');
+                  setHandleTarget(detail);
+                }}
+              >
+                标记已处理
+              </Button>
+            )
+          ))
+        }
+        open={!!detailId}
+        loading={detailQuery.isLoading}
+        onClose={() => setDetailId('')}
         size={880}
         destroyOnHidden
       >
-        <ProDescriptions
-          column={1}
-          bordered
-          dataSource={detail}
-          columns={[
-            { title: '用户', dataIndex: 'userName' },
-            { title: '方法', dataIndex: 'httpMethod' },
-            { title: 'URL', dataIndex: 'url' },
-            { title: '状态', dataIndex: 'httpStatusCode' },
-            { title: '耗时(ms)', dataIndex: 'executionDuration' },
-            {
-              title: '时间',
-              dataIndex: 'executionTime',
-              valueType: 'dateTime',
-            },
-            { title: '客户端', dataIndex: 'clientId' },
-            {
-              title: 'IP',
-              dataIndex: 'clientIpAddress',
-              render: (_, record) =>
-                `${record?.clientIpAddress ?? '-'}${
-                  record?.ipLocation ? `（${record.ipLocation}）` : ''
-                }`,
-            },
-            {
-              title: '关联 ID',
-              dataIndex: 'correlationId',
-              render: (_, record) => (
-                <CorrelationIdText
-                  value={record?.correlationId}
-                  linkTo={
-                    access.canManageOperationLogs
-                      ? '/administration/operation-logs'
-                      : undefined
-                  }
-                  linkText="查关联操作日志"
-                />
-              ),
-            },
-            {
-              title: '处理状态',
-              dataIndex: 'isHandled',
-              hideInDescriptions: !detail?.isHandled,
-              render: (_, record) =>
-                `已处理 · ${record?.handledBy ?? '-'} · ${formatHandledAt(record?.handledAt)}${
-                  record?.handleNote ? ` · 备注：${record.handleNote}` : ''
-                }`,
-            },
-            {
-              title: '异常',
-              dataIndex: 'exceptions',
-              valueType: 'jsonCode',
-            },
-          ]}
-        />
+        {detailQuery.isError ? (
+          <Alert
+            type="error"
+            title="审计详情加载失败"
+            action={
+              <Button onClick={() => void detailQuery.refetch()}>重试</Button>
+            }
+          />
+        ) : (
+          detail && (
+            <>
+              <ProDescriptions
+                column={1}
+                bordered
+                dataSource={detail}
+                columns={[
+                  { title: '用户', dataIndex: 'userName' },
+                  { title: '方法', dataIndex: 'httpMethod' },
+                  { title: 'URL', dataIndex: 'url' },
+                  { title: 'HTTP 状态', dataIndex: 'httpStatusCode' },
+                  { title: '耗时(ms)', dataIndex: 'executionDuration' },
+                  {
+                    title: '时间',
+                    dataIndex: 'executionTime',
+                    render: (_, row) => formatForDisplay(row?.executionTime),
+                  },
+                  { title: '客户端', dataIndex: 'clientId' },
+                  {
+                    title: 'IP',
+                    dataIndex: 'clientIpAddress',
+                    render: (_, record) =>
+                      `${record?.clientIpAddress ?? '-'}${
+                        record?.ipLocation ? `（${record.ipLocation}）` : ''
+                      }`,
+                  },
+                  {
+                    title: '关联 ID',
+                    dataIndex: 'correlationId',
+                    render: (_, record) => (
+                      <CorrelationIdText
+                        value={record?.correlationId}
+                        linkTo={operationsLink}
+                        linkText="查关联操作日志"
+                      />
+                    ),
+                  },
+                  {
+                    title: '处理状态',
+                    dataIndex: 'isHandled',
+                    hideInDescriptions:
+                      !detail?.isHandled && !isAuditLogError(detail),
+                    render: (_, record) =>
+                      !record?.isHandled
+                        ? '未处理'
+                        : `已处理 · ${record?.handledBy ?? '-'} · ${formatForDisplay(record?.handledAt)}${
+                            record?.handleNote
+                              ? ` · 备注：${record.handleNote}`
+                              : ''
+                          }`,
+                  },
+                  {
+                    title: '异常',
+                    dataIndex: 'exceptions',
+                    valueType: 'jsonCode',
+                  },
+                ]}
+              />
 
-        <strong>{'调用'}</strong>
-        <GridControls wrap style={{ marginBottom: 8 }}>
-          {actionGrid.searchBox}
-          {actionGrid.hasFilters && (
-            <GridButton onClick={actionGrid.clearFilters}>清空筛选</GridButton>
-          )}
-        </GridControls>
-        <AgGridReact<any> {...actionGrid.gridProps} />
+              <strong>{'调用'}</strong>
+              <div className="admin-table-toolbar">{actionGrid.searchBox}</div>
+              <Table
+                size="middle"
+                scroll={{ x: 'max-content' }}
+                aria-label="调用"
+                columns={actionColumns}
+                dataSource={actionGrid.dataSource}
+                pagination={listDefaults.pagination}
+              />
 
-        <strong>{'实体变更'}</strong>
-        <GridControls wrap style={{ marginBottom: 8 }}>
-          {changesGrid.searchBox}
-          {changesGrid.hasFilters && (
-            <GridButton onClick={changesGrid.clearFilters}>清空筛选</GridButton>
-          )}
-        </GridControls>
-        <AgGridReact<any> {...changesGrid.gridProps} />
+              <strong>{'实体变更'}</strong>
+              <div className="admin-table-toolbar">{changesGrid.searchBox}</div>
+              <Table
+                size="middle"
+                scroll={{ x: 'max-content' }}
+                aria-label="实体变更"
+                columns={changesColumns}
+                dataSource={changesGrid.dataSource}
+                pagination={listDefaults.pagination}
+              />
+            </>
+          )
+        )}
       </Drawer>
       <Drawer
         open={!!propertyTarget}
@@ -481,7 +547,7 @@ const AuditLogsPage: React.FC<{ configurationEntry?: React.ReactNode }> = ({
       </Drawer>
       <Modal
         title="标记为已处理"
-        open={!!handleTarget}
+        open={!!handleTarget && access.canHandleAuditLogErrors}
         confirmLoading={handling}
         onCancel={() => setHandleTarget(undefined)}
         onOk={confirmMarkHandled}
@@ -512,10 +578,16 @@ const AuditLogsPage: React.FC<{ configurationEntry?: React.ReactNode }> = ({
 };
 
 export default function Page() {
+  const [params] = useSearchParams();
+  const correlationId = params.get('correlationId') || undefined;
   return (
     <FrameworkConfiguration owner="audit">
       {(configurationEntry) => (
-        <AuditLogsPage configurationEntry={configurationEntry} />
+        <AuditLogsPage
+          key={correlationId}
+          initialCorrelationId={correlationId}
+          configurationEntry={configurationEntry}
+        />
       )}
     </FrameworkConfiguration>
   );

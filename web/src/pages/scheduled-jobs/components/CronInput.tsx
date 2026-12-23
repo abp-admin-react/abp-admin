@@ -1,8 +1,8 @@
 import { Input, Select, Typography } from 'antd';
-import React, { useEffect, useRef, useState } from 'react';
-import { previewCron } from '../service';
+import type React from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { previewCron } from '@/abp/scheduledJobs';
 
-// Quartz 7 段语法预设（秒 分 时 日 月 周 [年]），不是 Unix 5 段
 const CRON_PRESETS = [
   { label: '每分钟', value: '0 * * * * ?' },
   { label: '每 5 分钟', value: '0 */5 * * * ?' },
@@ -21,12 +21,6 @@ interface CronInputProps {
   onChange?: (value: string) => void;
 }
 
-/**
- * cron 输入：预设下拉 + 手输 + 下次执行预览。
- * 预览走后端（PreviewCronAsync），不在前端引 cron 解析库——
- * 前端库的语法方言（5/6/7 段）与 Quartz 不一定一致，
- * 两边算出不同结果比没有预览更糟。
- */
 const CronInput: React.FC<CronInputProps> = ({ value, onChange }) => {
   const [preview, setPreview] = useState<string[]>([]);
   const [error, setError] = useState<string>();

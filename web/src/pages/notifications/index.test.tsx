@@ -1,10 +1,9 @@
 import { postGridQuery } from '@/abp/gridQuery';
 
 vi.mock('@/abp/gridQuery', () => ({ postGridQuery: vi.fn() }));
-vi.mock('ag-grid-react', () => import('@/../tests/gridTestDouble'));
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 import type React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,18 +11,17 @@ import * as service from '@/abp/notificationManagement';
 import NotificationDetailDrawer from './components/NotificationDetail';
 
 vi.mock('@umijs/max', () => ({
+  useModel: () => ({ initialState: { currentUser: { userid: 'operator' } } }),
   useAccess: () => ({ canManageNotifications: true }),
   useLocation: () => ({ pathname: '/system/notifications', search: '' }),
 }));
 
-// Mock 服务层：页面不直接依赖生成客户端，mock 这一层即可
 vi.mock('@/abp/notificationManagement', async () => {
   const actual = await vi.importActual<
     typeof import('@/abp/notificationManagement')
   >('@/abp/notificationManagement');
   return {
     ...actual,
-    getNotifications: vi.fn(),
     getNotificationDetail: vi.fn(),
     retryNotification: vi.fn(),
     broadcastNotification: vi.fn(),
@@ -45,8 +43,8 @@ vi.mock('@/hooks/useDictionary', () => ({
   }),
 }));
 
-// Mock ProComponents：保留语义化 testid，便于断言
-vi.mock('@ant-design/pro-components', () => ({
+vi.mock('@ant-design/pro-components', async (original) => ({
+  ...(await original<typeof import('@ant-design/pro-components')>()),
   PageContainer: ({ children }: any) => (
     <div data-testid="page-container">{children}</div>
   ),
@@ -89,6 +87,7 @@ const mockList = {
       success: true,
       creationTime: '2026-08-20T10:00:00Z',
       retryCount: 0,
+      retryForNotificationId: null,
       finalSuccess: true,
     },
   ],
@@ -119,16 +118,45 @@ describe('NotificationsPage', () => {
     renderWithClient(<Page />);
 
     const columns = await screen.findAllByRole('columnheader');
-    const titles = columns.map((c) => c.getAttribute('aria-label'));
+    const titles = columns.map((c) => c.textContent?.trim());
     expect(titles).toContain('创建时间');
     expect(titles).toContain('渠道');
     expect(titles).toContain('接收人');
     expect(titles).toContain('状态');
     expect(titles).toContain('重试次数');
     expect(titles).toContain('操作');
-    // 正文在 ExtraProperties 里，技术上不支持按内容搜索——不应出现该筛选
     expect(titles).not.toContain('内容');
     expect(titles).not.toContain('正文');
+  });
+
+  it('包含重试明细时只在失败的原始记录上提供重试，一次确认仅请求该原记录', async () => {
+    const failed = {
+      ...mockList.items[0],
+      success: false,
+      finalSuccess: false,
+    };
+    vi.mocked(postGridQuery).mockResolvedValue({
+      items: [
+        { ...failed, retryCount: 1 },
+        { ...failed, id: 'failed-attempt', retryForNotificationId: 'n1' },
+        { ...failed, id: 'pending', finalSuccess: null },
+        { ...failed, id: 'done', finalSuccess: true },
+      ],
+      totalCount: 4,
+    });
+    const { default: Page } = await import('./index');
+    renderWithClient(<Page />);
+    const buttons = await screen.findAllByRole('button', { name: /^重\s*试$/ });
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]);
+    expect(service.retryNotification).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: '确认重试' }));
+    await waitFor(() =>
+      expect(service.retryNotification).toHaveBeenCalledExactlyOnceWith('n1', {
+        expectedUserId: 'operator',
+        expectedTenantId: null,
+      }),
+    );
   });
 
   it('工具栏有发送入口', async () => {
@@ -138,7 +166,6 @@ describe('NotificationsPage', () => {
     expect(await screen.findByText('发送通知 / 公告')).toBeInTheDocument();
   });
 
-  // T-模块7：antd v6 Timeline 从 items.children 改为 items.content，写错会静默渲染空尝试链
   it('详情抽屉渲染尝试链（Timeline content 契约回归）', async () => {
     vi.mocked(service.getNotificationDetail).mockResolvedValue({
       ...mockList.items[0],

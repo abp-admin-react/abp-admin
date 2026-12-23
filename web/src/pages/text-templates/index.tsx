@@ -1,8 +1,12 @@
-import { PageContainer } from '@ant-design/pro-components';
-import { useAccess } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
-import { Alert, Button, Input, Modal, message, Popconfirm, Select } from 'antd';
-import React, { useEffect, useRef, useState } from 'react';
+import {
+  PageContainer,
+  type ProColumns,
+  ProTable,
+} from '@ant-design/pro-components';
+import { useAccess, useModel } from '@umijs/max';
+import { Alert, App, Button, Input, Modal, Select, Typography } from 'antd';
+import type React from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   type EnabledLanguage,
   getEnabledLanguages,
@@ -15,12 +19,13 @@ import {
   type TextTemplate,
   updateTextTemplate,
 } from '@/abp/textTemplates';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
 
 const TextTemplatesPage: React.FC = () => {
+  const { message, modal } = App.useApp();
+  const { initialState } = useModel('@@initialState');
+  const tenant = initialState?.currentTenant;
+  const owner = tenant?.id ? `租户「${tenant.name || tenant.id}」` : '当前平台';
   const access = useAccess();
   const [languages, setLanguages] = useState<EnabledLanguage[]>([]);
   const [selectedCulture, setSelectedCulture] = useState<string | undefined>(
@@ -29,7 +34,6 @@ const TextTemplatesPage: React.FC = () => {
   const [editingTemplate, setEditingTemplate] = useState<TextTemplate | null>(
     null,
   );
-  const [editModalVisible, setEditModalVisible] = useState(false);
   const [editContent, setEditContent] = useState('');
   const [loading, setLoading] = useState(false);
   const contentRequest = useRef(0);
@@ -38,15 +42,24 @@ const TextTemplatesPage: React.FC = () => {
     !!template &&
     (template.isSandboxed || access.canEditNonSandboxedTemplates);
 
-  // 加载语言列表
   useEffect(() => {
+    let current = true;
+    setLanguages([]);
     const load = access.canManageLanguages
       ? getLanguages().then(({ items }) => items)
       : getEnabledLanguages();
-    load.then(setLanguages).catch(() => message.error('语言列表加载失败'));
-  }, [access.canManageLanguages]);
+    load
+      .then((items) => {
+        if (current) setLanguages(items);
+      })
+      .catch(() => {
+        if (current) message.error('语言列表加载失败');
+      });
+    return () => {
+      current = false;
+    };
+  }, [access.canManageLanguages, message]);
 
-  // 打开编辑模态框
   const openEditModal = async (template: TextTemplate, culture?: string) => {
     const request = ++contentRequest.current;
     setLoading(true);
@@ -56,7 +69,6 @@ const TextTemplatesPage: React.FC = () => {
       setEditingTemplate({ ...template, ...data });
       setEditContent(data.content || '');
       setSelectedCulture(culture);
-      setEditModalVisible(true);
     } catch {
       if (request === contentRequest.current) message.error('加载模板内容失败');
     } finally {
@@ -64,13 +76,22 @@ const TextTemplatesPage: React.FC = () => {
     }
   };
 
-  const closeTemplate = () => {
-    contentRequest.current++;
-    setLoading(false);
-    setEditModalVisible(false);
+  const dirty = editContent !== (editingTemplate?.content ?? '');
+  const leaveEditor = (next: () => void) => {
+    if (loading) return;
+    if (!dirty) return next();
+    modal.confirm({
+      title: '放弃未保存的模板修改？',
+      content: '离开后将丢失本次输入。',
+      okText: '放弃修改',
+      cancelText: '继续编辑',
+      okButtonProps: { danger: true },
+      focusable: { autoFocusButton: 'cancel' },
+      onOk: next,
+    });
   };
+  const closeTemplate = () => leaveEditor(() => setEditingTemplate(null));
 
-  // 保存模板
   const handleSave = async () => {
     if (!editingTemplate || !canEdit(editingTemplate) || loading) return;
 
@@ -82,7 +103,7 @@ const TextTemplatesPage: React.FC = () => {
         cultureName: selectedCulture,
       });
       message.success('已保存');
-      setEditModalVisible(false);
+      setEditingTemplate(null);
       grid.refresh();
     } catch (error: any) {
       message.error(error?.data?.error?.message || '保存失败');
@@ -91,7 +112,6 @@ const TextTemplatesPage: React.FC = () => {
     }
   };
 
-  // 恢复默认
   const handleRestore = async (template: TextTemplate, culture?: string) => {
     if (loading || !access.canUpdateTextTemplates) return;
     setLoading(true);
@@ -101,7 +121,7 @@ const TextTemplatesPage: React.FC = () => {
         cultureName: culture,
       });
       message.success('已恢复默认');
-      setEditModalVisible(false);
+      setEditingTemplate(null);
       grid.refresh();
     } catch (error: any) {
       message.error(error?.data?.error?.message || '恢复默认失败');
@@ -110,97 +130,118 @@ const TextTemplatesPage: React.FC = () => {
     }
   };
 
-  // 文化选项
   const cultureOptions = [
-    { label: '默认（文化无关）', value: '' },
+    { label: '默认内容（不限语言）', value: '' },
     ...languages.map((lang) => ({
       label: lang.displayName || lang.cultureName,
       value: lang.cultureName,
     })),
   ];
+  const restoreScope = selectedCulture
+    ? cultureOptions.find((option) => option.value === selectedCulture)
+        ?.label || selectedCulture
+    : '全部语言';
+  const templateTitle = editingTemplate?.displayName || editingTemplate?.name;
+  const confirmRestore = () => {
+    if (!editingTemplate || loading) return;
+    modal.confirm({
+      title: `恢复「${templateTitle}」的${restoreScope}？`,
+      content: (
+        <>
+          <p>
+            {owner}将移除
+            {selectedCulture
+              ? `「${restoreScope}」的覆盖内容，其他语言保持不变。`
+              : '默认内容及所有语言的覆盖记录。'}
+          </p>
+          {dirty && <p>未保存的修改也会丢失。</p>}
+        </>
+      ),
+      okText: `恢复${restoreScope}`,
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      focusable: { autoFocusButton: 'cancel' },
+      onOk: () => handleRestore(editingTemplate, selectedCulture),
+    });
+  };
 
-  const grid = useSearchableRemoteGrid<TextTemplate>({
-    columnDefs: toGridColumns<TextTemplate>(
-      [
-        {
-          title: '名称',
-          dataIndex: 'name',
-          width: 300,
-        },
-        {
-          title: '显示名',
-          dataIndex: 'displayName',
-          ellipsis: true,
-        },
-        {
-          title: '布局',
-          dataIndex: 'isLayout',
-          width: 80,
-
-          valueEnum: { true: { text: '是' }, false: { text: '否' } },
-        },
-        {
-          title: '沙箱',
-          dataIndex: 'isSandboxed',
-          width: 80,
-
-          render: (_, record) => (
-            <span style={{ color: record.isSandboxed ? 'green' : 'red' }}>
-              {record.isSandboxed ? '是' : '否'}
-            </span>
-          ),
-        },
-        {
-          title: '操作',
-          valueType: 'option',
-          width: 200,
-          render: (_, record) => [
-            <a key="edit" onClick={() => openEditModal(record)}>
-              {canEdit(record) ? '编辑' : '查看'}
-            </a>,
-            access.canUpdateTextTemplates && (
-              <Popconfirm
-                key="restore"
-                title="确定要恢复默认内容吗？"
-                description="将删除当前租户对该模板的所有覆盖记录。"
-                onConfirm={() => handleRestore(record)}
-              >
-                <a style={{ color: 'orange' }}>恢复默认</a>
-              </Popconfirm>
-            ),
-          ],
-        },
-      ],
-      { pro: true, kinds: { isLayout: 'boolean', isSandboxed: 'boolean' } },
-    ),
-    getRowId: ({ data }) => data.name,
-    ariaLabel: '文本模板',
-    query: queryTextTemplates,
+  const columns: ProColumns<TextTemplate>[] = [
+    {
+      sorter: true,
+      title: '模板',
+      dataIndex: 'displayName',
+      render: (_, row) => (
+        <div style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+          {row.displayName || row.name}
+          {row.displayName && (
+            <Typography.Paragraph
+              type="secondary"
+              style={{ margin: 0 }}
+              ellipsis={{ rows: 1, tooltip: row.name }}
+            >
+              {row.name}
+            </Typography.Paragraph>
+          )}
+        </div>
+      ),
+    },
+    { title: '模板编码', dataIndex: 'name', hideInTable: true },
+    {
+      title: '布局',
+      dataIndex: 'isLayout',
+      hideInTable: true,
+      valueEnum: { true: '是', false: '否' },
+    },
+    {
+      title: '沙箱',
+      dataIndex: 'isSandboxed',
+      hideInTable: true,
+      valueEnum: { true: '是', false: '否' },
+    },
+    {
+      title: '操作',
+      valueType: 'option',
+      width: 76,
+      render: (_, record) => (
+        <Button
+          type="link"
+          size="small"
+          disabled={loading}
+          onClick={() => openEditModal(record)}
+        >
+          {canEdit(record) ? '编辑' : '查看'}
+        </Button>
+      ),
+    },
+  ];
+  const grid = useProQuery<TextTemplate>(queryTextTemplates, {
+    name: '文本模板',
+    remember: true,
+    columns,
+    kinds: { isLayout: 'boolean', isSandboxed: 'boolean' },
   });
 
   return (
     <PageContainer>
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 8,
-          marginBottom: 8,
-        }}
-      >
-        {grid.searchBox}
-      </div>
-      <AgGridReact<TextTemplate> {...grid.gridProps} />
+      <div className="admin-table-toolbar">{grid.searchBox}</div>
+      <ProTable<TextTemplate>
+        {...listDefaults}
+        scroll={undefined}
+        tableLayout="fixed"
+        aria-label="文本模板"
+        rowKey={(data) => data.name}
+        columns={columns}
+        {...grid.queryProps}
+      />
 
-      {/* 编辑模态框 */}
       <Modal
-        title={`${canEdit(editingTemplate) ? '编辑模板' : '查看模板'} - ${editingTemplate?.name ?? ''}`}
-        open={editModalVisible}
+        title={`${canEdit(editingTemplate) ? '编辑模板' : '查看模板'} · ${templateTitle ?? ''}`}
+        open={!!editingTemplate}
+        destroyOnHidden
         onCancel={closeTemplate}
         width={800}
         footer={[
-          <Button key="cancel" onClick={closeTemplate}>
+          <Button key="cancel" disabled={loading} onClick={closeTemplate}>
             关闭
           </Button>,
           canEdit(editingTemplate) && (
@@ -215,21 +256,25 @@ const TextTemplatesPage: React.FC = () => {
           ),
         ]}
       >
-        {/* 非沙箱警告 */}
         {editingTemplate?.isSandboxed === false && (
           <Alert
             type="warning"
             showIcon
-            message="非沙箱模板警告"
+            title="非沙箱模板警告"
             description="此模板使用非沙箱渲染引擎，可以执行任意代码。编辑此模板需要特殊权限，请谨慎操作。"
             style={{ marginBottom: 16 }}
           />
         )}
 
-        {/* 文化选择 */}
+        <Typography.Paragraph type="secondary">
+          {owner} · {editingTemplate?.isLayout ? '布局模板' : '内容模板'} ·{' '}
+          {editingTemplate?.isSandboxed ? '沙箱' : '非沙箱'}
+          <br />
+          <Typography.Text copyable>{editingTemplate?.name}</Typography.Text>
+        </Typography.Paragraph>
         <div style={{ marginBottom: 16 }}>
           <label htmlFor="template-culture" style={{ marginRight: 8 }}>
-            文化：
+            语言
           </label>
           <Select
             id="template-culture"
@@ -238,15 +283,14 @@ const TextTemplatesPage: React.FC = () => {
             value={selectedCulture || ''}
             onChange={(value) => {
               const culture = value || undefined;
-              if (editingTemplate) {
-                openEditModal(editingTemplate, culture);
+              if (editingTemplate && culture !== selectedCulture) {
+                leaveEditor(() => void openEditModal(editingTemplate, culture));
               }
             }}
             options={cultureOptions}
           />
         </div>
 
-        {/* 内容编辑器（Modal 内无 ProForm 上下文，直接用受控 Input.TextArea） */}
         <Input.TextArea
           aria-label="模板内容"
           rows={16}
@@ -256,22 +300,18 @@ const TextTemplatesPage: React.FC = () => {
           readOnly={loading || !canEdit(editingTemplate)}
         />
 
-        {/* 恢复默认按钮 */}
         {access.canUpdateTextTemplates && (
-          <div style={{ marginTop: 16, textAlign: 'right' }}>
-            <Popconfirm
-              title="确定要恢复默认内容吗？"
-              description={`将删除当前租户对该模板${selectedCulture ? ` (${selectedCulture})` : ''}的覆盖记录。`}
-              onConfirm={() =>
-                editingTemplate &&
-                handleRestore(editingTemplate, selectedCulture)
-              }
+          <details style={{ marginTop: 12 }}>
+            <summary style={{ cursor: 'pointer' }}>恢复系统默认内容</summary>
+            <Button
+              type="link"
+              danger
+              disabled={loading}
+              onClick={confirmRestore}
             >
-              <Button danger disabled={loading}>
-                恢复默认
-              </Button>
-            </Popconfirm>
-          </div>
+              恢复{restoreScope}
+            </Button>
+          </details>
         )}
       </Modal>
     </PageContainer>

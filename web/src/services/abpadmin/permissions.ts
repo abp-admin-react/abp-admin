@@ -1,10 +1,6 @@
-// @ts-ignore
-/* eslint-disable */
 import { request } from "@umijs/max";
 
-/** 此处后端没有提供注释 GET /api/permission-management/permissions */
 export async function getApiPermissionManagementPermissions(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiPermissionManagementPermissionsParams,
   options?: { [key: string]: any }
 ) {
@@ -20,9 +16,7 @@ export async function getApiPermissionManagementPermissions(
   );
 }
 
-/** 此处后端没有提供注释 PUT /api/permission-management/permissions */
 export async function putApiPermissionManagementPermissions(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiPermissionManagementPermissionsParams,
   body: API.UpdatePermissionsDto,
   options?: { [key: string]: any }
@@ -40,9 +34,7 @@ export async function putApiPermissionManagementPermissions(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/permission-management/permissions/by-group */
 export async function getApiPermissionManagementPermissionsByGroup(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiPermissionManagementPermissionsByGroupParams,
   options?: { [key: string]: any }
 ) {
@@ -58,9 +50,7 @@ export async function getApiPermissionManagementPermissionsByGroup(
   );
 }
 
-/** 此处后端没有提供注释 GET /api/permission-management/permissions/resource */
 export async function getApiPermissionManagementPermissionsResource(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiPermissionManagementPermissionsResourceParams,
   options?: { [key: string]: any }
 ) {
@@ -76,9 +66,7 @@ export async function getApiPermissionManagementPermissionsResource(
   );
 }
 
-/** 此处后端没有提供注释 PUT /api/permission-management/permissions/resource */
 export async function putApiPermissionManagementPermissionsResource(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiPermissionManagementPermissionsResourceParams,
   body: API.UpdateResourcePermissionsDto,
   options?: { [key: string]: any }
@@ -96,9 +84,7 @@ export async function putApiPermissionManagementPermissionsResource(
   });
 }
 
-/** 此处后端没有提供注释 DELETE /api/permission-management/permissions/resource */
 export async function deleteApiPermissionManagementPermissionsResource(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.deleteApiPermissionManagementPermissionsResourceParams,
   options?: { [key: string]: any }
 ) {
@@ -111,9 +97,7 @@ export async function deleteApiPermissionManagementPermissionsResource(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/permission-management/permissions/resource-definitions */
 export async function getApiPermissionManagementPermissionsResourceDefinitions(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiPermissionManagementPermissionsResourceDefinitionsParams,
   options?: { [key: string]: any }
 ) {
@@ -129,9 +113,7 @@ export async function getApiPermissionManagementPermissionsResourceDefinitions(
   );
 }
 
-/** 此处后端没有提供注释 GET /api/permission-management/permissions/resource-provider-key-lookup-services */
 export async function getApiPermissionManagementPermissionsResourceProviderKeyLookupServices(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiPermissionManagementPermissionsResourceProviderKeyLookupServicesParams,
   options?: { [key: string]: any }
 ) {
@@ -147,9 +129,7 @@ export async function getApiPermissionManagementPermissionsResourceProviderKeyLo
   );
 }
 
-/** 此处后端没有提供注释 GET /api/permission-management/permissions/resource/by-provider */
 export async function getApiPermissionManagementPermissionsResourceByProvider(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiPermissionManagementPermissionsResourceByProviderParams,
   options?: { [key: string]: any }
 ) {
@@ -165,9 +145,7 @@ export async function getApiPermissionManagementPermissionsResourceByProvider(
   );
 }
 
-/** 此处后端没有提供注释 GET /api/permission-management/permissions/search-resource-provider-keys */
 export async function getApiPermissionManagementPermissionsSearchResourceProviderKeys(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiPermissionManagementPermissionsSearchResourceProviderKeysParams,
   options?: { [key: string]: any }
 ) {

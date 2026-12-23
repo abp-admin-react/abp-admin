@@ -1,19 +1,21 @@
-import { RollbackOutlined, SaveOutlined } from '@ant-design/icons';
-import { PageContainer } from '@ant-design/pro-components';
-import { useAccess } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
 import {
+  PageContainer,
+  type ProColumns,
+  ProTable,
+} from '@ant-design/pro-components';
+import { useAccess, useSearchParams } from '@umijs/max';
+import {
+  App,
   Button,
+  Empty,
   Input,
-  message,
-  Popconfirm,
+  Modal,
   Select,
   Space,
   Switch,
-  Tooltip,
+  Typography,
 } from 'antd';
-import React, { useEffect, useState } from 'react';
-import type { GridQuery } from '@/abp/gridQuery';
+import { useEffect, useState } from 'react';
 import {
   type EnabledLanguage,
   getEnabledLanguages,
@@ -23,278 +25,285 @@ import {
   restoreLanguageText,
   updateLanguageText,
 } from '@/abp/localizationAdmin';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
 
-const LanguageTextsPage: React.FC = () => {
+const textKey = (text: LanguageText) =>
+  JSON.stringify([text.resourceName, text.cultureName, text.name]);
+
+function LanguageTextsPage({ culture }: { culture: string }) {
+  const { message, modal } = App.useApp();
   const [resourceNames, setResourceNames] = useState<string[]>([]);
-  const [languages, setLanguages] = useState<EnabledLanguage[]>([]);
-  const [baseCulture, setBaseCulture] = useState<string | undefined>(undefined);
-  // 默认用第二个启用语言作为目标文化；只有一种时使用第一种。
-  const [targetCulture, setTargetCulture] = useState<string | undefined>(
-    undefined,
-  );
-  const [editingKey, setEditingKey] = useState<string>('');
+  const [languages, setLanguages] = useState<EnabledLanguage[]>();
+  const [base, setBaseCulture] = useState<string>();
+  const [target, setTargetCulture] = useState<string>();
+  const linked = languages?.find((item) => item.cultureName === culture);
+  const baseCulture =
+    base ??
+    languages?.find((item) => item.cultureName !== linked?.cultureName)
+      ?.cultureName ??
+    languages?.[0]?.cultureName ??
+    '';
+  const targetCulture =
+    target ??
+    (culture
+      ? linked?.cultureName
+      : (languages?.[1]?.cultureName ?? languages?.[0]?.cultureName)) ??
+    '';
+  const [editing, setEditing] = useState<LanguageText>();
   const [editingValue, setEditingValue] = useState<string>('');
   const [onlyEmpty, setOnlyEmpty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const scope = JSON.stringify([targetCulture, baseCulture, onlyEmpty]);
   const access = useAccess();
+  useEffect(() => {
+    setEditing(undefined);
+    setEditingValue('');
+  }, [access.canEditLanguageTexts, scope]);
 
   useEffect(() => {
-    // 加载资源名称列表；失败要可见——静默吞掉会让"资源"下拉为空且列表无从过滤
     getLanguageTextResourceNames()
       .then((res) => {
         setResourceNames(res.items || []);
       })
       .catch(() => message.error('加载资源列表失败，请刷新重试'));
-    // 加载语言列表；基准/目标文化默认取启用语言（Pro 同款：基准=第一个，目标=第二个，否则第一个）。
-    // 失败或无启用语言时 targetCulture 保持 undefined，列表守卫回空页——必须提示，否则空表像"无数据"
     getEnabledLanguages()
-      .then((enabled) => {
-        setLanguages(enabled);
-        setBaseCulture((current) => current ?? enabled[0]?.cultureName);
-        setTargetCulture(
-          (current) =>
-            current ?? enabled[1]?.cultureName ?? enabled[0]?.cultureName,
-        );
-        if (!enabled.length) {
-          message.warning('没有启用的语言，无法浏览本地化文本');
-        }
-      })
-      .catch(() => message.error('加载语言列表失败，请刷新重试'));
-  }, []);
-
-  // 覆盖保存：写入当前上下文（host 或本租户）的覆盖行，空值=显式标记未翻译。
-  // 成功后 reload 当页：生效值与 isOverridden 都以下一次列表查询的最新口径为准。
-  const handleSave = async (record: LanguageText) => {
-    if (!record.resourceName || !record.cultureName || !record.name) return;
-    try {
-      await updateLanguageText({
-        resourceName: record.resourceName,
-        cultureName: record.cultureName,
-        name: record.name,
-        value: editingValue,
+      .then(setLanguages)
+      .catch(() => {
+        setLanguages([]);
+        message.error('加载语言列表失败，请刷新重试');
       });
-      message.success('保存成功');
-      setEditingKey('');
+  }, [message]);
+
+  const submitText = async (action: 'save' | 'restore') => {
+    if (!editing || saving || !access.canEditLanguageTexts) return;
+    const { resourceName, cultureName, name } = editing;
+    if (
+      !resourceName ||
+      !cultureName ||
+      !name ||
+      cultureName !== targetCulture ||
+      (action === 'restore' && !editing.isOverridden)
+    )
+      return;
+    const key = { resourceName, cultureName, name };
+    setSaving(true);
+    try {
+      if (action === 'restore') {
+        await restoreLanguageText(key);
+        message.success('已恢复默认');
+      } else {
+        await updateLanguageText({ ...key, value: editingValue });
+        message.success('保存成功');
+      }
+      setEditing(undefined);
       grid.refresh();
     } catch (e: any) {
-      message.error(e?.response?.data?.error?.message || '保存失败');
+      message.error(
+        e?.response?.data?.error?.message ||
+          (action === 'restore' ? '恢复失败' : '保存失败'),
+      );
+    } finally {
+      setSaving(false);
     }
   };
 
-  // 恢复默认：后端只删当前上下文那一层覆盖行（per-context 语义）。
-  // 与列表 isOverridden（当前层口径）同口径——按钮仅在 true 时可点，点击必然删除覆盖行；
-  // 但若覆盖值恰好等于下层提供值，显示值可能不变（存储变化 ≠ 显示变化）。
-  const handleRestore = async (record: LanguageText) => {
-    if (!record.resourceName || !record.cultureName || !record.name) return;
-    try {
-      await restoreLanguageText({
-        resourceName: record.resourceName,
-        cultureName: record.cultureName,
-        name: record.name,
-      });
-      message.success('已恢复默认');
-      grid.refresh();
-    } catch (e: any) {
-      message.error(e?.response?.data?.error?.message || '恢复失败');
-    }
+  const leave = (next: () => void) => {
+    if (saving) return;
+    if (!editing || editingValue === (editing.value ?? '')) return next();
+    modal.confirm({
+      title: '放弃未保存的译文？',
+      content: `${editing.name} · ${targetCulture}`,
+      okText: '放弃修改',
+      cancelText: '继续编辑',
+      okButtonProps: { danger: true },
+      focusable: { autoFocusButton: 'cancel' },
+      onOk: next,
+    });
   };
 
-  const isEditing = (record: LanguageText) =>
-    editingKey ===
-    `${record.resourceName}-${record.cultureName}-${record.name}`;
-
-  // 语言选择器的公共渲染（基准/目标两个下拉仅 label/值/回调不同）；
-  // 返回 JSX 的普通函数而非内部组件——避免每次渲染产生新组件类型导致整棵子树重挂载
   const renderCultureSelect = (
     label: string,
     value: string | undefined,
     onChange: (value: string) => void,
   ) => (
-    <>
+    <Space>
       <span>{label}</span>
       <Select
+        aria-label={label}
         size="small"
         style={{ width: 140 }}
         value={value}
-        onChange={onChange}
-        options={languages.map((lang) => ({
+        disabled={saving}
+        onChange={(value) => leave(() => onChange(value))}
+        loading={!languages}
+        options={languages?.map((lang) => ({
           value: lang.cultureName ?? '',
           label: lang.displayName ?? lang.cultureName,
         }))}
         allowClear={false}
       />
-    </>
+    </Space>
   );
 
-  const gridQuery = React.useCallback(
-    (input: GridQuery, signal: AbortSignal) =>
-      targetCulture
-        ? queryLanguageTexts(
-            {
-              cultureName: targetCulture,
-              baseCultureName: baseCulture ?? '',
-              onlyEmpty,
-            },
-            input,
-            signal,
-          )
-        : Promise.resolve({ items: [], totalCount: 0 }),
-    [targetCulture, baseCulture, onlyEmpty],
+  const columns: ProColumns<LanguageText>[] = [
+    {
+      sorter: true,
+      title: '资源',
+      dataIndex: 'resourceName',
+      width: 110,
+      ellipsis: true,
+      search: resourceNames.length > 0,
+      valueEnum: Object.fromEntries(resourceNames.map((name) => [name, name])),
+    },
+    {
+      sorter: true,
+      title: '文本键',
+      dataIndex: 'name',
+      width: 172,
+      ellipsis: true,
+    },
+    {
+      sorter: true,
+      title: '原文',
+      dataIndex: 'baseValue',
+      ellipsis: true,
+      render: (_, row) => row.baseValue || '（空）',
+    },
+    {
+      sorter: true,
+      title: '译文',
+      dataIndex: 'value',
+      ellipsis: true,
+      render: (_, row) => row.value || '（空）',
+    },
+    {
+      fixed: 'right',
+      title: '操作',
+      valueType: 'option',
+      width: 72,
+      render: (_, record) => (
+        <Button
+          disabled={saving}
+          type="link"
+          size="small"
+          onClick={() => {
+            setEditing(record);
+            setEditingValue(record.value ?? '');
+          }}
+        >
+          {access.canEditLanguageTexts ? '编辑' : '查看'}
+        </Button>
+      ),
+    },
+  ];
+  const grid = useProQuery<LanguageText>(
+    (input, signal) =>
+      queryLanguageTexts(
+        { cultureName: targetCulture, baseCultureName: baseCulture, onlyEmpty },
+        input,
+        signal,
+      ),
+    {
+      name: '语言文本',
+      remember: true,
+      columns,
+      recordId: scope,
+    },
   );
-  const grid = useSearchableRemoteGrid<LanguageText>({
-    columnDefs: toGridColumns<LanguageText>(
-      [
-        {
-          title: '资源',
-          dataIndex: 'resourceName',
-          valueEnum: Object.fromEntries(
-            resourceNames.map((name) => [name, name]),
-          ),
-        },
-        {
-          title: 'Key',
-          dataIndex: 'name',
-          ellipsis: true,
-        },
-        {
-          title: '基准语言',
-          dataIndex: 'baseValue',
-          ellipsis: true,
-          render: (_, record) => {
-            if (isEditing(record)) {
-              return <span style={{ color: '#999' }}>—</span>;
-            }
-            return (
-              record.baseValue || <span style={{ color: '#999' }}>(空)</span>
-            );
-          },
-        },
-        {
-          title: '值',
-          dataIndex: 'value',
-          ellipsis: true,
-          render: (_, record) => {
-            if (isEditing(record)) {
-              return (
-                <Input.TextArea
-                  value={editingValue}
-                  onChange={(e) => setEditingValue(e.target.value)}
-                  rows={2}
-                />
-              );
-            }
-            return _ || <span style={{ color: '#999' }}>(空)</span>;
-          },
-        },
-        {
-          title: '操作',
-          valueType: 'option',
-          width: 150,
-          render: (_, record) => {
-            if (isEditing(record)) {
-              return [
-                <Button
-                  key="save"
-                  type="link"
-                  size="small"
-                  icon={<SaveOutlined />}
-                  onClick={() => handleSave(record)}
-                >
-                  保存
-                </Button>,
-                <Button
-                  key="cancel"
-                  type="link"
-                  size="small"
-                  onClick={() => setEditingKey('')}
-                >
-                  取消
-                </Button>,
-              ];
-            }
-            return [
-              access.canEditLanguageTexts && (
-                <Button
-                  key="edit"
-                  type="link"
-                  size="small"
-                  onClick={() => {
-                    setEditingKey(
-                      `${record.resourceName}-${record.cultureName}-${record.name}`,
-                    );
-                    setEditingValue(record.value || '');
-                  }}
-                >
-                  编辑
-                </Button>
-              ),
-              access.canEditLanguageTexts && (
-                <Tooltip
-                  title={
-                    record.isOverridden
-                      ? undefined
-                      : // isOverridden = 当前层级（host 或本租户）是否有覆盖行（后端口径）。
-                        // false = 当前层没有可删的覆盖行 → 按钮禁用；
-                        // 此时显示的值来自静态默认或上级 host 配置，恢复本就无从谈起
-                        '该条目在当前层级没有覆盖记录，「恢复默认」不会产生变化'
-                  }
-                >
-                  <Popconfirm
-                    key="restore"
-                    title="确定恢复默认值？"
-                    disabled={!record.isOverridden}
-                    onConfirm={() => handleRestore(record)}
-                  >
-                    <Button
-                      type="link"
-                      size="small"
-                      icon={<RollbackOutlined />}
-                      disabled={!record.isOverridden}
-                    >
-                      恢复默认
-                    </Button>
-                  </Popconfirm>
-                </Tooltip>
-              ),
-            ].filter(Boolean);
-          },
-        },
-      ],
-      { pro: true, kinds: {} },
-    ),
-    getRowId: ({ data }) =>
-      JSON.stringify([data.resourceName, data.cultureName, data.name]),
-    ariaLabel: '语言文本',
-    query: gridQuery,
-  });
 
   return (
     <PageContainer>
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 8,
-          marginBottom: 8,
-        }}
-      >
+      <div className="admin-table-toolbar">
         {grid.searchBox}
-        {
-          <Space>
-            {renderCultureSelect('基准语言', baseCulture, setBaseCulture)}
-            {renderCultureSelect('目标语言', targetCulture, setTargetCulture)}
-            <Switch checked={onlyEmpty} onChange={setOnlyEmpty} />
-            <span>只显示空值</span>
-          </Space>
-        }
+        {renderCultureSelect('基准语言', baseCulture, setBaseCulture)}
+        {renderCultureSelect('目标语言', targetCulture, setTargetCulture)}
+        <Space>
+          <Switch
+            aria-label="只显示空值"
+            checked={onlyEmpty}
+            disabled={saving}
+            onChange={(value) => leave(() => setOnlyEmpty(value))}
+          />
+          <span>只显示空值</span>
+        </Space>
       </div>
-      <AgGridReact<LanguageText> {...grid.gridProps} />
+      {targetCulture ? (
+        <ProTable<LanguageText>
+          key={scope}
+          {...listDefaults}
+          scroll={{ x: 630 }}
+          aria-label="语言文本"
+          rowKey={textKey}
+          columns={columns}
+          {...grid.queryProps}
+        />
+      ) : languages ? (
+        <Empty
+          description={
+            culture && languages.length
+              ? '目标语言未启用，请重新选择'
+              : '没有可用的语言'
+          }
+        />
+      ) : null}
+      {editing && (
+        <Modal
+          open
+          title={access.canEditLanguageTexts ? '编辑译文' : '查看译文'}
+          onCancel={() => leave(() => setEditing(undefined))}
+          cancelText={access.canEditLanguageTexts ? '取消' : '关闭'}
+          cancelButtonProps={{ disabled: saving }}
+          confirmLoading={saving}
+          okText="保存"
+          okButtonProps={{ hidden: !access.canEditLanguageTexts }}
+          onOk={() => submitText('save')}
+        >
+          <Typography.Paragraph type="secondary">
+            {editing.resourceName} / {editing.name}
+          </Typography.Paragraph>
+          <strong>原文（{baseCulture}）</strong>
+          <Typography.Paragraph
+            style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+          >
+            {editing.baseValue || '（空）'}
+          </Typography.Paragraph>
+          <label htmlFor="translation-content">译文（{targetCulture}）</label>
+          <Input.TextArea
+            id="translation-content"
+            autoFocus
+            rows={5}
+            disabled={saving}
+            readOnly={!access.canEditLanguageTexts}
+            value={editingValue}
+            onChange={(event) => setEditingValue(event.target.value)}
+          />
+          {access.canEditLanguageTexts && editing.isOverridden && (
+            <Button
+              type="link"
+              disabled={saving}
+              onClick={() =>
+                modal.confirm({
+                  title: `恢复「${editing.name}」的 ${targetCulture} 默认值？`,
+                  content: '将删除当前层级对此语言的覆盖值，并放弃本次输入。',
+                  okText: '恢复默认',
+                  cancelText: '取消',
+                  okButtonProps: { danger: true },
+                  focusable: { autoFocusButton: 'cancel' },
+                  onOk: () => submitText('restore'),
+                })
+              }
+            >
+              恢复默认
+            </Button>
+          )}
+        </Modal>
+      )}
     </PageContainer>
   );
-};
+}
 
-export default LanguageTextsPage;
+export default function LanguageTexts() {
+  const [params] = useSearchParams();
+  const culture = params.get('culture') ?? '';
+  return <LanguageTextsPage key={culture} culture={culture} />;
+}

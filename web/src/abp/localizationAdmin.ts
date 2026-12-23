@@ -43,7 +43,6 @@ type LanguageTextKey = Pick<
   'resourceName' | 'cultureName' | 'name'
 >;
 
-/** 选择语言只需要启用项，来自 ABP 应用配置的 ILanguageProvider。 */
 export async function getEnabledLanguages() {
   return (await getApplicationConfiguration()).localization?.languages ?? [];
 }
@@ -72,28 +71,6 @@ export function setDefaultLanguage(id: string) {
 
 export function getLanguageTextResourceNames() {
   return request<{ items: string[] }>(`${textPath}/resource-names`);
-}
-
-export function getLanguageTexts(input: {
-  resourceName?: string;
-  cultureName: string;
-  baseCultureName?: string;
-  filter?: string;
-  onlyEmpty: boolean;
-  skipCount: number;
-  maxResultCount: number;
-}) {
-  return request<{ items: LanguageText[]; totalCount: number }>(textPath, {
-    params: {
-      ResourceName: input.resourceName,
-      CultureName: input.cultureName,
-      BaseCultureName: input.baseCultureName,
-      Filter: input.filter,
-      OnlyEmpty: input.onlyEmpty,
-      SkipCount: input.skipCount,
-      MaxResultCount: input.maxResultCount,
-    },
-  });
 }
 
 export function updateLanguageText(data: LanguageTextKey & { value: string }) {

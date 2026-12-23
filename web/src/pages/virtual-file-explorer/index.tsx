@@ -1,12 +1,13 @@
 import {
   PageContainer,
   ProCard,
+  type ProColumns,
   ProDescriptions,
+  ProTable,
 } from '@ant-design/pro-components';
-import type { ICellRendererParams } from 'ag-grid-community';
-import { AgGridReact } from 'ag-grid-react';
 import { App, Breadcrumb, Button, Drawer, Typography } from 'antd';
-import React, { useCallback, useState } from 'react';
+import type React from 'react';
+import { useCallback, useState } from 'react';
 import type { GridQuery } from '@/abp/gridQuery';
 import {
   getVirtualFileContent,
@@ -14,10 +15,7 @@ import {
   type VirtualFileContentDto,
   type VirtualFileItemDto,
 } from '@/abp/virtualFileExplorer';
-import {
-  type RemoteColumn,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
 
 const VirtualFileExplorerPage: React.FC = () => {
   const { message } = App.useApp();
@@ -30,13 +28,14 @@ const VirtualFileExplorerPage: React.FC = () => {
       queryVirtualFiles(path, input, signal),
     [path],
   );
-  const columns: RemoteColumn<VirtualFileItemDto>[] = [
+  const columns: ProColumns<VirtualFileItemDto>[] = [
     {
-      field: 'name',
-      headerName: '名称',
+      dataIndex: 'name',
+      sorter: true,
+      title: '名称',
       minWidth: 210,
-      flex: 1,
-      cellRenderer: ({ data }: ICellRendererParams<VirtualFileItemDto>) =>
+
+      render: (_, data) =>
         data?.isDirectory ? (
           <Button type="link" onClick={() => setPath(data.path)}>
             {data.name}/
@@ -46,19 +45,18 @@ const VirtualFileExplorerPage: React.FC = () => {
         ),
     },
     {
-      field: 'isDirectory',
-      headerName: '类型',
-      kind: 'boolean',
-      booleanLabels: { true: '目录', false: '文件' },
-      valueFormatter: ({ value }) => (value ? '目录' : '文件'),
+      dataIndex: 'isDirectory',
+      sorter: true,
+      title: '类型',
+      render: (_, row) => (row.isDirectory ? '目录' : '文件'),
     },
-    { field: 'length', headerName: '大小', kind: 'number' },
+    { dataIndex: 'length', sorter: true, title: '大小' },
     {
-      colId: 'actions',
-      headerName: '操作',
-      kind: 'display',
+      key: 'actions',
+      fixed: 'right',
+      title: '操作',
       width: 110,
-      cellRenderer: ({ data }: ICellRendererParams<VirtualFileItemDto>) =>
+      render: (_, data) =>
         data ? (
           <Button
             type="link"
@@ -77,12 +75,14 @@ const VirtualFileExplorerPage: React.FC = () => {
         ) : null,
     },
   ];
-  const { gridProps, searchBox } = useSearchableRemoteGrid({
-    columnDefs: columns,
-    query,
-    getRowId: ({ data }) => data.path,
-    ariaLabel: '当前目录',
+  const { queryProps, searchBox } = useProQuery(query, {
+    recordId: path,
+    columns,
+    name: '当前目录',
+    remember: true,
     search: { placeholder: '搜索当前目录的名称或路径' },
+    kinds: { isDirectory: 'boolean', length: 'number' },
+    choices: { isDirectory: { true: '目录', false: '文件' } },
   });
   const crumbs = path
     .split('/')
@@ -102,14 +102,30 @@ const VirtualFileExplorerPage: React.FC = () => {
         <Breadcrumb
           items={[
             {
-              title: <a onClick={() => setPath('/')}>根目录</a>,
+              title: (
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 0 }}
+                  onClick={() => setPath('/')}
+                >
+                  根目录
+                </Button>
+              ),
             },
             ...crumbs.map((item, index) => ({
               title:
                 index === crumbs.length - 1 ? (
                   item.title
                 ) : (
-                  <a onClick={() => setPath(item.href)}>{item.title}</a>
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ paddingInline: 0 }}
+                    onClick={() => setPath(item.href)}
+                  >
+                    {item.title}
+                  </Button>
                 ),
             })),
           ]}
@@ -120,7 +136,14 @@ const VirtualFileExplorerPage: React.FC = () => {
           </Button>
         ) : null}
         <div style={{ marginBlock: 12 }}>{searchBox}</div>
-        <AgGridReact {...gridProps} />
+        <ProTable<VirtualFileItemDto>
+          rowKey="path"
+          aria-label="当前目录"
+          {...listDefaults}
+          columns={columns}
+          key={path}
+          {...queryProps}
+        />
       </ProCard>
       <Drawer
         title={preview?.name}

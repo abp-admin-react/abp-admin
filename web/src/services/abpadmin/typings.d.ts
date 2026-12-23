@@ -195,7 +195,6 @@ declare namespace API {
   };
 
   type CacheKeyDto = {
-    /** 完整键名。 */
     key?: string;
     /** 值类型（string/hash/list/set/zset/stream/none）。 */
     type?: string;
@@ -219,7 +218,6 @@ declare namespace API {
     keyPrefix?: string;
     /** 库内总键数（Redis；memory 后端为 null）。 */
     totalKeys?: number;
-    /** Redis 服务器版本。 */
     redisVersion?: string;
     /** Redis 已用内存（字节）。 */
     usedMemoryBytes?: number;
@@ -423,15 +421,6 @@ declare namespace API {
     displayName: string;
   };
 
-  type CreateScheduledJobDto = {
-    name: string;
-    jobType: string;
-    cronExpression: string;
-    isEnabled?: boolean;
-    description?: string;
-    payload?: string;
-  };
-
   type CreateUpdateRoleDataScopeDto = {
     roleName: string;
     scopeType: DataScopeTypeEnum;
@@ -443,12 +432,6 @@ declare namespace API {
     targetUserId: string;
     startTime: string;
     endTime: string;
-  };
-
-  type CronPreviewDto = {
-    isValid?: boolean;
-    errorMessage?: string;
-    nextFireTimes?: string[];
   };
 
   type CurrentCultureDto = {
@@ -627,10 +610,6 @@ declare namespace API {
     id: string;
   };
 
-  type deleteApiAppScheduledJobIdParams = {
-    id: string;
-  };
-
   type deleteApiAppTenantIdDefaultConnectionStringParams = {
     id: string;
   };
@@ -686,7 +665,6 @@ declare namespace API {
   type DiskInfoDto = {
     /** 分区名（Windows 盘符 C:\ 或 Linux 挂载点 /）。 */
     name?: string;
-    /** 分区文件系统格式。 */
     driveFormat?: string;
     /** 总容量（字节）。 */
     totalBytes?: number;
@@ -1206,9 +1184,7 @@ declare namespace API {
   };
 
   type getApiAppOpenIddictTokenAdminTokensParams = {
-    /** 用户 Id（subject）。 */
     Subject?: string;
-    /** 应用 Id。 */
     ApplicationId?: string;
     /** 令牌类型：access_token / refresh_token / ...；空=全部。 */
     Type?: string;
@@ -1258,26 +1234,6 @@ declare namespace API {
   };
 
   type getApiAppRoleDataScopeParams = {
-    Sorting?: string;
-    SkipCount?: number;
-    MaxResultCount?: number;
-  };
-
-  type getApiAppScheduledJobIdExecutionsParams = {
-    id: string;
-    Sorting?: string;
-    SkipCount?: number;
-    MaxResultCount?: number;
-  };
-
-  type getApiAppScheduledJobIdParams = {
-    id: string;
-  };
-
-  type getApiAppScheduledJobParams = {
-    Name?: string;
-    JobType?: string;
-    IsEnabled?: boolean;
     Sorting?: string;
     SkipCount?: number;
     MaxResultCount?: number;
@@ -1881,7 +1837,6 @@ BaseCultureName 未传、key 不在基准文化里时为 null（前端显示为�
   type LinkedAccountDto = {
     /** 关联记录 Id（UnlinkAsync / SwitchAsync 的入参）。 */
     linkId?: string;
-    /** 对端账号 Id。 */
     userId?: string;
     userName?: string;
     emailAddress?: string;
@@ -1910,10 +1865,6 @@ BaseCultureName 未传、key 不在基准文化里时为 null（前端显示为�
 
   type ListResultDto1OrganizationUnitRoleDto = {
     items?: OrganizationUnitRoleDto[];
-  };
-
-  type ListResultDto1ScheduledJobTypeDto = {
-    items?: ScheduledJobTypeDto[];
   };
 
   type ListResultDto1String = {
@@ -1958,7 +1909,6 @@ DTO 层注解把超长输入转成 400（AppService 里 Check.Length 兜底抛�
     tenantId?: string;
     parentId?: string;
     type?: MenuTypeEnum;
-    /** 默认显示名。 */
     title?: string;
     /** 国际化 key 尾段，可空。 */
     name?: string;
@@ -2363,16 +2313,6 @@ DTO 层注解把超长输入转成 400（AppService 里 Check.Length 兜底抛�
     totalCount?: number;
   };
 
-  type PagedResultDto1ScheduledJobDto = {
-    items?: ScheduledJobDto[];
-    totalCount?: number;
-  };
-
-  type PagedResultDto1ScheduledJobExecutionDto = {
-    items?: ScheduledJobExecutionDto[];
-    totalCount?: number;
-  };
-
   type PagedResultDto1SecurityLogDto = {
     items?: SecurityLogDto[];
     totalCount?: number;
@@ -2536,19 +2476,6 @@ DTO 层注解把超长输入转成 400（AppService 里 Check.Length 兜底抛�
     id: string;
   };
 
-  type postApiAppScheduledJobIdSetEnabledParams = {
-    id: string;
-    isEnabled?: boolean;
-  };
-
-  type postApiAppScheduledJobIdTriggerParams = {
-    id: string;
-  };
-
-  type postApiAppScheduledJobPreviewCronParams = {
-    cronExpression?: string;
-  };
-
   type postApiAppTenantIdApplyPackageParams = {
     id: string;
   };
@@ -2672,10 +2599,6 @@ DTO 层注解把超长输入转成 400（AppService 里 Check.Length 兜底抛�
   };
 
   type putApiAppRoleDataScopeIdParams = {
-    id: string;
-  };
-
-  type putApiAppScheduledJobIdParams = {
     id: string;
   };
 
@@ -2840,37 +2763,6 @@ DTO 层注解把超长输入转成 400（AppService 里 Check.Length 兜底抛�
     items: SaveDataDictionaryItemInput[];
   };
 
-  type ScheduledJobDto = {
-    id?: string;
-    name?: string;
-    jobType?: string;
-    cronExpression?: string;
-    isEnabled?: boolean;
-    description?: string;
-    payload?: string;
-    lastRunTime?: string;
-    lastRunSuccess?: boolean;
-    lastRunMessage?: string;
-    nextRunTime?: string;
-  };
-
-  type ScheduledJobExecutionDto = {
-    id?: string;
-    scheduledJobId?: string;
-    startTime?: string;
-    endTime?: string;
-    success?: boolean;
-    message?: string;
-    durationMs?: number;
-    creationTime?: string;
-  };
-
-  type ScheduledJobTypeDto = {
-    jobType?: string;
-    /** 本地化后的展示名（服务端已按当前 UI 文化解析）。 */
-    displayName?: string;
-  };
-
   type SearchProviderKeyInfo = {
     providerKey?: string;
     providerDisplayName?: string;
@@ -2936,15 +2828,12 @@ DTO 层注解把超长输入转成 400（AppService 里 Check.Length 兜底抛�
   };
 
   type ServerMonitorDto = {
-    /** 机器名。 */
     machineName?: string;
     /** 操作系统描述（如 Microsoft Windows 10.0.26100 / Linux 5.x）。 */
     osDescription?: string;
     /** 操作系统架构（X64/ARM64）。 */
     osArchitecture?: string;
-    /** 进程架构。 */
     processArchitecture?: string;
-    /** CPU 逻辑核心数。 */
     processorCount?: number;
     /** .NET 运行时版本。 */
     dotNetVersion?: string;
@@ -2968,7 +2857,6 @@ DTO 层注解把超长输入转成 400（AppService 里 Check.Length 兜底抛�
     gen0Collections?: number;
     gen1Collections?: number;
     gen2Collections?: number;
-    /** 进程托管线程数。 */
     threadCount?: number;
     /** 线程池可用工作线程数（瞬时值）。 */
     threadPoolAvailableWorkerThreads?: number;
@@ -3135,7 +3023,6 @@ DTO 层注解把超长输入转成 400（AppService 里 Check.Length 兜底抛�
   };
 
   type UpdateDataDictionaryItemMetaItemInput = {
-    /** 字典项编码。 */
     itemCode: string;
     /** antd 标签色标识，可选值见 DataDictionaryTagTypes；null 表示无颜色。 */
     tagType?: string;
@@ -3276,13 +3163,6 @@ DTO 层注解把超长输入转成 400（AppService 里 Check.Length 兜底抛�
     providerName?: string;
     providerKey?: string;
     permissions?: string[];
-  };
-
-  type UpdateScheduledJobDto = {
-    name: string;
-    cronExpression: string;
-    description?: string;
-    payload?: string;
   };
 
   type UpdateTenantConnectionStringsInput = {

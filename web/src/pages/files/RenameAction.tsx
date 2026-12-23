@@ -1,11 +1,8 @@
 import { ModalForm, ProFormText } from '@ant-design/pro-components';
 import { useIntl } from '@umijs/max';
-import React from 'react';
+import { Button } from 'antd';
+import type React from 'react';
 
-/**
- * 「重命名」操作：ModalForm 包装，提交语义（renameFile + 提示 + 刷新）与
- * useFileActions.handleRename 保持一致。
- */
 const RenameAction: React.FC<{
   file: API.FileInfoDto;
   onRenamed: () => void;
@@ -21,7 +18,9 @@ const RenameAction: React.FC<{
         { name: file.fileName },
       )}
       trigger={
-        <a>{intl.formatMessage({ id: 'pages.files.actions.rename' })}</a>
+        <Button type="link" size="small">
+          {intl.formatMessage({ id: 'pages.files.actions.rename' })}
+        </Button>
       }
       modalProps={{ destroyOnHidden: true }}
       width={420}

@@ -25,8 +25,7 @@ import {
 type Props = {
   group: API.SettingGroup | API.SettingGroup[];
   columns?: 1 | 2;
-  /** 保存/重置成功后回调（用于刷新外层数据） */
-  onChanged?: () => void;
+  onChanged?: () => void | Promise<void>;
 };
 
 const web3BlockTitles: Record<string, string> = {
@@ -34,13 +33,15 @@ const web3BlockTitles: Record<string, string> = {
   Withdraw: '提现与热钱包',
 };
 
-/** 根据设置元数据渲染表单，提交和重置只作用于传入字段。 */
-const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) => {
+const SettingGroupPanel: React.FC<Props> = ({
+  group,
+  columns = 1,
+  onChanged,
+}) => {
   const { message } = App.useApp();
   const access = useAccess();
   const [form] = ProForm.useForm();
-  const [saving, setSaving] = React.useState(false);
-  const [resetting, setResetting] = React.useState(false);
+  const [pending, setPending] = React.useState<'save' | 'reset'>();
 
   const canUpdate = access.canUpdateSettings;
 
@@ -58,7 +59,6 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
       : [],
   );
 
-  // 每个来源组内按 Group2 分块，跨组表单的提交范围仍以传入字段为准。
   const blocks = useMemo(() => {
     return groups.flatMap((item) => {
       const sections = new Map<string, API.SettingInfo[]>();
@@ -81,7 +81,6 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
     });
   }, [groups]);
 
-  // 初始值：把后端 string 按控件类型转回表单值
   const initialValues = useMemo(() => {
     const values: Record<string, unknown> = {};
     for (const info of settingInfos) {
@@ -92,7 +91,6 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
     return values;
   }, [settingInfos]);
 
-  // initialValues 只在挂载时生效，保存或重置后用新读到的设置回填。
   useEffect(() => {
     form.setFieldsValue(initialValues);
   }, [form, initialValues]);
@@ -106,7 +104,7 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
       name: info.name,
       label,
       tooltip,
-      disabled: !writableNames.includes(info.name),
+      disabled: !!pending || !writableNames.includes(info.name),
     };
     switch (type) {
       case SettingUiComponentTypes.Checkbox:
@@ -131,7 +129,6 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
       case SettingUiComponentTypes.DateTime:
         return <ProFormDateTimePicker key={info.name} {...common} width="md" />;
       case SettingUiComponentTypes.Password:
-        // 服务端不回传加密设置的原值，留空保留已存值。
         return (
           <ProFormText.Password
             key={info.name}
@@ -145,8 +142,8 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
   };
 
   const handleFinish = async (values: Record<string, unknown>) => {
-    if (!writableNames.length) return false;
-    setSaving(true);
+    if (pending || !writableNames.length) return false;
+    setPending('save');
     try {
       const payload: Record<string, string> = {};
       for (const name of writableNames) {
@@ -154,27 +151,27 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
       }
       await setSettingValues(payload);
       message.success('设置已保存');
-      onChanged?.();
+      await onChanged?.();
       return true;
     } catch (e: any) {
       message.error(e?.message || '保存失败');
       return false;
     } finally {
-      setSaving(false);
+      setPending(undefined);
     }
   };
 
   const handleReset = async () => {
-    if (!writableNames.length) return;
-    setResetting(true);
+    if (pending || !writableNames.length) return;
+    setPending('reset');
     try {
       await resetSettingValues(writableNames);
       message.success('已重置为默认值');
-      onChanged?.();
+      await onChanged?.();
     } catch (e: any) {
       message.error(e?.message || '重置失败');
     } finally {
-      setResetting(false);
+      setPending(undefined);
     }
   };
 
@@ -187,7 +184,10 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
         writableNames.length
           ? {
               searchConfig: { submitText: '保存' },
-              submitButtonProps: { loading: saving },
+              submitButtonProps: {
+                loading: pending === 'save',
+                disabled: !!pending,
+              },
               resetButtonProps: { style: { display: 'none' } },
               render: (_, dom) => (
                 <Space>
@@ -195,9 +195,14 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
                     title="确定重置为默认值？"
                     okText="重置"
                     cancelText="取消"
+                    disabled={!!pending}
                     onConfirm={handleReset}
                   >
-                    <Button loading={resetting} danger>
+                    <Button
+                      loading={pending === 'reset'}
+                      disabled={!!pending}
+                      danger
+                    >
                       重置为默认值
                     </Button>
                   </Popconfirm>
@@ -209,7 +214,9 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
               render: () => (
                 <Tooltip title="仅可查看当前作用范围内的设置">
                   <span style={{ color: 'rgba(0,0,0,0.45)', fontSize: 12 }}>
-                    {canUpdate ? '当前作用范围内的设置为只读' : '当前账号为只读：缺少设置修改权限'}
+                    {canUpdate
+                      ? '当前作用范围内的设置为只读'
+                      : '当前账号为只读：缺少设置修改权限'}
                   </span>
                 </Tooltip>
               ),
@@ -220,7 +227,7 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
         {blocks.map(({ key, title, infos }) => (
           <ProCard
             key={key}
-            title={title}
+            title={groups[0]?.groupName === 'Account' ? undefined : title}
             size="small"
             headerBordered
             colSpan={24}
@@ -233,7 +240,9 @@ const SettingGroupPanel: React.FC<Props> = ({ group, columns = 1, onChanged }) =
                   </Col>
                 ))}
               </Row>
-            ) : infos.map(renderField)}
+            ) : (
+              infos.map(renderField)
+            )}
           </ProCard>
         ))}
       </ProCard>

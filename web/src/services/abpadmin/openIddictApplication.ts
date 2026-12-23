@@ -1,10 +1,6 @@
-// @ts-ignore
-/* eslint-disable */
 import { request } from "@umijs/max";
 
-/** 此处后端没有提供注释 GET /api/app/open-iddict-application */
 export async function getApiAppOpenIddictApplication(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppOpenIddictApplicationParams,
   options?: { [key: string]: any }
 ) {
@@ -20,7 +16,6 @@ export async function getApiAppOpenIddictApplication(
   );
 }
 
-/** 此处后端没有提供注释 POST /api/app/open-iddict-application */
 export async function postApiAppOpenIddictApplication(
   body: API.CreateOpenIddictApplicationDto,
   options?: { [key: string]: any }
@@ -38,9 +33,7 @@ export async function postApiAppOpenIddictApplication(
   );
 }
 
-/** 此处后端没有提供注释 GET /api/app/open-iddict-application/${param0} */
 export async function getApiAppOpenIddictApplicationId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppOpenIddictApplicationIdParams,
   options?: { [key: string]: any }
 ) {
@@ -55,9 +48,7 @@ export async function getApiAppOpenIddictApplicationId(
   );
 }
 
-/** 此处后端没有提供注释 PUT /api/app/open-iddict-application/${param0} */
 export async function putApiAppOpenIddictApplicationId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiAppOpenIddictApplicationIdParams,
   body: API.UpdateOpenIddictApplicationDto,
   options?: { [key: string]: any }
@@ -77,9 +68,7 @@ export async function putApiAppOpenIddictApplicationId(
   );
 }
 
-/** 此处后端没有提供注释 DELETE /api/app/open-iddict-application/${param0} */
 export async function deleteApiAppOpenIddictApplicationId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.deleteApiAppOpenIddictApplicationIdParams,
   options?: { [key: string]: any }
 ) {
@@ -97,7 +86,6 @@ export async function deleteApiAppOpenIddictApplicationId(
 已存 secret 是哈希读不回来，所以 secret 必须由调用者输入；
 HTTP 交换交给 AbpAdmin.OpenIddict.IOpenIddictTokenExchanger（走标准 /connect/token 端点）。 POST /api/app/open-iddict-application/${param0}/generate-access-token */
 export async function postApiAppOpenIddictApplicationIdGenerateAccessToken(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.postApiAppOpenIddictApplicationIdGenerateAccessTokenParams,
   body: API.GenerateAccessTokenInput,
   options?: { [key: string]: any }
@@ -117,9 +105,7 @@ export async function postApiAppOpenIddictApplicationIdGenerateAccessToken(
   );
 }
 
-/** 此处后端没有提供注释 GET /api/app/open-iddict-application/${param0}/token-lifetime */
 export async function getApiAppOpenIddictApplicationIdTokenLifetime(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppOpenIddictApplicationIdTokenLifetimeParams,
   options?: { [key: string]: any }
 ) {
@@ -134,9 +120,7 @@ export async function getApiAppOpenIddictApplicationIdTokenLifetime(
   );
 }
 
-/** 此处后端没有提供注释 PUT /api/app/open-iddict-application/${param0}/token-lifetime */
 export async function putApiAppOpenIddictApplicationIdTokenLifetime(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiAppOpenIddictApplicationIdTokenLifetimeParams,
   body: API.UpdateOpenIddictApplicationTokenLifetimeDto,
   options?: { [key: string]: any }

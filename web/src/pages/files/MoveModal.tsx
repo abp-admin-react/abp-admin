@@ -1,11 +1,7 @@
 import { ModalForm, ProFormText } from '@ant-design/pro-components';
 import { useIntl } from '@umijs/max';
-import React from 'react';
+import type React from 'react';
 
-/**
- * 「移动」弹窗：目标目录 Id 手填（目录树节点 Id），留空表示移动到根目录；
- * NewFileName 是后端 [Required]，不改名也必须传当前文件名。
- */
 const MoveModal: React.FC<{
   target?: API.FileInfoDto;
   onClose: () => void;

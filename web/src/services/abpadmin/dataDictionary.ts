@@ -1,10 +1,6 @@
-// @ts-ignore
-/* eslint-disable */
 import { request } from "@umijs/max";
 
-/** 此处后端没有提供注释 GET /api/data-dictionary/data-dictionary */
 export async function getApiDataDictionaryDataDictionary(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiDataDictionaryDataDictionaryParams,
   options?: { [key: string]: any }
 ) {
@@ -20,7 +16,6 @@ export async function getApiDataDictionaryDataDictionary(
   );
 }
 
-/** 此处后端没有提供注释 POST /api/data-dictionary/data-dictionary */
 export async function postApiDataDictionaryDataDictionary(
   body: API.DataDictionaryCreateDto,
   options?: { [key: string]: any }
@@ -38,9 +33,7 @@ export async function postApiDataDictionaryDataDictionary(
   );
 }
 
-/** 此处后端没有提供注释 GET /api/data-dictionary/data-dictionary/${param0} */
 export async function getApiDataDictionaryDataDictionaryId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiDataDictionaryDataDictionaryIdParams,
   options?: { [key: string]: any }
 ) {
@@ -55,9 +48,7 @@ export async function getApiDataDictionaryDataDictionaryId(
   );
 }
 
-/** 此处后端没有提供注释 PUT /api/data-dictionary/data-dictionary/${param0} */
 export async function putApiDataDictionaryDataDictionaryId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiDataDictionaryDataDictionaryIdParams,
   body: API.DataDictionaryUpdateDto,
   options?: { [key: string]: any }
@@ -77,9 +68,7 @@ export async function putApiDataDictionaryDataDictionaryId(
   );
 }
 
-/** 此处后端没有提供注释 DELETE /api/data-dictionary/data-dictionary/${param0} */
 export async function deleteApiDataDictionaryDataDictionaryId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.deleteApiDataDictionaryDataDictionaryIdParams,
   options?: { [key: string]: any }
 ) {
@@ -91,9 +80,7 @@ export async function deleteApiDataDictionaryDataDictionaryId(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/data-dictionary/data-dictionary/by-code/${param0} */
 export async function getApiDataDictionaryDataDictionaryByCodeCode(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiDataDictionaryDataDictionaryByCodeCodeParams,
   options?: { [key: string]: any }
 ) {

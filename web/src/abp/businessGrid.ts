@@ -10,8 +10,8 @@ import type {
 } from './collectionAdmin';
 import type { FinBalanceProjectionDto, FinBizDocDto } from './finance';
 import { type GridQuery, postGridQuery } from './gridQuery';
-import type { PagedResult } from './identity';
 import type { OrderDto } from './ordering';
+import type { PagedResult } from './types';
 import type { HotWalletTxnDto, WithdrawOrderDto } from './withdrawal';
 
 export function gridScope(
@@ -37,6 +37,8 @@ export type LedgerBalanceGridRow = Pick<
   FinBalanceProjectionDto,
   'id' | 'ownerName' | 'ownerId' | 'currency'
 > & {
+  isUser: boolean;
+  userDisplayName: string | null;
   available: string;
   frozen: string;
   prepayment: string;

@@ -1,7 +1,7 @@
 import { PageContainer } from '@ant-design/pro-components';
 import { useAccess } from '@umijs/max';
 import {
-  App,
+  Alert,
   Button,
   Card,
   Col,
@@ -12,25 +12,10 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import React, { useCallback, useEffect, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { getServerMonitor, type ServerMonitorDto } from '@/abp/proModules';
-
-const formatBytes = (bytes?: number): string => {
-  if (bytes == null || Number.isNaN(bytes)) {
-    return '-';
-  }
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let value = bytes;
-  let unit = -1;
-  do {
-    value /= 1024;
-    unit += 1;
-  } while (value >= 1024 && unit < units.length - 1);
-  return `${value.toFixed(1)} ${units[unit]}`;
-};
+import { formatBytes } from '@/utils/format';
 
 const formatDuration = (seconds: number): string => {
   const days = Math.floor(seconds / 86400);
@@ -45,28 +30,23 @@ const formatDuration = (seconds: number): string => {
 
 const ServerMonitorPage: React.FC = () => {
   const access = useAccess();
-  const { message } = App.useApp();
   const [info, setInfo] = useState<ServerMonitorDto>();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
 
-  // 权限守卫必须同时门禁请求：否则无权限用户进页面仍会打该接口，
-  // 并吃到全局 403「没有权限」提示
   const canView = access.canViewServerMonitor;
 
-  // 已知存量口径（勿模仿新代码）：本函数失败时全局 errorHandler（requestErrorConfig）
-  // 与这里的 message.error 会对同一次失败各弹一次提示，尚未收敛成 getJobTypes 那样的
-  // skipErrorHandler 单提示方案；失败时 info 保留上一次成功数据，各卡片继续展示旧值
-  // （仅首次加载前 loading 骨架有效），刷新成功后自动覆盖。
   const load = useCallback(async () => {
     setLoading(true);
     try {
       setInfo(await getServerMonitor());
+      setFailed(false);
     } catch {
-      message.error('加载服务器信息失败');
+      setFailed(true);
     } finally {
       setLoading(false);
     }
-  }, [message]);
+  }, []);
 
   useEffect(() => {
     if (canView) {
@@ -82,8 +62,24 @@ const ServerMonitorPage: React.FC = () => {
     );
   }
 
-  // undefined = 整个请求未成功（加载中/请求失败）；null = 请求成功但后端 300ms
-  // 差分采样失败。两者都区别于 0% 空闲，但只有后者才配得上「采样失败」提示。
+  const sample = (
+    <Button type="primary" loading={loading} onClick={load}>
+      {failed ? '重试采样' : '重新采样'}
+    </Button>
+  );
+  if (failed && !info) {
+    return (
+      <PageContainer>
+        <Alert
+          type="error"
+          showIcon
+          title="加载服务器信息失败"
+          action={sample}
+        />
+      </PageContainer>
+    );
+  }
+
   const cpuPercent = info?.processCpuUsagePercent;
   const workingSet =
     info && info.gcTotalMemoryLimitBytes > 0
@@ -94,21 +90,14 @@ const ServerMonitorPage: React.FC = () => {
     <PageContainer>
       <Row gutter={[16, 16]}>
         <Col span={24}>
-          <Card
-            title="机器 / 运行时"
-            loading={!info}
-            /* 页头标题行已全局隐藏，刷新挪到首卡片 extra */
-            extra={
-              <Button
-                key="refresh"
-                type="primary"
-                loading={loading}
-                onClick={load}
-              >
-                刷新
-              </Button>
-            }
-          >
+          <Card title="机器 / 运行时" loading={!info} extra={sample}>
+            {failed && (
+              <Alert
+                type="error"
+                showIcon
+                title="采样失败，当前显示上次成功的数据"
+              />
+            )}
             {info && (
               <Descriptions column={{ xs: 1, sm: 2, md: 3 }} size="small">
                 <Descriptions.Item label="机器名">
@@ -146,8 +135,6 @@ const ServerMonitorPage: React.FC = () => {
 
         <Col xs={24} md={12}>
           <Card title="进程 CPU" loading={!info}>
-            {/* 后端采样失败时返回 null（与 0% 空闲有本质区别），渲染为「-」避免误读；
-                后缀 % 一并隐藏，否则会渲染成费解的「-%」 */}
             <Statistic
               title="CPU 占用（全部核心归一）"
               value={cpuPercent ?? '-'}
@@ -161,10 +148,9 @@ const ServerMonitorPage: React.FC = () => {
                 style={{ marginTop: 8 }}
               />
             )}
-            {/* 仅当请求成功而采样失败时提示；整卡加载失败已有全局错误提示，勿误归因 */}
             {info != null && cpuPercent == null && (
               <Typography.Text type="warning">
-                CPU 采样失败（300ms 差分窗口采样出错），请刷新重试。
+                CPU 采样失败，请重新采样。
               </Typography.Text>
             )}
           </Card>

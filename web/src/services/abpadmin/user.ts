@@ -1,10 +1,6 @@
-// @ts-ignore
-/* eslint-disable */
 import { request } from "@umijs/max";
 
-/** 此处后端没有提供注释 GET /api/identity/users */
 export async function getApiIdentityUsers(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiIdentityUsersParams,
   options?: { [key: string]: any }
 ) {
@@ -13,13 +9,12 @@ export async function getApiIdentityUsers(
     params: {
       ...params,
       ExtraProperties: undefined,
-      ...params["ExtraProperties"],
+      ...params.ExtraProperties,
     },
     ...(options || {}),
   });
 }
 
-/** 此处后端没有提供注释 POST /api/identity/users */
 export async function postApiIdentityUsers(
   body: API.IdentityUserCreateDto,
   options?: { [key: string]: any }
@@ -34,9 +29,7 @@ export async function postApiIdentityUsers(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/identity/users/${param0} */
 export async function getApiIdentityUsersId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiIdentityUsersIdParams,
   options?: { [key: string]: any }
 ) {
@@ -48,9 +41,7 @@ export async function getApiIdentityUsersId(
   });
 }
 
-/** 此处后端没有提供注释 PUT /api/identity/users/${param0} */
 export async function putApiIdentityUsersId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiIdentityUsersIdParams,
   body: API.IdentityUserUpdateDto,
   options?: { [key: string]: any }
@@ -67,9 +58,7 @@ export async function putApiIdentityUsersId(
   });
 }
 
-/** 此处后端没有提供注释 DELETE /api/identity/users/${param0} */
 export async function deleteApiIdentityUsersId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.deleteApiIdentityUsersIdParams,
   options?: { [key: string]: any }
 ) {
@@ -81,9 +70,7 @@ export async function deleteApiIdentityUsersId(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/identity/users/${param0}/roles */
 export async function getApiIdentityUsersIdRoles(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiIdentityUsersIdRolesParams,
   options?: { [key: string]: any }
 ) {
@@ -98,9 +85,7 @@ export async function getApiIdentityUsersIdRoles(
   );
 }
 
-/** 此处后端没有提供注释 PUT /api/identity/users/${param0}/roles */
 export async function putApiIdentityUsersIdRoles(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiIdentityUsersIdRolesParams,
   body: API.IdentityUserUpdateRolesDto,
   options?: { [key: string]: any }
@@ -117,7 +102,6 @@ export async function putApiIdentityUsersIdRoles(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/identity/users/assignable-roles */
 export async function getApiIdentityUsersAssignableRoles(options?: {
   [key: string]: any;
 }) {
@@ -130,9 +114,7 @@ export async function getApiIdentityUsersAssignableRoles(options?: {
   );
 }
 
-/** 此处后端没有提供注释 GET /api/identity/users/by-email/${param0} */
 export async function getApiIdentityUsersByEmailEmail(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiIdentityUsersByEmailEmailParams,
   options?: { [key: string]: any }
 ) {
@@ -147,9 +129,7 @@ export async function getApiIdentityUsersByEmailEmail(
   );
 }
 
-/** 此处后端没有提供注释 GET /api/identity/users/by-id/${param0} */
 export async function getApiIdentityUsersByIdId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiIdentityUsersByIdIdParams,
   options?: { [key: string]: any }
 ) {
@@ -161,9 +141,7 @@ export async function getApiIdentityUsersByIdId(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/identity/users/by-username/${param0} */
 export async function getApiIdentityUsersByUsernameUserName(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiIdentityUsersByUsernameUserNameParams,
   options?: { [key: string]: any }
 ) {

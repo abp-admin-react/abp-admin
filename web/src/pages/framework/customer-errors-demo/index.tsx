@@ -12,8 +12,10 @@ import {
   getClientBizProject,
   getClientBizProjectList,
 } from '@/abp/customer/example';
-import type { CustomerAuthAdapter } from '@/abp/customer/request';
-import { createCustomerRequest } from '@/abp/customer/request';
+import {
+  type CustomerAuthAdapter,
+  createCustomerRequest,
+} from '@/abp/customer/request';
 import { getAccessToken } from '@/abp/oidc';
 
 const localMessages: CustomerLocalMessages = {

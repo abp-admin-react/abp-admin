@@ -1,8 +1,9 @@
 import { FolderOutlined } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
 import { useIntl } from '@umijs/max';
-import { Popconfirm, Space, Typography } from 'antd';
-import React from 'react';
+import { Button, Popconfirm, Space, Typography } from 'antd';
+import type React from 'react';
+import RowActions from '@/components/table/RowActions';
 import { FileType } from '@/services/fileManagement';
 import FileThumbnailCell from './FileThumbnailCell';
 import RenameAction from './RenameAction';
@@ -10,7 +11,6 @@ import ShareAction from './ShareAction';
 import type { FileRow } from './useFileActions';
 import { formatByteSize } from './utils';
 
-/** 操作列/各列渲染所需的权限与回调集合 */
 export type FileColumnsContext = {
   canDownload: boolean;
   canUpdate: boolean;
@@ -25,10 +25,6 @@ export type FileColumnsContext = {
   onEnterDirectory: (record: API.FileInfoDto) => void;
 };
 
-/**
- * 文件表格列定义（含操作列）。从 index.tsx 拆出（问题 7）：
- * 分享/重命名等操作组件在对应文件里，这里只做装配与权限裁剪。
- */
 export function useFileColumns(ctx: FileColumnsContext): ProColumns<FileRow>[] {
   const intl = useIntl();
   const {
@@ -49,8 +45,8 @@ export function useFileColumns(ctx: FileColumnsContext): ProColumns<FileRow>[] {
     {
       title: intl.formatMessage({ id: 'pages.files.columns.preview' }),
       dataIndex: 'thumbnailUrl',
-      width: 64,
       search: false,
+      width: 64,
       render: (_, record) =>
         record.fileType === FileType.Directory ? null : (
           <FileThumbnailCell
@@ -63,11 +59,18 @@ export function useFileColumns(ctx: FileColumnsContext): ProColumns<FileRow>[] {
     {
       title: intl.formatMessage({ id: 'pages.files.columns.name' }),
       dataIndex: 'fileName',
+      sorter: true,
       render: (_, record) =>
         record.fileType === FileType.Directory ? (
           <Space>
             <FolderOutlined />
-            <a onClick={() => onEnterDirectory(record)}>{record.fileName}</a>
+            <Button
+              type="link"
+              size="small"
+              onClick={() => onEnterDirectory(record)}
+            >
+              {record.fileName}
+            </Button>
             {canMove && record.id && (
               <Typography.Text
                 copyable={{
@@ -87,7 +90,7 @@ export function useFileColumns(ctx: FileColumnsContext): ProColumns<FileRow>[] {
     {
       title: intl.formatMessage({ id: 'pages.files.columns.type' }),
       dataIndex: 'fileType',
-      search: false,
+      sorter: true,
       width: 90,
       render: (_, record) =>
         record.fileType === FileType.Directory
@@ -98,7 +101,7 @@ export function useFileColumns(ctx: FileColumnsContext): ProColumns<FileRow>[] {
     {
       title: intl.formatMessage({ id: 'pages.files.columns.size' }),
       dataIndex: 'byteSize',
-      search: false,
+      sorter: true,
       width: 110,
       render: (_, record) =>
         record.fileType === FileType.Directory
@@ -108,7 +111,7 @@ export function useFileColumns(ctx: FileColumnsContext): ProColumns<FileRow>[] {
     {
       title: intl.formatMessage({ id: 'pages.files.columns.subFiles' }),
       dataIndex: 'subFilesQuantity',
-      search: false,
+      sorter: true,
       width: 70,
       render: (_, record) =>
         record.fileType === FileType.Directory
@@ -118,21 +121,27 @@ export function useFileColumns(ctx: FileColumnsContext): ProColumns<FileRow>[] {
     {
       title: intl.formatMessage({ id: 'pages.files.columns.creationTime' }),
       dataIndex: 'creationTime',
-      search: false,
+      sorter: true,
       valueType: 'dateTime',
       width: 170,
     },
     {
       title: intl.formatMessage({ id: 'pages.files.columns.actions' }),
       valueType: 'option',
-      width: 240,
+      fixed: 'right',
+      width: 174,
       render: (_, record) => {
         const ops: React.ReactNode[] = [];
         if (record.fileType !== FileType.Directory && canDownload) {
           ops.push(
-            <a key="download" onClick={() => onDownload(record)}>
+            <Button
+              type="link"
+              size="small"
+              key="download"
+              onClick={() => onDownload(record)}
+            >
               {intl.formatMessage({ id: 'pages.files.actions.download' })}
-            </a>,
+            </Button>,
             <ShareAction key="share" file={record} onShared={onReload} />,
           );
         }
@@ -148,9 +157,14 @@ export function useFileColumns(ctx: FileColumnsContext): ProColumns<FileRow>[] {
         }
         if (canMove) {
           ops.push(
-            <a key="move" onClick={() => onMove(record)}>
+            <Button
+              type="link"
+              size="small"
+              key="move"
+              onClick={() => onMove(record)}
+            >
               {intl.formatMessage({ id: 'pages.files.actions.move' })}
-            </a>,
+            </Button>,
           );
         }
         if (canDelete) {
@@ -168,13 +182,13 @@ export function useFileColumns(ctx: FileColumnsContext): ProColumns<FileRow>[] {
               )}
               onConfirm={() => onDelete(record).then(onReload)}
             >
-              <a style={{ color: '#ff4d4f' }}>
+              <Button type="link" size="small" danger>
                 {intl.formatMessage({ id: 'pages.files.actions.delete' })}
-              </a>
+              </Button>
             </Popconfirm>,
           );
         }
-        return ops;
+        return <RowActions name={record.fileName ?? ''}>{ops}</RowActions>;
       },
     },
   ];

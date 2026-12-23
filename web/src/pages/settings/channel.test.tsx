@@ -176,8 +176,11 @@ describe('渠道配置页', () => {
         ...Object.fromEntries(quoteKeys('Alipay').map((name) => [name, '1'])),
       }),
     );
-    await screen.findByLabelText(alipayLimit);
-    fireEvent.click(await screen.findByRole('button', { name: '重置为默认值' }));
+    await waitFor(() =>
+      expect(mocks.getSettingGroups).toHaveBeenCalledTimes(2),
+    );
+    expect(await screen.findByLabelText(alipayLimit)).toHaveValue('1');
+    fireEvent.click(screen.getByRole('button', { name: '重置为默认值' }));
     fireEvent.click(await screen.findByRole('button', { name: /^重\s*置$/ }));
     await waitFor(() =>
       expect(mocks.resetSettingValues).toHaveBeenCalledWith([
@@ -209,7 +212,10 @@ describe('渠道配置页', () => {
     await waitFor(() =>
       expect(mocks.setSettingValues).toHaveBeenCalledWith({ [financeKeys[1]]: 'false' }),
     );
-    await screen.findByLabelText(financeKeys[1]);
+    await waitFor(() =>
+      expect(mocks.getSettingGroups).toHaveBeenCalledTimes(2),
+    );
+    expect(await screen.findByLabelText(financeKeys[1])).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: '重置为默认值' }));
     fireEvent.click(await screen.findByRole('button', { name: /^重\s*置$/ }));
     await waitFor(() => expect(mocks.resetSettingValues).toHaveBeenCalledWith([financeKeys[1]]));

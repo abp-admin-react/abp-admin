@@ -1,12 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-/**
- * web/src/abp/settingUi.ts 纯函数（fromSettingString / toSettingString）的往返测试。
- * 服务层（@/services/abpadmin/settingUi，依赖 @umijs/max）mock 掉——这里只验证
- * string ⇄ 表单值 的类型转换契约，重点钉住 Number 空串守卫：
- * Number('') === 0，不拦会把"清空"渲染成 0 并被保存回写（真实回归过）。
- */
-
 vi.mock('@umijs/max', () => ({ request: vi.fn() }));
 vi.mock('@/services/abpadmin/settingUi', () => ({
   getApiSettingUi: vi.fn(),
@@ -32,7 +25,6 @@ describe('fromSettingString', () => {
       fromSettingString('abc', SettingUiComponentTypes.Number),
     ).toBeUndefined();
     expect(fromSettingString('42', SettingUiComponentTypes.Number)).toBe(42);
-    // 合法存储的 "0" 仍渲染为 0——与"清空"区分
     expect(fromSettingString('0', SettingUiComponentTypes.Number)).toBe(0);
   });
 

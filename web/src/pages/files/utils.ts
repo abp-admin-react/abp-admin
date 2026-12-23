@@ -1,23 +1,22 @@
 import type { TreeDataNode } from 'antd';
 
-/** 目录树节点（files 页专用）：Tree 节点 + 懒加载标记 */
 export type DirNode = TreeDataNode & {
   key: string;
+  path?: string;
   children?: DirNode[];
   isLeaf?: boolean;
 };
 
-/** 把目录 FileInfoDto 转成 Tree 节点 */
-export function toDirNode(item: API.FileInfoDto): DirNode {
+export function toDirNode(item: API.FileInfoDto, parentPath = ''): DirNode {
   return {
     key: item.id || '',
     title: item.fileName,
+    path: [parentPath, item.fileName].filter(Boolean).join(' / '),
     isLeaf: !item.hasSubdirectories,
     children: item.hasSubdirectories ? [] : undefined,
   };
 }
 
-/** 从容器配置里解析允许的扩展名（key 形如 ".txt"） */
 export function parseAllowedExtensions(
   config?: API.PublicFileContainerConfiguration,
 ): string[] {
@@ -27,7 +26,6 @@ export function parseAllowedExtensions(
   );
 }
 
-/** 更新树中某个节点的 children（不可变） */
 export function updateTreeData(
   list: DirNode[],
   key: string,
@@ -47,7 +45,6 @@ export function updateTreeData(
   });
 }
 
-/** 字节数人性化展示 */
 export function formatByteSize(size?: number): string {
   if (size == null) return '-';
   if (size < 1024) return `${size} B`;

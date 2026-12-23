@@ -1,28 +1,24 @@
-import { AgGridReact } from 'ag-grid-react';
+import { type ProColumns, ProTable } from '@ant-design/pro-components';
 import { Drawer, Tag } from 'antd';
 import React from 'react';
 import type { GridQuery } from '@/abp/gridQuery';
-import { queryExecutions } from '@/abp/scheduledJobs';
 import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
-import type { ScheduledJobExecution } from '../service';
+  queryExecutions,
+  type ScheduledJob,
+  type ScheduledJobExecution,
+} from '@/abp/scheduledJobs';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+
+import { formatForDisplay } from '@/utils/time';
 
 interface ExecutionDrawerProps {
-  jobId?: string;
-  jobName?: string;
-  open: boolean;
+  job?: ScheduledJob;
   onClose: () => void;
 }
 
-/** 执行历史抽屉：按开始时间倒序展示 AppScheduledJobExecutions。 */
-const ExecutionDrawer: React.FC<ExecutionDrawerProps> = ({
-  jobId,
-  jobName,
-  open,
-  onClose,
-}) => {
+const ExecutionDrawer: React.FC<ExecutionDrawerProps> = ({ job, onClose }) => {
+  const jobId = job?.id;
+  const open = !!job;
   const gridQuery = React.useCallback(
     (input: GridQuery, signal: AbortSignal) =>
       jobId
@@ -30,64 +26,73 @@ const ExecutionDrawer: React.FC<ExecutionDrawerProps> = ({
         : Promise.resolve({ items: [], totalCount: 0 }),
     [jobId],
   );
-  const grid = useSearchableRemoteGrid<ScheduledJobExecution>({
-    columnDefs: toGridColumns<ScheduledJobExecution>(
-      [
-        {
-          title: '开始时间',
-          dataIndex: 'startTime',
-          width: 165,
-          render: (v: string) => new Date(v).toLocaleString(),
-        },
-        {
-          title: '结果',
-          dataIndex: 'success',
-          width: 80,
-          render: (v: boolean) =>
-            v ? <Tag color="green">成功</Tag> : <Tag color="red">失败</Tag>,
-        },
-        {
-          title: '耗时',
-          dataIndex: 'durationMs',
-          width: 100,
-          render: (v: number) => `${v} ms`,
-        },
-        {
-          title: '消息',
-          dataIndex: 'message',
-          ellipsis: true,
-          render: (v: string | null) => v ?? '—',
-        },
-      ],
-      {
-        kinds: { startTime: 'date', success: 'boolean', durationMs: 'number' },
-      },
-    ),
-    getRowId: ({ data }) => data.id,
-    ariaLabel: '执行历史',
-    query: gridQuery,
+  const columns: ProColumns<ScheduledJobExecution>[] = [
+    {
+      sorter: true,
+      title: '开始时间',
+      dataIndex: 'startTime',
+      width: 165,
+      render: (_, row) => formatForDisplay(row.startTime),
+    },
+    {
+      sorter: true,
+      title: '结果',
+      dataIndex: 'success',
+      width: 80,
+      render: (_, row) =>
+        row.success ? (
+          <Tag color="green">成功</Tag>
+        ) : (
+          <Tag color="red">失败</Tag>
+        ),
+    },
+    {
+      sorter: true,
+      title: '耗时',
+      dataIndex: 'durationMs',
+      width: 100,
+      render: (_, row) => `${row.durationMs} ms`,
+    },
+    {
+      sorter: true,
+      title: '消息',
+      dataIndex: 'message',
+      ellipsis: true,
+    },
+  ];
+  const grid = useProQuery<ScheduledJobExecution>(gridQuery, {
+    scope: jobId,
+    name: '执行历史',
+    columns,
+    kinds: { startTime: 'date', success: 'boolean', durationMs: 'number' },
+
+    enabled: open && !!jobId,
   });
 
   return (
     <Drawer
-      title={`执行历史 - ${jobName ?? ''}`}
+      title={`执行历史 - ${job?.displayName || job?.name || ''}`}
       size={720}
       open={open}
       onClose={onClose}
       destroyOnHidden
     >
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 8,
-          marginBottom: 8,
-        }}
-      >
-        {grid.searchBox}
-      </div>
-      <AgGridReact<ScheduledJobExecution> {...grid.gridProps} />
+      <details style={{ marginBottom: 12, overflowWrap: 'anywhere' }}>
+        <summary style={{ cursor: 'pointer' }}>调度配置</summary>作业类型{' '}
+        {job?.jobType}
+        <br />
+        Cron {job?.cronExpression}
+        {job?.description?.trim() && <div>备注 {job.description}</div>}
+      </details>
+      <div className="admin-table-toolbar">{grid.searchBox}</div>
+      <ProTable<ScheduledJobExecution>
+        {...listDefaults}
+        key={jobId}
+        aria-label="执行历史"
+        rowKey="id"
+        columns={columns}
+        {...grid.queryProps}
+      />
     </Drawer>
   );
 };

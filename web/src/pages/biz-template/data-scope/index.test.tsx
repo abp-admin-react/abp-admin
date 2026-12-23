@@ -1,4 +1,3 @@
-vi.mock('ag-grid-react', () => import('@/../tests/gridTestDouble'));
 vi.mock('@/abp/gridQuery', () => ({
   postGridQuery: (...args: unknown[]) => mocks.getBizDataScopeDemos(...args),
 }));
@@ -31,7 +30,6 @@ vi.mock('@/abp/identityAdmin', () => ({
 }));
 vi.mock('@/abp/bizDataScopeDemo', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/abp/bizDataScopeDemo')>()),
-  getBizDataScopeDemos: mocks.getBizDataScopeDemos,
   createBizDataScopeDemo: vi.fn(),
   deleteBizDataScopeDemo: vi.fn(),
 }));
@@ -43,7 +41,10 @@ vi.mock('@/components/DataScopeModal', () => ({
 describe('业务数据范围扩展入口', () => {
   it('保留原配置权限即可打开；未授业务示例权限时不请求示例数据', async () => {
     mocks.getAllRoles.mockResolvedValue({
-      items: [{ id: 'r1', name: 'operator' }],
+      items: [
+        { id: 'r1', name: 'operator' },
+        { id: 'r2', name: 'ADMIN' },
+      ],
     });
     expect(
       access({
@@ -64,7 +65,9 @@ describe('业务数据范围扩展入口', () => {
     expect(mocks.getOrganizationUnits).not.toHaveBeenCalled();
     expect(screen.queryByText('新建')).toBeNull();
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '示例角色' }));
-    fireEvent.click(await screen.findByTitle('operator'));
+    const operator = await screen.findByTitle('operator');
+    expect(screen.queryByTitle('ADMIN')).toBeNull();
+    fireEvent.click(operator);
     fireEvent.click(screen.getByRole('button', { name: '配置业务数据范围' }));
     expect(await screen.findByText('正在配置：operator')).toBeTruthy();
   });

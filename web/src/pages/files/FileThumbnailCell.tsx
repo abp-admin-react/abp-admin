@@ -2,10 +2,6 @@ import { FileOutlined } from '@ant-design/icons';
 import { Image } from 'antd';
 import type React from 'react';
 
-/**
- * 文件列表「预览」列单元格（T3.1）。
- * 有缩略图 URL 显示 40×40 小图，点击交给父级打开原图预览；非图片/缩略图未就绪显示通用图标。
- */
 const FileThumbnailCell: React.FC<{
   thumbnailUrl?: string;
   fileName?: string;

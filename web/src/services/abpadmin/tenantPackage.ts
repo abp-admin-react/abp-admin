@@ -1,10 +1,6 @@
-// @ts-ignore
-/* eslint-disable */
 import { request } from "@umijs/max";
 
-/** 此处后端没有提供注释 GET /api/app/tenant-package */
 export async function getApiAppTenantPackage(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppTenantPackageParams,
   options?: { [key: string]: any }
 ) {
@@ -20,7 +16,6 @@ export async function getApiAppTenantPackage(
   );
 }
 
-/** 此处后端没有提供注释 POST /api/app/tenant-package */
 export async function postApiAppTenantPackage(
   body: API.TenantPackageCreateDto,
   options?: { [key: string]: any }
@@ -35,9 +30,7 @@ export async function postApiAppTenantPackage(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/app/tenant-package/${param0} */
 export async function getApiAppTenantPackageId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppTenantPackageIdParams,
   options?: { [key: string]: any }
 ) {
@@ -49,9 +42,7 @@ export async function getApiAppTenantPackageId(
   });
 }
 
-/** 此处后端没有提供注释 PUT /api/app/tenant-package/${param0} */
 export async function putApiAppTenantPackageId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiAppTenantPackageIdParams,
   body: API.TenantPackageUpdateDto,
   options?: { [key: string]: any }
@@ -68,9 +59,7 @@ export async function putApiAppTenantPackageId(
   });
 }
 
-/** 此处后端没有提供注释 DELETE /api/app/tenant-package/${param0} */
 export async function deleteApiAppTenantPackageId(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.deleteApiAppTenantPackageIdParams,
   options?: { [key: string]: any }
 ) {
@@ -82,9 +71,7 @@ export async function deleteApiAppTenantPackageId(
   });
 }
 
-/** 此处后端没有提供注释 GET /api/app/tenant-package/${param0}/menu-selection */
 export async function getApiAppTenantPackageIdMenuSelection(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.getApiAppTenantPackageIdMenuSelectionParams,
   options?: { [key: string]: any }
 ) {
@@ -99,9 +86,7 @@ export async function getApiAppTenantPackageIdMenuSelection(
   );
 }
 
-/** 此处后端没有提供注释 PUT /api/app/tenant-package/${param0}/menu-selection */
 export async function putApiAppTenantPackageIdMenuSelection(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
   params: API.putApiAppTenantPackageIdMenuSelectionParams,
   body: API.UpdateTenantPackageMenusDto,
   options?: { [key: string]: any }

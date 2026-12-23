@@ -3,9 +3,12 @@ import {
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
-import { PageContainer } from '@ant-design/pro-components';
+import {
+  PageContainer,
+  type ProColumns,
+  ProTable,
+} from '@ant-design/pro-components';
 import { useAccess } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
 import {
   Alert,
   App,
@@ -18,7 +21,8 @@ import {
   Space,
   Tag,
 } from 'antd';
-import React, { useEffect, useState } from 'react';
+import type React from 'react';
+import { useEffect, useState } from 'react';
 import {
   type BizDataScopeDemoDto,
   createBizDataScopeDemo,
@@ -28,10 +32,8 @@ import {
 import { getAllRoles, type IdentityRoleDto } from '@/abp/identity';
 import { getOrganizationUnits } from '@/abp/identityAdmin';
 import DataScopeModal from '@/components/DataScopeModal';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+import { isBuiltInAdmin } from '@/pages/identity/roles/components/rolePresentation';
 
 type OrganizationUnitItem = {
   id: string;
@@ -39,9 +41,6 @@ type OrganizationUnitItem = {
   code: string;
 };
 
-/**
- * 业务数据范围配置与 Biz.Template 示例，列表展示当前用户范围内的数据。
- */
 const BizDataScopeDemoPage: React.FC = () => {
   const access = useAccess();
   const { message, modal } = App.useApp();
@@ -58,9 +57,7 @@ const BizDataScopeDemoPage: React.FC = () => {
     try {
       const res = await getOrganizationUnits();
       setOuList((res || []) as OrganizationUnitItem[]);
-    } catch {
-      // ignore
-    }
+    } catch {}
   };
 
   useEffect(() => {
@@ -75,7 +72,11 @@ const BizDataScopeDemoPage: React.FC = () => {
       .then((result) => {
         if (!cancelled) {
           setRoles([
-            ...new Map(result.items.map((role) => [role.name, role])).values(),
+            ...new Map(
+              result.items
+                .filter((role) => !isBuiltInAdmin(role.name))
+                .map((role) => [role.name, role]),
+            ).values(),
           ]);
         }
       })
@@ -116,36 +117,32 @@ const BizDataScopeDemoPage: React.FC = () => {
     });
   };
 
-  // 组织名映射依赖框架组织单元接口（getOrganizationUnits）的返回；受限角色可能未授该接口
-  // 权限（fetchOuList 静默失败，ouList 为空），此时回退显示原始 GUID——数据可见性不受影响，
-  // 仅该列展示降级。
   const getOuName = (ouId?: string) => {
     if (!ouId) return <Tag>无组织</Tag>;
     const ou = ouList.find((o) => o.id === ouId);
     return ou ? <Tag color="blue">{ou.displayName}</Tag> : <Tag>{ouId}</Tag>;
   };
 
-  const columns = [
+  const columns: ProColumns<BizDataScopeDemoDto>[] = [
+    { sorter: true, title: '名称', dataIndex: 'name', key: 'name' },
     {
-      title: '名称',
-      dataIndex: 'name',
-      key: 'name',
-    },
-    {
+      sorter: true,
       title: '所属组织',
       dataIndex: 'organizationUnitId',
       key: 'organizationUnitId',
       width: 200,
-      render: (ouId: string) => getOuName(ouId),
+      render: (_, row) => getOuName(row.organizationUnitId),
     },
     {
+      sorter: true,
       title: '创建时间',
       dataIndex: 'creationTime',
       key: 'creationTime',
       width: 180,
-      render: (t: string) => new Date(t).toLocaleString(),
+      render: (_, row) => new Date(row.creationTime).toLocaleString(),
     },
     {
+      fixed: 'right' as const,
       title: '操作',
       key: 'action',
       render: (_: any, record: BizDataScopeDemoDto) => (
@@ -159,13 +156,12 @@ const BizDataScopeDemoPage: React.FC = () => {
     },
   ];
 
-  const grid = useSearchableRemoteGrid<BizDataScopeDemoDto>({
-    columnDefs: toGridColumns<BizDataScopeDemoDto>(columns, {
-      kinds: { organizationUnitId: 'uuid', creationTime: 'date' },
-    }),
-    getRowId: ({ data }) => data.id,
-    ariaLabel: '数据范围示例',
-    query: queryBizDataScopeDemos,
+  const grid = useProQuery<BizDataScopeDemoDto>(queryBizDataScopeDemos, {
+    name: '数据范围示例',
+    remember: true,
+    enabled: Boolean(access.canManageBizDataScopeDemo),
+    columns,
+    kinds: { organizationUnitId: 'uuid', creationTime: 'date' },
   });
 
   return (
@@ -202,24 +198,14 @@ const BizDataScopeDemoPage: React.FC = () => {
         )}
         {access.canManageBizDataScopeDemo && (
           <>
-            <div
-              style={{
-                marginBottom: 16,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: 8,
-              }}
-            >
-              <Space>
-                <Button
-                  key="refresh"
-                  icon={<ReloadOutlined />}
-                  onClick={grid.refresh}
-                >
-                  刷新
-                </Button>
+            <div className="admin-table-toolbar">
+              {grid.searchBox}
+              <Space wrap>
+                {!grid.error && (
+                  <Button icon={<ReloadOutlined />} onClick={grid.refresh}>
+                    刷新示例数据
+                  </Button>
+                )}
                 <Button
                   key="create"
                   type="primary"
@@ -231,18 +217,13 @@ const BizDataScopeDemoPage: React.FC = () => {
               </Space>
             </div>
 
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                gap: 8,
-                marginBottom: 8,
-              }}
-            >
-              {grid.searchBox}
-            </div>
-            <AgGridReact<BizDataScopeDemoDto> {...grid.gridProps} />
+            <ProTable<BizDataScopeDemoDto>
+              {...listDefaults}
+              aria-label="数据范围示例"
+              rowKey="id"
+              columns={columns}
+              {...grid.queryProps}
+            />
           </>
         )}
       </Card>
