@@ -105,6 +105,15 @@ async function openFilters() {
   fireEvent.click(screen.getByRole('button', { name: /^筛\s*选/ }));
   await screen.findByText('应用筛选');
 }
+async function submitFilters(action: '应用筛选' | '清空筛选' = '应用筛选') {
+  const nextRequest = query.mock.calls.length;
+  fireEvent.click(screen.getByText(action));
+  await waitFor(
+    () => expect(query.mock.calls.length).toBeGreaterThan(nextRequest),
+    { timeout: 5000 },
+  );
+  return query.mock.calls[nextRequest][0].filters;
+}
 async function choose(label: string, value: string) {
   fireEvent.mouseDown(screen.getByRole('combobox', { name: label }));
   fireEvent.click(
@@ -182,8 +191,7 @@ describe('员工账号列表', () => {
     expect(query.mock.calls[0][0].filters).toEqual([
       { field: 'id', join: 'and', conditions: [{ op: 'eq', value: id }] },
     ]);
-    fireEvent.click(screen.getByText('清空筛选'));
-    await waitFor(() => expect(last()?.filters).toEqual([]));
+    expect(await submitFilters('清空筛选')).toEqual([]);
   });
 
   it.each([
@@ -307,8 +315,7 @@ describe('员工账号列表', () => {
     fireEvent.change(screen.getByLabelText('邮箱'), {
       target: { value: 'alice' },
     });
-    fireEvent.click(screen.getByText('应用筛选'));
-    await waitFor(() => expect(last()?.filters[0]?.field).toBe('email'));
+    expect((await submitFilters())[0]?.field).toBe('email');
   });
 
   it('安全审计可独立查验账号，不能查看联系方式明文或修改安全设置', async () => {
@@ -334,10 +341,7 @@ describe('员工账号列表', () => {
     await openFilters();
     expect(screen.queryByRole('textbox', { name: '邮箱' })).toBeNull();
     await choose('双因素', '是');
-    fireEvent.click(screen.getByText('应用筛选'));
-    await waitFor(() =>
-      expect(last()?.filters[0]?.field).toBe('twoFactorEnabled'),
-    );
+    expect((await submitFilters())[0]?.field).toBe('twoFactorEnabled');
     fireEvent.click(screen.getByText('alice'));
     const detail = within(await screen.findByRole('dialog'));
     expect(detail.getByText('员工详情 · alice')).toBeVisible();
@@ -367,8 +371,7 @@ describe('员工账号列表', () => {
     fireEvent.change(screen.getByRole('textbox', { name: '邮箱' }), {
       target: { value: 'alice' },
     });
-    fireEvent.click(screen.getByText('应用筛选'));
-    await waitFor(() => expect(last()?.filters).toHaveLength(2));
+    expect(await submitFilters()).toHaveLength(2);
     fireEvent.click(screen.getByText('alice'));
     expect(await screen.findByText('安全信息')).toBeVisible();
     access.canViewEmployeeSecurity = access.canViewEmployeeContact = false;
@@ -743,21 +746,17 @@ describe('员工账号列表', () => {
         selector: '.ant-select-item-option-content',
       }),
     );
-    fireEvent.click(screen.getByText('应用筛选'));
-    await waitFor(() =>
-      expect(last()?.filters).toEqual([
-        {
-          field: 'status',
-          join: 'or',
-          conditions: [
-            { op: 'eq', value: 'active' },
-            { op: 'eq', value: 'locked' },
-          ],
-        },
-      ]),
-    );
-    fireEvent.click(screen.getByText('清空筛选'));
-    await waitFor(() => expect(last()?.filters).toEqual([]));
+    expect(await submitFilters()).toEqual([
+      {
+        field: 'status',
+        join: 'or',
+        conditions: [
+          { op: 'eq', value: 'active' },
+          { op: 'eq', value: 'locked' },
+        ],
+      },
+    ]);
+    expect(await submitFilters('清空筛选')).toEqual([]);
   });
 
   it('把页码、多列筛选和排序一并发给后端，并保留服务端返回的总数和双因素状态', async () => {
@@ -768,8 +767,7 @@ describe('员工账号列表', () => {
       target: { value: 'ali' },
     });
     await choose('账号状态', '启用');
-    fireEvent.click(screen.getByText('应用筛选'));
-    await waitFor(() => expect(last()?.filters).toHaveLength(2));
+    expect(await submitFilters()).toHaveLength(2);
     fireEvent.click(screen.getByRole('columnheader', { name: /创建时间/ }));
     await waitFor(() => expect(last()?.sort[0]?.field).toBe('creationTime'));
     fireEvent.click(screen.getByRole('columnheader', { name: /创建时间/ }));
@@ -842,8 +840,7 @@ describe('员工账号列表', () => {
       target: { value: 'li' },
     });
     await choose('冻结', '否');
-    fireEvent.click(screen.getByText('应用筛选'));
-    await waitFor(() => expect(last()?.filters).toHaveLength(2));
+    expect(await submitFilters()).toHaveLength(2);
     fireEvent.click(screen.getByRole('columnheader', { name: /姓名/ }));
     await waitFor(() => expect(last()?.sort[0]?.field).toBe('name'));
     fireEvent.click(screen.getByRole('columnheader', { name: /创建时间/ }));
@@ -1079,10 +1076,7 @@ describe('员工账号列表', () => {
       ).toBeNull();
     await choose('账号状态', '停用');
     expect(screen.queryByText('已冻结')).toBeNull();
-    fireEvent.click(screen.getByText('应用筛选'));
-    await waitFor(() =>
-      expect(last()?.filters[0]?.conditions[0]?.value).toBe('inactive'),
-    );
+    expect((await submitFilters())[0]?.conditions[0]?.value).toBe('inactive');
     expect(identity.getAssignableRoles).not.toHaveBeenCalled();
     expect(identity.getTwoFactorStatuses).not.toHaveBeenCalled();
   });
