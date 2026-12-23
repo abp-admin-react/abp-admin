@@ -4,7 +4,6 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Ledger.Entities;
 
-/// <summary>对账运行 FinReconcileRuns。</summary>
 public class FinReconcileRun : CreationAuditedAggregateRoot<Guid>, IMultiTenant
 {
     public Guid? TenantId { get; set; }
@@ -17,7 +16,6 @@ public class FinReconcileRun : CreationAuditedAggregateRoot<Guid>, IMultiTenant
 
     public bool HasDiff { get; set; }
 
-    /// <summary>对账默认排除演示；true 表示本跑包含演示。</summary>
     public bool IncludeDemo { get; set; }
 
     protected FinReconcileRun() { }

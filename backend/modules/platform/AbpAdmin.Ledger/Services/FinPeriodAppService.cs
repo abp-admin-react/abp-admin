@@ -11,7 +11,6 @@ using Volo.Abp.EntityFrameworkCore;
 
 namespace AbpAdmin.Ledger.Services;
 
-/// <summary>A4 期间：GET /api/app/fin-period/current（本阶段无关账）。</summary>
 [Authorize(FinancePermissions.Period.View)]
 public class FinPeriodAppService : FinanceAppServiceBase
 {
@@ -28,7 +27,6 @@ public class FinPeriodAppService : FinanceAppServiceBase
             .FirstOrDefaultAsync();
         if (period == null)
         {
-            // 种子应已有；兜底读最近 Open
             period = await db.Periods.AsNoTracking()
                 .Where(p => p.Status == FinPeriodStatus.Open)
                 .OrderByDescending(p => p.Year).ThenByDescending(p => p.Month)

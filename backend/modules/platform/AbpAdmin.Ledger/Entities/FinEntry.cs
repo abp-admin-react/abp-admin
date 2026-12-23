@@ -4,7 +4,7 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Ledger.Entities;
 
-/// <summary>分录 FinEntries（append-only）。</summary>
+/// <summary>分录只追加，冲销必须另记反向分录。覆盖原分录会破坏历史对账。</summary>
 public class FinEntry : Entity<Guid>, IMultiTenant
 {
     public Guid? TenantId { get; set; }
@@ -19,7 +19,6 @@ public class FinEntry : Entity<Guid>, IMultiTenant
 
     public decimal? BalanceAfter { get; set; }
 
-    /// <summary>jsonb 维度（product/channel/order 等）。</summary>
     public string? Dimensions { get; set; }
 
     public int Seq { get; set; }

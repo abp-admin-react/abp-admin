@@ -4,14 +4,13 @@ public static class LedgerConsts
 {
     public const string ConnectionStringName = "Default";
 
-    /// <summary>表前缀：FinAccounts / FinVouchers …</summary>
     public const string DbTablePrefix = "Fin";
 
     public const string? DbSchema = null;
 
     public const string SchemaHistoryTable = "__AbpAdminLedger_EFMigrationsHistory";
 
-    /// <summary>首个迁移 Id；生成后与 Migrations/ 下 Initial 文件名同步。</summary>
+    /// <summary>存量库按首次迁移标识匹配历史。改名时须同步更新 Initial 文件名，否则会重复执行建表迁移。</summary>
     public const string InitialMigrationId = "20261013230841_Initial";
 
     public const int MaxCodeLength = 32;

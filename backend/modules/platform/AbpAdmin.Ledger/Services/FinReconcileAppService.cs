@@ -18,12 +18,7 @@ using Volo.Abp.EntityFrameworkCore;
 
 namespace AbpAdmin.Ledger.Services;
 
-/// <summary>
-/// A5 对账：默认排除 IsDemo；includeDemo=true 才纳入演示。需 Finance.Ledger.View（列表）/ Finance.Reconcile.Run（跑对账）。
-/// 账本内试算（分录重算 Σ借=Σ贷 + 投影 vs 分录）。
-/// 区间按凭证 PostedTime 半开 [rangeStart, rangeEnd)；入参必须带 Z/偏移，否则 ReconcileInvalidRange。
-/// Clock.Kind=Utc，ScopeJson 回写亦带 Z。
-/// </summary>
+/// <summary>对账默认排除演示凭证。按过账时间使用左闭右开的 UTC 区间，输入须带时区，否则相邻区间可能重复统计或漏记。</summary>
 [Authorize(FinancePermissions.Ledger.View)]
 public class FinReconcileAppService : FinanceAppServiceBase
 {
@@ -53,10 +48,6 @@ public class FinReconcileAppService : FinanceAppServiceBase
 
     private async Task<PagedResultDto<FinReconcileRunDto>> ReadListPageAsync(GridQueryInput? grid, FinReconcileListInput input)
     {
-        // 代理切片 fail closed（sectest b05 / 审计 NV-02 残余）：对账结果是租户级全量汇总
-        //（DiffJson 含平台借贷合计与各代理子账户投影差），Finance.Scope.Agent 持有者没有
-        // 有效的切片形态——与 FinOverviewAppService.GetAsync 同口径直接拒绝，而不是回退全量。
-        // run 侧另有 Reconcile.Run 权限门 + RunAsync 顶部的同款切片 fail-closed 兜底。
         if (await ResolveAgentScopeAsync() != null)
         {
             throw new AbpAuthorizationException(code: AbpAuthorizationErrorCodes.GivenPolicyHasNotGranted);
@@ -64,7 +55,6 @@ public class FinReconcileAppService : FinanceAppServiceBase
 
         var db = await _db.GetDbContextAsync();
         var q = db.ReconcileRuns.AsNoTracking();
-        // 列表本身是对账运行记录；includeDemo 筛「该次是否包含演示」
         if (!input.IncludeDemo)
         {
             q = q.Where(r => !r.IncludeDemo);
@@ -72,7 +62,6 @@ public class FinReconcileAppService : FinanceAppServiceBase
 
         if (input.StartTime != null) q = q.Where(r => r.CreationTime >= input.StartTime);
         if (input.EndTime != null) q = q.Where(r => r.CreationTime < input.EndTime);
-        // 两个快照列以 jsonb 存储。提取为有类型的值，使 UTC 日期与差异项数在分页前比较。
         var metrics = db.Database.SqlQuery<ReconcileMetrics>($"""
             SELECT "Id", NULLIF("ScopeJson"->>'rangeStart', '')::timestamptz AS "RangeStart",
                    NULLIF("ScopeJson"->>'rangeEnd', '')::timestamptz AS "RangeEnd",
@@ -101,19 +90,11 @@ public class FinReconcileAppService : FinanceAppServiceBase
     [Authorize(FinancePermissions.Reconcile.Run)]
     public virtual async Task<FinReconcileRunDto> RunAsync(FinReconcileRunInput input)
     {
-        // 切片 fail-closed 与列表侧同口径（NV-02 残余收口）：Run 的响应直接返回租户级
-        // 全量汇总（DiffJson 含平台借贷合计与全部子户投影差），落库的 run 行也是租户级
-        // ——切片持有者即使被授予 Reconcile.Run 也不得执行，否则「Run 权限不授予切片
-        // 操作员」只剩管理纪律、没有强制不变式（黑盒实证：切片主体 + Run 可拿到全量）。
         if (await ResolveAgentScopeAsync() != null)
         {
             throw new AbpAuthorizationException(code: AbpAuthorizationErrorCodes.GivenPolicyHasNotGranted);
         }
 
-        // 三段聚合必须取自同一快照（READ COMMITTED 逐语句快照会让对账期间发生的过账产出假
-        // HasDiff 假阳性，进 A1 的 UnreconciledCount）。requiresNew 开独立 UoW 作用域并指定
-        // REPEATABLE READ——不能直接挂显式 BeginTransaction：环境事务型 UoW 的连接已在事务里
-        // （会抛 InvalidOperationException）。PG 的 RR=快照隔离：纯 SELECT 不阻塞并发过账。
         using var rrUow = _unitOfWorkManager.Begin(
             new Volo.Abp.Uow.AbpUnitOfWorkOptions
             {
@@ -144,8 +125,6 @@ public class FinReconcileAppService : FinanceAppServiceBase
             var credit = totals?.Credit ?? 0m;
             var unbalanced = debit != credit;
 
-            // 投影 vs 分录（可选演示过滤：只比参与本次分录的子户）。entrySums 对触达子户求全部
-            // 历史分录之和——投影本身是累计值，语义要求全历史，无时间界是有意为之
             var subIds = await entryQ.Select(x => x.e.SubAccountId).Distinct().ToListAsync();
             var projDiffs = await (
                 from s in db.SubAccounts.AsNoTracking()
@@ -183,7 +162,6 @@ public class FinReconcileAppService : FinanceAppServiceBase
         }
     }
 
-    /// <summary>入参须带 Z 或偏移；落库与查询都用 Kind=Unspecified 的 UTC 值（库列为 timestamp without time zone）。</summary>
     private static DateTime? ToUtc(DateTime? value, string field)
     {
         if (value == null) return null;

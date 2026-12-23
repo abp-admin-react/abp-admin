@@ -4,7 +4,6 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Ledger.Entities;
 
-/// <summary>余额投影 FinBalanceProjections。</summary>
 public class FinBalanceProjection : Entity<Guid>, IMultiTenant
 {
     public Guid? TenantId { get; set; }

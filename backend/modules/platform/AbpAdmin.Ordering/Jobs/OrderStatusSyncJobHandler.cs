@@ -19,14 +19,9 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Ordering.Jobs;
 
-/// <summary>
-/// 宿主定时核对待支付和近期已支付、已关闭的订单，补偿已确认的收款、未回冲的扣款和遗漏的充值订单。
-/// 收款与余额通过集成服务读取，订单状态交给订单支付管理器更新。
-/// </summary>
 [ExposeServices(typeof(IScheduledJobHandler))]
 public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDependency
 {
-    /// <summary>已支付和已关闭订单的 7 天回看窗口。</summary>
     public static readonly TimeSpan LookBackWindow = TimeSpan.FromDays(7);
 
     private const int BatchSize = 200;
@@ -70,31 +65,12 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
             db.JobStates.Add(state);
         }
 
-        // ── PendingPayment：到账检查 + 过期关单 ─────────────────────────────────────────
         state.PendingCollectionBeforeId = await ProcessOrdersAsync(state.PendingCollectionBeforeId, o =>
-            o.Status == OrderStatus.PendingPayment, async order =>
-        {
-            if (order.ExpiresAt != null && order.ExpiresAt.Value <= now)
-            {
-                await HandleExpiredAsync(order);
-                return;
-            }
+            o.Status == OrderStatus.PendingPayment, order =>
+                order.ExpiresAt != null && order.ExpiresAt.Value <= now
+                    ? HandleExpiredAsync(order)
+                    : ReconcileCollectionAsync(order), context.CancellationToken);
 
-            if (order.PayAmount == null)
-            {
-                return;
-            }
-
-            var completed = await CompletedCollectionsAsync(order);
-            if (completed.Count == 0)
-            {
-                return;
-            }
-
-            await _orderPaymentManager.HandleCompletedCollectionAsync(order.Id, FindMatching(completed, order) ?? completed[0]);
-        }, context.CancellationToken);
-
-        // ── Paid（7 天内、无异常标志位、已归因 CollectionId）：第二笔到账兜底 ────────────────
         state.PaidCollectionBeforeId = await ProcessOrdersAsync(state.PaidCollectionBeforeId, o =>
             o.Status == OrderStatus.Paid &&
             !o.PaymentAnomaly &&
@@ -107,7 +83,6 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
                 return;
             }
 
-            // 余额支付已完成时，旧渠道留下的 CollectionId 不能证明这笔渠道收款就是付款来源。
             var second = completed.FirstOrDefault(c =>
                 order.BalanceTxnId != null || c.Id != order.CollectionId);
             if (second != null)
@@ -116,35 +91,16 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
             }
         }, context.CancellationToken);
 
-        // ── Closed（7 天内、无异常标志位）：匹配到账的复活 / 告警 ──────────────────────────
         state.ClosedCollectionBeforeId = await ProcessOrdersAsync(state.ClosedCollectionBeforeId, o =>
             o.Status == OrderStatus.Closed &&
             !o.PaymentAnomaly &&
-            o.ExpiresAt != null && o.ExpiresAt > now - LookBackWindow, async order =>
-        {
-            if (order.PayAmount == null)
-            {
-                return;
-            }
-
-            var completed = await CompletedCollectionsAsync(order);
-            if (completed.Count == 0)
-            {
-                return;
-            }
-
-            await _orderPaymentManager.HandleCompletedCollectionAsync(order.Id, FindMatching(completed, order) ?? completed[0]);
-        }, context.CancellationToken);
+            o.ExpiresAt != null && o.ExpiresAt > now - LookBackWindow, ReconcileCollectionAsync, context.CancellationToken);
 
         await ReconcileUnmarkedDebitsAsync(state, now, context.CancellationToken);
         await db.SaveChangesAsync(context.CancellationToken);
         await BackfillCreditedTxnsAsync(context, state);
     }
 
-    /// <summary>
-    /// 修复未回冲的余额扣款。待支付或过期关闭订单只在付款人、金额和币种一致且未退款时补标已支付。
-    /// 用户取消的订单走原扣款回冲，遇到退款或缺失凭证时记录异常供人工处理。
-    /// </summary>
     private async Task ReconcileUnmarkedDebitsAsync(OrdJobState state, DateTime now, CancellationToken cancellationToken)
     {
         state.PendingDebitBeforeId = await ProcessOrdersAsync(state.PendingDebitBeforeId, o =>
@@ -227,7 +183,6 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
                     return;
                 }
 
-                // 金额或币种不符时保留异常记录，供订单移出自动核对窗口后继续处理。
                 await _orderPaymentManager.AppendAnomalyAsync(order.Id, amount, debit.Currency,
                     null, debit.BalanceTxnId.ToString(),
                     "Expired order has an unreversed debit with mismatched amount or currency; needs manual resolution.");
@@ -267,10 +222,6 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
         }, cancellationToken);
     }
 
-    /// <summary>
-    /// 正向游标处理新增流水，反向游标分批重扫最近七天。按 BalanceTxnId 补建已支付的充值订单。
-    /// 单笔失败由重扫重试，连续失败达到阈值时告警并重新计数。
-    /// </summary>
     private async Task BackfillCreditedTxnsAsync(ScheduledJobContext context, OrdJobState state)
     {
         var dbContext = await _dbContextProvider.GetDbContextAsync();
@@ -283,7 +234,6 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
         var result = await _integrationService.ListCreditedTxnsAsync(
             state.CreditCursor, BatchSize, state.CreditRescanBeforeSeq, rescanStartedAt);
 
-        // 重扫包含已处理的流水，先批量查出已有的充值订单。
         var candidateIds = result.Items.Select(t => t.BalanceTxnId).ToList();
         var existingIds = candidateIds.Count == 0
             ? new HashSet<Guid>()
@@ -335,7 +285,7 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
         else if (state.CursorLastAdvancedAt != null && now - state.CursorLastAdvancedAt > LookBackWindow)
         {
             _logger.LogWarning("充值补插游标超过 7 天未前进，检查是否有未处理的充值流水（Cursor={Cursor}）", state.CreditCursor);
-            state.CursorLastAdvancedAt = now; // 告警节流：再等一个窗口
+            state.CursorLastAdvancedAt = now;
         }
 
         state.CreditRescanBeforeSeq = result.RescanBeforeSeq;
@@ -354,8 +304,6 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
             if (!string.IsNullOrWhiteSpace(payload))
             {
                 using var doc = System.Text.Json.JsonDocument.Parse(payload);
-                // 根不是对象（"5"、"[1]" 是合法 JSON）时 TryGetProperty 抛 InvalidOperationException——
-                // 不在 JsonException 之列，会把整轮补插卡死。先验 ValueKind，坏配置一律退默认值
                 if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
                     && doc.RootElement.TryGetProperty("SkipAlertThreshold", out var v)
                     && v.ValueKind == System.Text.Json.JsonValueKind.Number
@@ -367,7 +315,6 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
         }
         catch (System.Text.Json.JsonException)
         {
-            // 配置非法用默认值，作业不因配置坏而停
         }
 
         return 20;
@@ -390,9 +337,21 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
         }
     }
 
-    /// <summary>
-    /// 过期订单先关渠道单。明确已支付时按到账规则处理，结果仍待确认时保留待支付状态供下轮核对。
-    /// </summary>
+    private async Task ReconcileCollectionAsync(OrdOrder order)
+    {
+        if (order.PayAmount == null)
+        {
+            return;
+        }
+
+        var completed = await CompletedCollectionsAsync(order);
+        if (completed.Count > 0)
+        {
+            var payment = FindMatching(completed, order) ?? completed[0];
+            await _orderPaymentManager.HandleCompletedCollectionAsync(order.Id, payment);
+        }
+    }
+
     private async Task HandleExpiredAsync(OrdOrder order)
     {
         if (order.CollectionId != null)
@@ -415,7 +374,6 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
 
             if (cancel.Collection.Status == AbpAdmin.Collection.Contracts.CollectionStatus.Pending)
             {
-                // 等待渠道查单或关单给出明确结果。下一轮继续处理原收款。
                 return;
             }
         }
@@ -423,14 +381,12 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
         await _orderPaymentManager.CloseExpiredAsync(order);
     }
 
-    /// <summary>该业务单下已完成的收款列表（补状态三段扫描共用）。</summary>
     private async Task<List<AbpAdmin.Collection.Contracts.CollectionDto>> CompletedCollectionsAsync(OrdOrder order)
     {
         var list = await _integrationService.ListByBusinessAsync(OrderingConsts.OrderBusinessType, order.Id);
         return list.Where(c => c.Status == AbpAdmin.Collection.Contracts.CollectionStatus.Completed).ToList();
     }
 
-    /// <summary>金额币种与订单应付一致的完成收款；null = 无匹配（错额）。</summary>
     private static AbpAdmin.Collection.Contracts.CollectionDto? FindMatching(
         List<AbpAdmin.Collection.Contracts.CollectionDto> completed, OrdOrder order)
     {
@@ -455,7 +411,6 @@ public class OrderStatusSyncJobHandler : IScheduledJobHandler, ITransientDepende
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                // 查单可能访问外部渠道。逐单隔离工作单元，写操作由状态机开启事务。
                 using var item = _units.Begin(requiresNew: true, isTransactional: false);
                 await process(order);
                 await item.CompleteAsync(cancellationToken);

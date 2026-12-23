@@ -21,7 +21,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Ledger.Posting;
 
-/// <summary>已解析到子账户归属的一条分录行（Debit/Credit 恰有一边 &gt; 0）。</summary>
 public sealed record PostingLine(
     FinAccount Account,
     FinOwnerType OwnerType,
@@ -31,20 +30,6 @@ public sealed record PostingLine(
     decimal Credit,
     string? Dimensions);
 
-/// <summary>
-/// 过账引擎（定稿 §2/§4）：事件 → 模板 → 复式分录。必须在事务性工作单元内调用。
-/// <list type="bullet">
-/// <item>幂等：同键先拿 pg_advisory_xact_lock 串行化，再查 UK(Tenant,BizType,BizRefId,Phase,BatchKey)；
-/// UK（NULLS NOT DISTINCT）兜底。同指纹返回原凭证，异指纹 409。</item>
-/// <item>平衡：Σ借 = Σ贷 且每行单边为正，否则拒绝。</item>
-/// <item>并发：子账户按 Id 排序 FOR UPDATE（lock_timeout 5s），在锁内更新余额投影与 BalanceAfter。</item>
-/// <item>非负：User/Agent 归属的子账户余额不得为负（科目 AllowNegative 例外）；平台/渠道户可负。</item>
-/// <item>红冲：借贷互换生成新凭证（BatchKey = "rev:" + 原凭证 Id），原凭证标 Reversed，不删分录。</item>
-/// </list>
-/// 引擎是纯机械设施：只做上面的结构/平衡/幂等校验，不做任何业务审批校验（谁可过账、
-/// 是否需要人工审批是调用方的职责——调账走 FinManualAdjustAppService 的审批流，真实业务
-/// 走 ILedgerIntegrationService 前须自行落实审批）。新增 PostAsync 调用方时先补齐业务闸门。
-/// </summary>
 public class LedgerPostingEngine : DomainService
 {
     public const string ReversalBatchKeyPrefix = "rev:";
@@ -178,7 +163,6 @@ public class LedgerPostingEngine : DomainService
         return found;
     }
 
-    /// <summary>人工冲销前拒绝受控钱包凭证。空桶 2205 和普通非钱包凭证可以继续。</summary>
     public virtual async Task EnsureManualReversalAllowedAsync(Guid voucherId)
     {
         var db = await _dbContextProvider.GetDbContextAsync();
@@ -287,7 +271,6 @@ public class LedgerPostingEngine : DomainService
         return balance ?? 0m;
     }
 
-    /// <summary>平衡校验 + 子账户解析/加锁 + 投影更新 + 落凭证与分录（同一事务）。</summary>
     protected virtual async Task WriteAsync(LedgerDbContext db, FinVoucher voucher, IReadOnlyList<PostingLine> lines)
     {
         EnsureBalanced(lines);
@@ -421,13 +404,12 @@ public class LedgerPostingEngine : DomainService
             return existing.Value;
         }
 
-        // 并发首建：ON CONFLICT DO NOTHING 不抛错、不毁事务（UK 为 NULLS NOT DISTINCT，宿主行同样生效）
         var id = GuidGenerator.Create();
         var tenantId = CurrentTenant.Id;
         var emptyJson = "{}";
         var stamp = Guid.NewGuid().ToString("N");
         var created = Clock.Now;
-        await db.Database.ExecuteSqlInterpolatedAsync($"""
+        await db.Database.ExecuteSqlAsync($"""
             INSERT INTO "FinSubAccounts" ("Id","TenantId","AccountId","OwnerType","OwnerId","Currency","Bucket","ExtraProperties","ConcurrencyStamp","CreationTime")
             VALUES ({id}, {tenantId}, {line.Account.Id}, {(int)ownerType}, {line.OwnerId}, {currency}, {line.Bucket}, {emptyJson}, {stamp}, {created})
             ON CONFLICT DO NOTHING
@@ -452,7 +434,7 @@ public class LedgerPostingEngine : DomainService
         var tenantId = CurrentTenant.Id;
         var emptyJson = "{}";
         var stamp = Guid.NewGuid().ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"""
+        await db.Database.ExecuteSqlAsync($"""
             INSERT INTO "FinPeriods" ("Id","TenantId","Year","Month","Status","ExtraProperties","ConcurrencyStamp","CreationTime")
             VALUES ({id}, {tenantId}, {now.Year}, {now.Month}, {(int)FinPeriodStatus.Open}, {emptyJson}, {stamp}, {now})
             ON CONFLICT DO NOTHING
@@ -463,7 +445,6 @@ public class LedgerPostingEngine : DomainService
 
     private void EnsureTransactional()
     {
-        // 锁（advisory xact / FOR UPDATE）只在事务内有效；非事务 UoW 下过账等于无锁，直接拒绝
         if (UnitOfWorkManager.Current?.Options.IsTransactional != true)
         {
             throw new AbpException("Ledger posting requires a transactional unit of work.");
@@ -474,7 +455,7 @@ public class LedgerPostingEngine : DomainService
     {
         EnsureTransactional();
         var key = $"fin|{CurrentTenant.Id}|{bizType}|{bizRefId}|{phase}|{batchKey}";
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))");
+        await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))");
     }
 
     private static Task<FinVoucher?> FindVoucherAsync(LedgerDbContext db, string bizType, string bizRefId, string phase, string batchKey) =>
@@ -518,12 +499,10 @@ public class LedgerPostingEngine : DomainService
         else if (string.IsNullOrWhiteSpace(evt.Currency) || evt.Currency.Length > LedgerConsts.MaxCurrencyLength
                  || evt.Currency.Any(c => !char.IsAsciiLetterOrDigit(c)))
         {
-            // 币种是子账户维度：只收字母/数字形状（大小写归一由调用方负责，如调账入库前 ToUpper），任意符号串会开新维度污染科目×币余
             reason = "Currency";
         }
         else if (evt.Amount <= 0 || evt.Amount > FinanceBizEvent.MaxAmount || decimal.Round(evt.Amount, 18) != evt.Amount)
         {
-            // 上界对应 FinVoucher.Amount numeric(28,18) 的整数位——不挡会拖到 SaveChanges 才炸 500
             reason = "Amount";
         }
         else if ((evt.BatchKey?.Length ?? 0) > LedgerConsts.MaxBatchKeyLength

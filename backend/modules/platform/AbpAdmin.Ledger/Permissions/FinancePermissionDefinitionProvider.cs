@@ -1,3 +1,4 @@
+using AbpAdmin.Identity;
 using AbpAdmin.Ledger.Localization;
 using Volo.Abp.Authorization.Permissions;
 using Volo.Abp.Localization;
@@ -19,20 +20,19 @@ public class FinancePermissionDefinitionProvider : PermissionDefinitionProvider
         var voucherView = group.AddPermission(FinancePermissions.Voucher.View, L("Permission:Finance.Voucher.View"));
         voucherView.AddChild(FinancePermissions.Voucher.Reverse, L("Permission:Finance.Voucher.Reverse"));
 
-        // ApproveOwn 仅作为本人待审单的附加条件，普通审批和驳回仍各有独立权限。
         group.AddPermission(FinancePermissions.Adjust.Create, L("Permission:Finance.Adjust.Create"));
         group.AddPermission(FinancePermissions.Adjust.Submit, L("Permission:Finance.Adjust.Submit"));
         group.AddPermission(FinancePermissions.Adjust.Approve, L("Permission:Finance.Adjust.Approve"));
         group.AddPermission(FinancePermissions.Adjust.Reject, L("Permission:Finance.Adjust.Reject"));
         group.AddPermission(FinancePermissions.Adjust.Reverse, L("Permission:Finance.Adjust.Reverse"));
-        group.AddPermission(FinancePermissions.Adjust.ApproveOwn, L("Permission:Finance.Adjust.ApproveOwn"));
+        group.AddPermission(FinancePermissions.Adjust.ApproveOwn, L("Permission:Finance.Adjust.ApproveOwn"))
+            .RequireExplicitAdminGrant();
 
         group.AddPermission(FinancePermissions.Reconcile.Run, L("Permission:Finance.Reconcile.Run"));
         group.AddPermission(FinancePermissions.Period.View, L("Permission:Finance.Period.View"));
         group.AddPermission(FinancePermissions.BizDoc.View, L("Permission:Finance.BizDoc.View"));
         group.AddPermission(FinancePermissions.Balance.View, L("Permission:Finance.Balance.View"));
         group.AddPermission(FinancePermissions.Scope.Agent, L("Permission:Finance.Scope.Agent"));
-        // Scope.All：显式全量（admin 由种子自动获得；运营管理面手工授予）——持有即不做代理切片
         group.AddPermission(FinancePermissions.Scope.All, L("Permission:Finance.Scope.All"));
     }
 

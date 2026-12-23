@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Collections.Generic;
 using System.Threading;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Shouldly;
 using AbpAdmin.EntityFrameworkCore;
 using AbpAdmin.Modules;
 using Microsoft.EntityFrameworkCore;
@@ -16,11 +15,6 @@ using Volo.Abp.FeatureManagement;
 
 namespace AbpAdmin.Ordering;
 
-/// <summary>
-/// 订单模块测试模块：拉 Ordering + 测试基座，程序集专属 Testcontainers PG 库真迁移建表。
-/// 不调 AddAlwaysDisableUnitOfWorkTransaction：订单状态机的验收点就是共享事务的
-/// 提交/回滚语义（M1 第一条测试），测试里要真事务。
-/// </summary>
 [DependsOn(
     typeof(AbpAdminOrderingModule),
     typeof(AbpAdminTestBaseModule)
@@ -33,8 +27,6 @@ public class OrderingTestModule : AbpModule
         moduleStates.GetAsync(Arg.Any<CancellationToken>()).Returns(new DeploymentModuleSnapshot(0, initialized: true,
             new Dictionary<string, bool> { [DeploymentModuleIds.Orders] = true, [DeploymentModuleIds.Collection] = true }));
         context.Services.Replace(ServiceDescriptor.Singleton(moduleStates));
-        // Isolated ordering fixtures use a fake collection service and do not load
-        // its ABP module. Supply both dependency definitions without its services.
         context.Services.Replace(ServiceDescriptor.Singleton(new DeploymentModuleRegistry([
             new OrderingDeploymentModuleDefinitionProvider(),
             new Collection.CollectionDeploymentModuleDefinitionProvider(),
@@ -77,36 +69,24 @@ public class OrderingTestModule : AbpModule
     }
 }
 
-/// <summary>
-/// 桩模块（ReplaceServices 换掉集成服务实现）：订单状态机用例全部走这里——
-/// 不依赖收款实现，渠道行为由 StubCollectionIntegrationService 配置。
-/// </summary>
 [DependsOn(typeof(OrderingTestModule))]
 public class OrderingStubTestModule : AbpModule
 {
     public override void ConfigureServices(ServiceConfigurationContext context)
     {
-        // 集成服务换成桩（ReplaceServices 语义）：订单状态机用例不依赖收款实现，
-        // 渠道行为由 StubCollectionIntegrationService 配置（计划第 7 节 M1）
         context.Services.Replace(ServiceDescriptor.Singleton
             <AbpAdmin.Collection.Contracts.ICollectionIntegrationService, Stubs.StubCollectionIntegrationService>());
     }
 }
 
-/// <summary>
-/// 共享事务测试模块（M1 第一条测试）：同时拉真实 Collection + Ordering 模块——
-/// 两个 DbContext 都用 Default 连接串，在同一工作单元里写入两边的行。
-/// </summary>
 [DependsOn(
-    typeof(OrderingTestModule),          // 框架/订单上下文的迁移与连接串接线复用（同一程序集的同一测试库）
+    typeof(OrderingTestModule),
     typeof(Collection.AbpAdminCollectionModule)
 )]
 public class SharedTransactionTestModule : AbpModule
 {
     public override void ConfigureServices(ServiceConfigurationContext context)
     {
-        // 只补 Collection 上下文的建表（其余接线由 OrderingTestModule 完成：
-        // 整块复制会让两份接线各自漂移）
         var database = AbpAdminTestPg.GetDatabase(typeof(OrderingTestModule).Assembly);
         database.MigrateOnce("CollectionDbContext", () =>
         {
@@ -122,7 +102,6 @@ public class SharedTransactionTestModule : AbpModule
     }
 }
 
-/// <summary>订单测试基类（真模块；桩用例继承 <see cref="OrderingStubTestBase"/>）。</summary>
 public abstract class OrderingTestBase : AbpAdminTestBase<OrderingTestModule>
 {
     protected OrderingTestBase()
@@ -132,7 +111,6 @@ public abstract class OrderingTestBase : AbpAdminTestBase<OrderingTestModule>
     }
 }
 
-/// <summary>集成服务换成桩的订单测试基类。</summary>
 public abstract class OrderingStubTestBase : AbpAdminTestBase<OrderingStubTestModule>
 {
     protected OrderingStubTestBase()

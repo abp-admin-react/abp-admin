@@ -12,10 +12,6 @@ using Volo.Abp.EntityFrameworkCore;
 
 namespace AbpAdmin.Ledger.Services;
 
-/// <summary>
-/// 资金总览。今日额按凭证创建时间的 UTC 日界；试算、余额和收入按币种分开。
-/// 只有一种币时，顶栏合计等于该币；多于一种币时顶栏合计为 0，以 CurrencyTotals 为准。
-/// </summary>
 [Authorize(FinancePermissions.Ledger.View)]
 public class FinOverviewAppService : FinanceAppServiceBase
 {
@@ -25,9 +21,6 @@ public class FinOverviewAppService : FinanceAppServiceBase
 
     public virtual async Task<FinOverviewDto> GetAsync()
     {
-        // 代理切片：本端点是平台级资金总览（全平台借贷合计/试算不变量/收入合计），
-        // 不存在有意义的「代理切片」形态——对切片化切片求和会破坏 IsBalanced 全历史不变量。
-        // 持 Scope.Agent 且无 Scope.All 的调用方整体拒绝（fail-closed），不泄露平台级财务面。
         if (await ResolveAgentScopeAsync() != null)
         {
             throw new AbpAuthorizationException(code: AbpAuthorizationErrorCodes.GivenPolicyHasNotGranted);

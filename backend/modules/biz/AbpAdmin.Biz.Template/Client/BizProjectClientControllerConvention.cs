@@ -4,9 +4,7 @@ using Microsoft.AspNetCore.Mvc.ApplicationModels;
 
 namespace AbpAdmin.Biz.Template.Client;
 
-/// <summary>
-/// 样例关闭时从 MVC 应用模型移除客户控制器，生产默认不发现该入口。
-/// </summary>
+/// <summary>样例未实现租户隔离，关闭时必须移除控制器，否则生产环境仍能发现该路由。</summary>
 public sealed class BizProjectClientControllerConvention : IApplicationModelConvention
 {
     private readonly bool _enabled;

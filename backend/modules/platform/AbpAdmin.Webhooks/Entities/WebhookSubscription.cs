@@ -8,26 +8,15 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Webhooks;
 
-/// <summary>
-/// Webhook 订阅：一个外部系统对若干事件名的投递契约（URL + 签名密钥）。
-/// 事件订阅用子表（<see cref="Events"/>）而不是逗号串——"哪些订阅收事件 X"是发布路径的
-/// 高频查询，必须可索引。
-/// </summary>
 public class WebhookSubscription : AuditedAggregateRoot<Guid>, IMultiTenant
 {
-    /// <summary>投递目标 URL（https 强烈建议；签名为 HMAC-SHA256，见 WebhookDeliveryJob）。</summary>
     public virtual string WebhookUri { get; protected set; } = default!;
 
-    /// <summary>
-    /// HMAC-SHA256 签名密钥（对 "{timestamp}.{body}" 签名，X-AbpAdmin-Signature 头携带）。
-    /// [DisableAuditing]：实体历史（AddAllEntities）不得落密钥新旧值。
-    /// </summary>
     [DisableAuditing]
     public virtual string Secret { get; protected set; } = default!;
 
     public virtual string? Description { get; protected set; }
 
-    /// <summary>false = 暂停投递（发布器跳过，发送记录保留）。</summary>
     public virtual bool IsActive { get; protected set; }
 
     public virtual Guid? TenantId { get; protected set; }
@@ -62,8 +51,6 @@ public class WebhookSubscription : AuditedAggregateRoot<Guid>, IMultiTenant
 
     public void SetSecret(string secret)
     {
-        // 密钥短于 16 字节时 HMAC 抗碰意义仍在但暴力空间小——发布侧不做硬限制（外部系统自管），
-        // 只挡空串；强度要求属订阅方 UI 引导
         Secret = Check.NotNullOrWhiteSpace(secret, nameof(secret), WebhooksConsts.MaxSecretLength);
     }
 
@@ -74,10 +61,6 @@ public class WebhookSubscription : AuditedAggregateRoot<Guid>, IMultiTenant
 
     public void SetIsActive(bool isActive) => IsActive = isActive;
 
-    /// <summary>
-    /// 整体替换事件订阅集。重名 = 调用方契约错误（显式拒绝，不静默去重）；
-    /// 复合键子实体的差量增删交给 EF 变更跟踪（按 EventName 比对）。
-    /// </summary>
     public void SetEvents(IEnumerable<string> eventNames)
     {
         var normalized = (eventNames ?? throw new ArgumentNullException(nameof(eventNames)))

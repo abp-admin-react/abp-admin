@@ -11,7 +11,6 @@ using Xunit;
 
 namespace AbpAdmin.Ledger;
 
-/// <summary>科目管理：GET 列表默认隐藏停用；过滤/权限；CRUD、系统科目只读、有分录不可删只能停用。</summary>
 public class FinAccountTests : LedgerScenarioTestBase
 {
     private FinAccountAppService Accounts => GetRequiredService<FinAccountAppService>();
@@ -64,7 +63,7 @@ public class FinAccountTests : LedgerScenarioTestBase
             activeOnly.Items.ShouldNotContain(x => x.Id == a.Id);
             activeOnly.Items.ShouldAllBe(x => x.IsActive);
 
-            await Accounts.DeleteAsync(a.Id); // 无分录，可删
+            await Accounts.DeleteAsync(a.Id);
         }
     }
 

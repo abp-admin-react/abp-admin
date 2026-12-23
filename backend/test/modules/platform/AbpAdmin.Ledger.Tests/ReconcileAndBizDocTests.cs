@@ -18,19 +18,18 @@ public class ReconcileAndBizDocTests : LedgerScenarioTestBase
     public async Task Reconcile_Defaults_Exclude_Demo_And_Supports_IncludeDemo()
     {
         var user = Guid.NewGuid();
-        await Ledger.PostAsync(CreditPay("RC-1", 10m, user)); // IsDemo=true
+        await Ledger.PostAsync(CreditPay("RC-1", 10m, user));
 
         using (As(TestUsers.AccountantA))
         {
             var svc = GetRequiredService<FinReconcileAppService>();
             var excl = await svc.RunAsync(new FinReconcileRunInput { IncludeDemo = false });
             excl.IncludeDemo.ShouldBeFalse();
-            // 无真实（非 demo）分录 → 平衡、无差异
             excl.HasDiff.ShouldBeFalse();
 
             var incl = await svc.RunAsync(new FinReconcileRunInput { IncludeDemo = true });
             incl.IncludeDemo.ShouldBeTrue();
-            incl.HasDiff.ShouldBeFalse(); // demo 也借贷平衡
+            incl.HasDiff.ShouldBeFalse();
 
             var listDefault = await svc.GetListAsync(new FinReconcileListInput());
             listDefault.Items.ShouldAllBe(i => !i.IncludeDemo);
@@ -50,12 +49,6 @@ public class ReconcileAndBizDocTests : LedgerScenarioTestBase
         }
     }
 
-    /// <summary>
-    /// 回归锁（NV-02 残余收口 / sectest 加压轮 p27）：Ledger.View + Scope.Agent 的切片主体
-    /// 即使被授予 Reconcile.Run，Run 也必须 fail-closed 拒绝——Run 的响应直接返回租户级
-    /// 全量汇总（DiffJson 含平台借贷合计与全部子户投影差），且落库 run 行同为租户级。
-    /// 与 GetListAsync 的切片守卫同口径；无切片的会计（AccountantA 含 Run）照常执行。
-    /// </summary>
     [Fact]
     public async Task Reconcile_Run_Is_Fail_Closed_For_Agent_Slice_Even_With_Run_Granted()
     {
@@ -104,7 +97,6 @@ public class ReconcileAndBizDocTests : LedgerScenarioTestBase
         await Ledger.PostAsync(new FinanceBizEvent(FinanceBizTypes.DemoCommission, "SCOPE-B",
             FinanceBizTypes.Phases.Accrue, Cny, 4m, AgentId: other));
 
-        // Current grants: neither, Agent only, All only, and both. Every actor has BizDoc.View.
         foreach (var (reader, expectedCount) in new[]
         {
             (TestUsers.AccountantA, 2), (TestUsers.Agent, 1), (TestUsers.Admin, 2), (TestUsers.AgentWithAllData, 2)

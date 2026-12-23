@@ -6,14 +6,13 @@ using Xunit;
 
 namespace AbpAdmin.Ledger;
 
-/// <summary>框架种子不得含行业科目/模板（海峰 2026-10-14：框架级没有租赁、返佣）。</summary>
 public class FrameworkSeedTests
 {
     private static readonly string[] BusinessCodes =
     {
         FinanceAccountCodes.OnChainAsset, FinanceAccountCodes.UserAvailable, FinanceAccountCodes.UserFrozen,
         FinanceAccountCodes.AgentPayable, FinanceAccountCodes.RentIncome, FinanceAccountCodes.CommissionExpense,
-        FinanceAccountCodes.WithdrawFeeIncome, // 6003：Collection 提现播种的业务科目（OCR 补锁）
+        FinanceAccountCodes.WithdrawFeeIncome,
     };
 
     private static readonly string[] BusinessWords =

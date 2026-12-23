@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Ledger.Integration.Contracts;
@@ -10,12 +9,10 @@ using AbpAdmin.Modules;
 using NSubstitute;
 using Shouldly;
 using Volo.Abp;
-using Volo.Abp.Authorization;
 using Xunit;
 
 namespace AbpAdmin.Ledger;
 
-/// <summary>定稿 §5.1：五态合法/非法迁移、A 建 B 批、自批 403、非 Pending 批/驳 400。</summary>
 public class ManualAdjustTests : LedgerScenarioTestBase
 {
     private FinManualAdjustAppService Adjust => GetRequiredService<FinManualAdjustAppService>();
@@ -204,7 +201,6 @@ public class ManualAdjustTests : LedgerScenarioTestBase
             await Adjust.RejectAsync(id, new RejectFinManualAdjustInput { RejectReason = "驳" });
         }
 
-        // Boss 有 Approve 无 Create → CreateDenied
         using (As(TestUsers.Boss))
         {
             (await Should.ThrowAsync<BusinessException>(() => Adjust.ReopenAsync(id))).Code
@@ -285,7 +281,6 @@ public class ManualAdjustTests : LedgerScenarioTestBase
             var created = await Adjust.CreateAsync(Draft(5m, "boss-create"));
             created.ApplicantId.ShouldBe(TestUsers.BossWithCreate);
             id = created.Id;
-            // 老板默认没有 Submit，提交仍按权限码拒绝
             (await Should.ThrowAsync<BusinessException>(() => Adjust.SubmitAsync(id))).Code
                 .ShouldBe(FinanceErrorCodes.AdjustSubmitDenied);
         }
@@ -419,8 +414,6 @@ public class ManualAdjustTests : LedgerScenarioTestBase
                 .ShouldBe(FinanceErrorCodes.AdjustCreateDenied);
         }
 
-        // 单据由会计（Create+Approve 双权）创建并提交；用 Nobody（零权限）验证 Approve
-        // 拒绝码——任何缺 Approve 权限的主体同码拒绝；老板（无 Create）的建单拒绝已在前半段
         Guid id;
         using (As(TestUsers.AccountantA))
         {
@@ -464,10 +457,6 @@ public class ManualAdjustTests : LedgerScenarioTestBase
             (await ChannelBalance()).ShouldBe(0m);
             (await PlatformBalance(FinanceAccountCodes.ManualAdjust)).ShouldBe(0m);
 
-            // Reversed 起点的所有动作（二次红冲/Reopen）都必须拒绝——Illegal_Transitions_Matrix
-            // 不能只覆盖 Draft/Rejected 起点，Reversed 起点同样要测。
-            // 注意调用身份：ReverseAsync 无申请人检查（B 有 Reverse 权限即可）；ReopenAsync 先校验
-            // 申请人——必须以申请人 A 调用才能走到状态检查，用 B 会先抛 AdjustReopenDenied
             (await Should.ThrowAsync<BusinessException>(() => Adjust.ReverseAsync(id))).Code
                 .ShouldBe(FinanceErrorCodes.AdjustInvalidStatus);
             using (As(TestUsers.AccountantA))
@@ -481,7 +470,6 @@ public class ManualAdjustTests : LedgerScenarioTestBase
     [Fact]
     public async Task Illegal_Transitions_Matrix()
     {
-        // Draft → Approve/Reject/Redraft/Reverse
         Guid draft;
         using (As(TestUsers.AccountantA))
         {
@@ -509,7 +497,6 @@ public class ManualAdjustTests : LedgerScenarioTestBase
             await Adjust.SubmitAsync(draft);
         }
 
-        // Rejected → Approve/Reject/Submit(需先 Redraft)/Reverse
         Guid rejected;
         using (As(TestUsers.AccountantA))
         {
@@ -538,7 +525,6 @@ public class ManualAdjustTests : LedgerScenarioTestBase
         Guid id;
         using (As(TestUsers.AccountantA))
         {
-            // Draft helper coalesces null→"adj"; pass empty/whitespace explicitly.
             id = (await Adjust.CreateAsync(Draft(10m, reason: ""))).Id;
             var empty = await Should.ThrowAsync<BusinessException>(() => Adjust.SubmitAsync(id));
             empty.Code.ShouldBe(FinanceErrorCodes.AdjustInvalidInput);

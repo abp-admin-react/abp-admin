@@ -15,15 +15,10 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Ledger.Posting;
 
-/// <summary>模板行：借方/贷方科目编码；"*" 表示取事件 From（借）/ To（贷）。</summary>
 public sealed record PostingTemplateLine(string Debit, string Credit, string? Note, bool RequireAgentId);
 
 public sealed record PostingRule(Guid Id, string BizType, string Phase, int Version, IReadOnlyList<PostingTemplateLine> Lines);
 
-/// <summary>
-/// 规则与科目查找：先当前租户自有，再回落宿主（种子只播在宿主）。
-/// 规则按 (BizType, Phase) 精确匹配，取 Approved 的最高 Version；BatchKey 不参与定位。
-/// </summary>
 public class PostingRuleProvider : ITransientDependency
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
@@ -31,9 +26,6 @@ public class PostingRuleProvider : ITransientDependency
     private readonly IDbContextProvider<LedgerDbContext> _dbContextProvider;
     private readonly IDataFilter _dataFilter;
     private readonly ICurrentTenant _currentTenant;
-    // 实例级科目缓存（transient：每次解析一新实例；勿被单例捕获——否则缓存变进程级陈旧）：
-    // 过账引擎在 advisory lock 持有期内按编码解析借贷科目（同一次过账多次命中同科目），
-    // 科目表极小极少变，实例内缓存消掉重复往返。键含租户 Id：防同一实例被跨租户复用时串租户
     private readonly Dictionary<(Guid? TenantId, string Code), FinAccount> _accountByCode = new();
 
     public PostingRuleProvider(

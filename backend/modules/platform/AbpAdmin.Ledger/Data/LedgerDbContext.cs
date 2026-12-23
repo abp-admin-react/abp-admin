@@ -5,9 +5,6 @@ using Volo.Abp.EntityFrameworkCore;
 
 namespace AbpAdmin.Ledger.Data;
 
-/// <summary>
-/// Ledger DbContext：同库 Default、独立 History __AbpAdminLedger_EFMigrationsHistory。
-/// </summary>
 [ConnectionStringName(LedgerConsts.ConnectionStringName)]
 public class LedgerDbContext : AbpDbContext<LedgerDbContext>
 {

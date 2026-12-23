@@ -8,11 +8,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.Ordering.Data;
 
-/// <summary>
-/// 框架迁移扫描约定点：执行本模块 DbContext 的 EF Core 迁移
-///（记账在 <see cref="OrderingConsts.SchemaHistoryTable"/>）。
-/// <see cref="HasPendingAsync"/> 供宿主启动检查。DbContext 经容器解析（非构造注入）。
-/// </summary>
 public class OrderingDbSchemaMigrator : IAbpAdminDbSchemaMigrator, ITransientDependency
 {
     private readonly IServiceProvider _serviceProvider;
@@ -35,7 +30,6 @@ public class OrderingDbSchemaMigrator : IAbpAdminDbSchemaMigrator, ITransientDep
         return (await dbContext.Database.GetPendingMigrationsAsync()).Any();
     }
 
-    /// <summary>确保 History 表存在（幂等），与 Webhooks/Collection 同款（空库首启 42P01 防护）。</summary>
     private static async Task EnsureHistoryTableAsync(OrderingDbContext dbContext)
     {
         var db = dbContext.Database.GetDbConnection();
@@ -67,6 +61,5 @@ public class OrderingDbSchemaMigrator : IAbpAdminDbSchemaMigrator, ITransientDep
         }
     }
 
-    /// <summary>History 表 schema（静态注入，模块接线时按连接串 SearchPath 解析，仅迁移路径使用）。</summary>
     public static string HistorySchema { get; set; } = AbpAdmin.EntityFrameworkCore.MigrationHistorySchemaResolver.DefaultSchema;
 }

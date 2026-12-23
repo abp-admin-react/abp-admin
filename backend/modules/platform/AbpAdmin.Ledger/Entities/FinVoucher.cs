@@ -5,10 +5,7 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Ledger.Entities;
 
-/// <summary>
-/// 凭证头 FinVouchers。
-/// 幂等 UK：(TenantId, BizType, BizRefId, Phase, BatchKey)；BatchKey 默认 ""。
-/// </summary>
+/// <summary>同一租户、业务类型、单据、阶段和批次只能有一张凭证。单次过账统一使用空批次，避免重试生成新凭证。</summary>
 public class FinVoucher : CreationAuditedAggregateRoot<Guid>, IMultiTenant
 {
     public Guid? TenantId { get; set; }
@@ -19,7 +16,6 @@ public class FinVoucher : CreationAuditedAggregateRoot<Guid>, IMultiTenant
 
     public string Phase { get; set; } = default!;
 
-    /// <summary>多笔 recognize 批次键；单次过账为 ""。</summary>
     public string BatchKey { get; set; } = "";
 
     public int RuleVersion { get; set; }
@@ -34,7 +30,6 @@ public class FinVoucher : CreationAuditedAggregateRoot<Guid>, IMultiTenant
 
     public bool IsDemo { get; set; }
 
-    /// <summary>过账时间（UTC，与系统 Clock 无关）。对账按此字段筛区间。</summary>
     public DateTime PostedTime { get; set; }
 
     public string? Summary { get; set; }
@@ -45,7 +40,6 @@ public class FinVoucher : CreationAuditedAggregateRoot<Guid>, IMultiTenant
 
     public Guid? UserId { get; set; }
 
-    /// <summary>幂等内容指纹（金额/币种/用户/代理/对手账户的 SHA-256）；同键不同指纹 = 冲突。</summary>
     public string Fingerprint { get; set; } = "";
 
     protected FinVoucher() { }
@@ -76,6 +70,5 @@ public class FinVoucher : CreationAuditedAggregateRoot<Guid>, IMultiTenant
         IsDemo = isDemo;
         Summary = summary;
         TenantId = tenantId;
-        Status = FinVoucherStatus.Posted;
     }
 }

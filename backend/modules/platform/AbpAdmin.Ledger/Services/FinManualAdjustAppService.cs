@@ -1,5 +1,6 @@
 using AbpAdmin.Grids;
 using System;
+using System.Collections.Generic;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Logging;
 using System.Linq;
@@ -20,12 +21,6 @@ using Volo.Abp.EntityFrameworkCore;
 
 namespace AbpAdmin.Ledger.Services;
 
-/// <summary>
-/// 人工调账（定稿 §5.1）：建/提交/审批/驳回/冲销各看各的权限码（Finance.Adjust.*），不按角色写死；
-/// 审批或驳回自己提交的单据额外要求 Finance.Adjust.ApproveOwn。
-/// 五态：Draft→Pending→Rejected/Posted；Rejected→Draft（reopen）；Posted→Reversed。
-/// 改/删/提交/重拟只能由申请人做；审批通过在同一事务里过 manual-adjust/post 凭证。
-/// </summary>
 public class FinManualAdjustAppService : FinanceAppServiceBase
 {
     private readonly IDbContextProvider<LedgerDbContext> _dbContextProvider;
@@ -51,13 +46,11 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
     public virtual async Task<FinManualAdjustDto> GetAsync(Guid id)
     {
         await RequireViewAsync();
-        return await MapAsync(await LoadAsync(id));
+        var dto = await MapAsync(await LoadAsync(id));
+        await AttachNamesAsync([dto]);
+        return dto;
     }
 
-    /// <summary>
-    /// 列表：任一 Voucher.View / Adjust.* 权限可看。Status 多值；StartTime/EndTime 为 CreationTime 左闭右开（UTC）；
-    /// Filter 只匹配 reason。按 CreationTime 倒序分页。
-    /// </summary>
     public virtual Task<PagedResultDto<FinManualAdjustDto>> GetListAsync(FinManualAdjustListInput input) =>
         ReadListPageAsync(null, input);
 
@@ -113,16 +106,14 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
             ? q.OrderByDescending(x => x.CreationTime)
             : definition.OrderBy(q, grid, "creationTime", true, x => x.Id)).Skip(skip).Take(take).ToListAsync();
 
-        // 整页科目一次取齐：原逐行 MapAsync 每行一发科目查询，页大小 100 时即 100 次额外查询，
-        // 而一页涉及的科目去重后通常只有两三个
         var accounts = await _rules.GetAccountsByIdAsync(
             items.SelectMany(x => new[] { x.DebitAccountId, x.CreditAccountId }));
         var dtos = items.Select(x => Map(x, accounts)).ToList();
+        await AttachNamesAsync(dtos);
 
         return new PagedResultDto<FinManualAdjustDto>(total, dtos);
     }
 
-    /// <summary>建草稿。reason 可空；借贷/金额校验见 BuildLinesAsync。需 Finance.Adjust.Create。</summary>
     public virtual async Task<FinManualAdjustDto> CreateAsync([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateUpdateFinManualAdjustDto? input = null)
     {
         await RequireAnyAsync(FinanceErrorCodes.AdjustCreateDenied, FinancePermissions.Adjust.Create);
@@ -136,7 +127,6 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         return await MapAsync(adjust);
     }
 
-    /// <summary>改草稿：需 Finance.Adjust.Create 且为申请人（他人 → AdjustNotApplicant）；状态校验在实体 Update 内。</summary>
     public virtual async Task<FinManualAdjustDto> UpdateAsync(Guid id, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateUpdateFinManualAdjustDto? input = null)
     {
         var adjust = await LoadForApplicantAsync(id);
@@ -145,7 +135,6 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         return await MapAsync(adjust);
     }
 
-    /// <summary>删单：需 Finance.Adjust.Create 且为申请人；仅实体允许的状态可删（EnsureDeletable）。</summary>
     public virtual async Task DeleteAsync(Guid id)
     {
         var adjust = await LoadForApplicantAsync(id);
@@ -155,10 +144,6 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         await db.SaveChangesAsync();
     }
 
-    /// <summary>
-    /// Draft → Pending。需 Finance.Adjust.Submit 且为申请人。
-    /// reason 必填：空/空白 → 400 AdjustInvalidInput，Fields=reason（与建单非法字段同形）。
-    /// </summary>
     public virtual async Task<FinManualAdjustDto> SubmitAsync(Guid id)
     {
         var adjust = await LoadForApplicantAsync(id, FinanceErrorCodes.AdjustSubmitDenied, FinancePermissions.Adjust.Submit);
@@ -175,13 +160,11 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         return await MapAsync(adjust);
     }
 
-    /// <summary>Rejected → Draft（POST /{id}/reopen）。仅申请人；他人 403 ReopenDenied；非 Rejected 400 InvalidStatus。</summary>
     public virtual async Task<FinManualAdjustDto> ReopenAsync(Guid id)
     {
-        // 缺 Create 权限 → CreateDenied（403）；有 Create 但非制单人（单据归属）→ ReopenDenied（403）
         await RequireAnyAsync(FinanceErrorCodes.AdjustCreateDenied, FinancePermissions.Adjust.Create);
         var user = RequireUserId();
-        var adjust = await LoadAsync(id); // 非 Rejected 时 Reopen() 抛 InvalidStatus
+        var adjust = await LoadAsync(id);
         if (adjust.ApplicantId != user)
         {
             throw new BusinessException(FinanceErrorCodes.AdjustReopenDenied).WithData("AdjustId", id);
@@ -193,14 +176,9 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         return await MapAsync(adjust);
     }
 
-    /// <summary>
-    /// Pending → Posted：同事务过 manual-adjust/post 凭证。需 Finance.Adjust.Approve；
-    /// 自批另需 ApproveOwn；拒绝时记录内部原因并返回 HTTP 403。
-    /// </summary>
     public virtual async Task<FinManualAdjustDto> ApproveAsync(Guid id)
     {
         var (adjust, auditor) = await LoadForAuditAsync(id, FinanceErrorCodes.AdjustApproveDenied, FinancePermissions.Adjust.Approve);
-        // 按 Id 取借贷两侧科目（字典含两项），凭证事件要的是科目编码
         var debit = (await _rules.GetAccountsByIdAsync(new[] { adjust.DebitAccountId, adjust.CreditAccountId }));
         WalletLedgerGuard.RejectManualAccount(debit[adjust.DebitAccountId].Code);
         WalletLedgerGuard.RejectManualAccount(debit[adjust.CreditAccountId].Code);
@@ -221,10 +199,6 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         return await MapAsync(adjust);
     }
 
-    /// <summary>
-    /// Pending → Rejected：需 Finance.Adjust.Reject。驳回原因必填（先于权限校验，空 → AdjustRejectReasonRequired）；
-    /// 驳回自己的单同样受 ApproveOwn 约束（见 LoadForAuditAsync）。
-    /// </summary>
     public virtual async Task<FinManualAdjustDto> RejectAsync(Guid id, RejectFinManualAdjustInput input)
     {
         if (string.IsNullOrWhiteSpace(input.RejectReason))
@@ -239,9 +213,6 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         return await MapAsync(adjust);
     }
 
-    /// <summary>
-    /// Posted → Reversed：凭 Finance.Adjust.Reverse 红冲原调账凭证。
-    /// </summary>
     public virtual async Task<FinManualAdjustDto> ReverseAsync(Guid id)
     {
         await RequireAnyAsync(FinanceErrorCodes.AdjustReverseDenied, FinancePermissions.Adjust.Reverse);
@@ -249,7 +220,7 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         adjust.Require(FinManualAdjustStatus.Posted);
         await _engine.EnsureManualReversalAllowedAsync(adjust.VoucherId!.Value);
         var reversal = await _engine.ReverseVoucherAsync(adjust.VoucherId!.Value);
-        adjust.MarkReversed(reversal); // 只改状态并记红冲凭证号，原 VoucherId 保留，下方日志同时打两者
+        adjust.MarkReversed(reversal);
         await SaveAsync();
         _logger.LogInformation("Adjust reversed. AdjustId={AdjustId} ReversalVoucherId={ReversalVoucherId} OriginalVoucherId={VoucherId}", id, reversal, adjust.VoucherId);
         return await MapAsync(adjust);
@@ -264,7 +235,6 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         }
     }
 
-    /// <summary>审批和驳回都要求待审状态；处理本人申请还需额外的自审权限。</summary>
     private async Task<(FinManualAdjust Adjust, Guid Auditor)> LoadForAuditAsync(Guid id, string deniedCode, string permission)
     {
         await RequireAnyAsync(deniedCode, permission);
@@ -327,8 +297,6 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
             || trimmed.Length > LedgerConsts.MaxCurrencyLength
             || trimmed.Any(c => !char.IsAsciiLetterOrDigit(c)))
         {
-            // 币种是子账户维度：字母数字形状收紧，任意符号串会开新维度污染科目×币余。
-            // 币种白名单（CNY/USD/USDT…）是产品决策，留待财务口径定稿
             invalid.Add("currency");
         }
         if (string.IsNullOrWhiteSpace(input?.DebitAccountCode)) invalid.Add("debitAccountCode");
@@ -350,11 +318,20 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
             throw new BusinessException(FinanceErrorCodes.InvalidEvent).WithData("Field", "same sub-account on both sides");
         }
 
-        // 校验与存储同一字符串：Trim + 大写归一后再入库（校验 Trim、存储原值会分叉，
-        // 「CNY 」能建草稿、审批过账才被引擎形状校验打回，错误暴露点后移且存量脏数据语义不明）
         var normalizedCurrency = input.Currency!.Trim().ToUpperInvariant();
         return new FinManualAdjustLines(input.Amount!.Value, normalizedCurrency, debit.Id, input.DebitOwnerType, debitOwner,
             credit.Id, input.CreditOwnerType, creditOwner);
+    }
+
+    private async Task AttachNamesAsync(IReadOnlyList<FinManualAdjustDto> items)
+    {
+        var names = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>()
+            .UserDisplayNamesAsync(items.SelectMany(x => new Guid?[] { x.ApplicantId, x.AuditorId }));
+        foreach (var item in items)
+        {
+            item.ApplicantName = names.GetValueOrDefault(item.ApplicantId);
+            item.AuditorName = item.AuditorId is { } auditor ? names.GetValueOrDefault(auditor) : null;
+        }
     }
 
     private async Task<FinManualAdjustDto> MapAsync(FinManualAdjust x)
@@ -363,7 +340,6 @@ public class FinManualAdjustAppService : FinanceAppServiceBase
         return Map(x, accounts);
     }
 
-    /// <summary>纯映射（无 IO）。列表页传整页预取的科目字典，单条路径走 MapAsync。</summary>
     private static FinManualAdjustDto Map(FinManualAdjust x, System.Collections.Generic.Dictionary<Guid, FinAccount> accounts)
     {
         return new FinManualAdjustDto

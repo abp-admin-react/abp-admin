@@ -5,7 +5,6 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Ledger.Entities;
 
-/// <summary>科目表 FinAccounts。</summary>
 public class FinAccount : AuditedAggregateRoot<Guid>, IMultiTenant
 {
     public Guid? TenantId { get; set; }
@@ -48,6 +47,5 @@ public class FinAccount : AuditedAggregateRoot<Guid>, IMultiTenant
         AllowNegative = allowNegative;
         ParentId = parentId;
         TenantId = tenantId;
-        IsActive = true;
     }
 }

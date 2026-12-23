@@ -1,6 +1,5 @@
 namespace AbpAdmin.TokenGateway.Data;
 
-/// <summary>钱包计数器。恒等式：可用 = TotalCredited − TotalSettled − Frozen（由流水可重算）。</summary>
 public class TgWallet
 {
     public Guid UserId { get; set; }
@@ -12,7 +11,6 @@ public class TgWallet
 
 public enum LedgerKind { Credit = 1, Reserve = 2, Settle = 3, Release = 4 }
 
-/// <summary>代币流水。(Kind, Ref) 唯一：充值按订单号幂等，预占/结算/解冻按预占单号各一条。</summary>
 public class TgLedgerEntry
 {
     public Guid Id { get; set; }
@@ -41,7 +39,6 @@ public class TgApiKey
 {
     public Guid UserId { get; set; }
     public string KeyHash { get; set; } = "";
-    /// <summary>加密后的 hb- 明文，用于登录复用同一把 Key。</summary>
     public string KeyCipher { get; set; } = "";
     public DateTime CreatedAt { get; set; }
 }

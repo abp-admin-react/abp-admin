@@ -19,7 +19,6 @@ public class FinVoucherConfig : IEntityTypeConfiguration<FinVoucher>
         b.Property(x => x.Amount).HasPrecision(28, 18);
         b.Property(x => x.Summary).HasMaxLength(LedgerConsts.MaxSummaryLength);
         b.Property(x => x.Fingerprint).IsRequired().HasMaxLength(64);
-        // 终审：UK (TenantId, BizType, BizRefId, Phase, BatchKey)
         b.HasIndex(x => new { x.TenantId, x.BizType, x.BizRefId, x.Phase, x.BatchKey }).IsUnique().AreNullsDistinct(false);
         b.HasIndex(x => new { x.TenantId, x.AgentId });
         b.HasIndex(x => new { x.TenantId, x.IsDemo });

@@ -2,10 +2,12 @@ using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Biz.Template.Configuration;
 using AbpAdmin.Biz.Template.Permissions;
+using AbpAdmin.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Volo.Abp.Authorization.Permissions;
+using Volo.Abp.MultiTenancy;
 using Xunit;
 
 namespace AbpAdmin.Biz.Template.ClientErrors;
@@ -25,6 +27,7 @@ public class BizTemplateClientErrorSamplePermissionTests : BizTemplateTestBase
         permission.ShouldNotBeNull();
         permission!.Children.ShouldBeEmpty();
         permission.IsEnabled.ShouldBeFalse();
+        permission.IsAvailableToRoles(MultiTenancySides.Host).ShouldBeFalse();
     }
 
     [Fact]
@@ -38,5 +41,6 @@ public class BizTemplateClientErrorSamplePermissionTests : BizTemplateTestBase
 
         var permission = context.GetPermissionOrNull(BizTemplatePermissions.ClientErrorSample.Default);
         permission.ShouldNotBeNull().IsEnabled.ShouldBeTrue();
+        permission.IsAvailableToRoles(MultiTenancySides.Host).ShouldBeTrue();
     }
 }

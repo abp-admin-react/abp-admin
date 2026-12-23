@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -24,10 +23,6 @@ using Volo.Abp.Security.Claims;
 
 namespace AbpAdmin.Ledger;
 
-/// <summary>
-/// Ledger 测试模块：程序集专属 Testcontainers PG 库，真迁移（框架 + Ledger），真事务（不禁 UoW 事务）。
-/// 授权换回真 AbpAuthorizationService，权限判定由 <see cref="TestPermissionChecker"/> 按用户给（定稿 §5.2 角色表）。
-/// </summary>
 [DependsOn(typeof(AbpAdminLedgerModule), typeof(AbpAdminTestBaseModule))]
 public class LedgerTestModule : AbpModule
 {
@@ -38,11 +33,6 @@ public class LedgerTestModule : AbpModule
             new Dictionary<string, bool> { [DeploymentModuleIds.Finance] = true }));
         context.Services.Replace(ServiceDescriptor.Singleton(moduleStates));
 
-        // 测试应用的宿主环境显式钉 Production：不设时 ABP 按缺省解析，演示种子（LedgerDataSeed
-        // Contributor 的 Finance:SeedDemoData 门控）可能随 IsDevelopment() 一起被打开，演示凭证
-        // 与用例自建分录同科目过账，余额断言全部抬高（期望 100 会变 1350）。
-        // 本模块没有再注入 Finance:SeedDemoData=false——环境钉死已足够；该键作为不依赖
-        // 环境判定的强制关开关保留在种子门控里（部署形态需要时用）。
         context.Services.Replace(
             ServiceDescriptor.Singleton<Volo.Abp.IAbpHostEnvironment>(new Volo.Abp.AbpHostEnvironment
             {
@@ -81,7 +71,6 @@ public class LedgerTestModule : AbpModule
             options.ConnectionStrings.Default = database.ConnectionString;
         });
 
-        // 撤销 TestBase 的 AddAlwaysAllowAuthorization：权限测试要真判定
         context.Services.Replace(ServiceDescriptor.Transient<IAuthorizationService, AbpAuthorizationService>());
         context.Services.Replace(ServiceDescriptor.Transient<IAbpAuthorizationService, AbpAuthorizationService>());
         context.Services.Replace(ServiceDescriptor.Transient<IMethodInvocationAuthorizationService, MethodInvocationAuthorizationService>());
@@ -89,28 +78,21 @@ public class LedgerTestModule : AbpModule
     }
 }
 
-/// <summary>测试用户与定稿 §5.2 角色权限。</summary>
 public static class TestUsers
 {
-    /// <summary>TestBase FakeCurrentPrincipalAccessor 的默认用户：除 Scope.Agent / Adjust.ApproveOwn 外全权限（种子/工具场景）。</summary>
     public static readonly Guid Admin = Guid.Parse("2e701e62-0953-4dd3-910b-dc6cc93ccb0d");
     public static readonly Guid AccountantA = Guid.Parse("a0000000-0000-0000-0000-00000000000a");
     public static readonly Guid AccountantB = Guid.Parse("b0000000-0000-0000-0000-00000000000b");
     public static readonly Guid Boss = Guid.Parse("c0000000-0000-0000-0000-00000000000c");
     public static readonly Guid Agent = Guid.Parse("d0000000-0000-0000-0000-00000000000d");
     public static readonly Guid Nobody = Guid.Parse("e0000000-0000-0000-0000-00000000000e");
-    /// <summary>会计权限 + Finance.Adjust.ApproveOwn（老板在角色页勾上自批）。</summary>
     public static readonly Guid AccountantSelfApprover = Guid.Parse("f0000000-0000-0000-0000-00000000000f");
     public static readonly Guid ApplicantWithApproveOwnOnly = Guid.Parse("f1000000-0000-0000-0000-0000000000f1");
-    /// <summary>老板权限 + Finance.Adjust.Create（老板给自己勾上建单）。</summary>
     public static readonly Guid BossWithCreate = Guid.Parse("c1000000-0000-0000-0000-0000000000c1");
-    /// <summary>边界组合：Ledger.View + Scope.Agent（无 Scope.All）——读路径切片的受测主体。</summary>
     public static readonly Guid AgentWithLedgerView = Guid.Parse("d2000000-0000-0000-0000-0000000000d2");
-    /// <summary>切片 + Reconcile.Run：验证 Run 面对切片持有者 fail-closed（NV-02 残余收口）。</summary>
     public static readonly Guid AgentWithRun = Guid.Parse("d3000000-0000-0000-0000-0000000000d3");
     public static readonly Guid AgentWithAllData = Guid.Parse("d4000000-0000-0000-0000-0000000000d4");
 
-    /// <summary>读路径切片受测权限组 = 会计的 Ledger.View + 代理的 Scope.Agent。</summary>
     public static readonly string[] AgentWithLedgerViewPerms =
     {
         FinancePermissions.Ledger.View, FinancePermissions.Scope.Agent,
@@ -132,7 +114,6 @@ public static class TestUsers
 
     public static readonly string[] BossPerms =
     {
-        // 定稿 §5.2：老板 Approve+Reject，无 Create/Submit/Reverse/ApproveOwn
         FinancePermissions.Ledger.View, FinancePermissions.Ledger.Export, FinancePermissions.Rule.View,
         FinancePermissions.Voucher.View, FinancePermissions.Adjust.Approve, FinancePermissions.Adjust.Reject,
         FinancePermissions.Period.View,
@@ -182,7 +163,6 @@ public class TestPermissionChecker : IPermissionChecker
             return Task.FromResult(false);
         }
 
-        // 测试管理员持 Scope.All，便于单独覆盖全量数据权限。
         if (id == TestUsers.Admin)
         {
             return Task.FromResult(name != FinancePermissions.Scope.Agent && name != FinancePermissions.Adjust.ApproveOwn);

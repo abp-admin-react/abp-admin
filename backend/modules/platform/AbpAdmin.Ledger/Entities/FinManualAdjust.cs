@@ -6,12 +6,7 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Ledger.Entities;
 
-/// <summary>
-/// 人工调账 FinManualAdjusts（定稿 §5.1 五态）。
-/// 自批闸门不在实体：应用服务按 Finance.Adjust.ApproveOwn 判定（缺权 → SelfApproveNotAllowed）。
-/// 状态迁移只走本类方法；非法迁移一律 <see cref="FinanceErrorCodes.AdjustInvalidStatus"/>。
-/// Submit 不校验 reason（可空草稿）；提交必填 reason 由 AppService.SubmitAsync 强制。
-/// </summary>
+/// <summary>实体只校验状态转换。提交原因和自审权限由应用服务校验，直接调用实体方法会绕过这些约束。</summary>
 public class FinManualAdjust : FullAuditedAggregateRoot<Guid>, IMultiTenant
 {
     public Guid? TenantId { get; set; }
@@ -58,7 +53,6 @@ public class FinManualAdjust : FullAuditedAggregateRoot<Guid>, IMultiTenant
         ApplicantId = applicantId;
         TenantId = tenantId;
         Apply(lines, reason);
-        Status = FinManualAdjustStatus.Draft;
     }
 
     public void Update(FinManualAdjustLines lines, string? reason)
@@ -67,7 +61,6 @@ public class FinManualAdjust : FullAuditedAggregateRoot<Guid>, IMultiTenant
         Apply(lines, reason);
     }
 
-    /// <summary>Draft → Pending。now 须 UTC（Clock.Kind=Utc）。非法状态 → AdjustInvalidStatus。</summary>
     public void Submit(DateTime now)
     {
         Require(FinManualAdjustStatus.Draft);
@@ -75,7 +68,7 @@ public class FinManualAdjust : FullAuditedAggregateRoot<Guid>, IMultiTenant
         SubmittedAt = now;
     }
 
-    /// <summary>Pending → Rejected。RejectReason 可空由 AppService 再强制非空策略。</summary>
+    /// <summary>实体允许空驳回原因。应用服务必须检查必填项，否则申请人无法获知驳回原因。</summary>
     public void Reject(Guid auditorId, string? reason, DateTime now)
     {
         Require(FinManualAdjustStatus.Pending);
@@ -85,7 +78,7 @@ public class FinManualAdjust : FullAuditedAggregateRoot<Guid>, IMultiTenant
         Status = FinManualAdjustStatus.Rejected;
     }
 
-    /// <summary>Rejected → Draft。保留 RejectReason；清空 Auditor/Submitted/Audited。</summary>
+    /// <summary>重新提交后仍需展示上次的驳回原因。重开时清空审核人和时间，不能一并清空 RejectReason。</summary>
     public void Reopen()
     {
         Require(FinManualAdjustStatus.Rejected);
@@ -93,10 +86,9 @@ public class FinManualAdjust : FullAuditedAggregateRoot<Guid>, IMultiTenant
         AuditorId = null;
         AuditedAt = null;
         SubmittedAt = null;
-        // RejectReason 故意保留，重提后仍可见
     }
 
-    /// <summary>Pending → Posted。VoucherId 指向同事务过账的 manual-adjust 凭证。</summary>
+    /// <summary>入账状态必须与同一事务生成的调账凭证关联，分开提交会留下无凭证的已入账单据。</summary>
     public void MarkPosted(Guid auditorId, Guid voucherId, DateTime now)
     {
         Require(FinManualAdjustStatus.Pending);
@@ -106,7 +98,7 @@ public class FinManualAdjust : FullAuditedAggregateRoot<Guid>, IMultiTenant
         Status = FinManualAdjustStatus.Posted;
     }
 
-    /// <summary>Posted → Reversed。ReversalVoucherId 为红冲凭证；不删原分录。</summary>
+    /// <summary>红冲凭证单独记录。覆盖原 VoucherId 会导致审计时无法追溯初始分录。</summary>
     public void MarkReversed(Guid reversalVoucherId)
     {
         Require(FinManualAdjustStatus.Posted);
@@ -140,7 +132,6 @@ public class FinManualAdjust : FullAuditedAggregateRoot<Guid>, IMultiTenant
     }
 }
 
-/// <summary>调账借贷内容（单借单贷，金额相等即平衡）。</summary>
 public sealed record FinManualAdjustLines(
     decimal Amount,
     string Currency,

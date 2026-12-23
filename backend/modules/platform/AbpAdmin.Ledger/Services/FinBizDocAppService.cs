@@ -1,7 +1,5 @@
-using AbpAdmin.Ledger.Entities;
 using Microsoft.AspNetCore.Mvc;
 using AbpAdmin.Grids;
-using System;
 using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Ledger.Data;
@@ -16,10 +14,7 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Ledger.Services;
 
-/// <summary>
-/// A6 业务单据只读：按凭证头投影（无下游时演示单据 IsDemo / demo.*）。
-/// agentId 可筛；持 Finance.Scope.Agent 时强制当前用户 Id。
-/// </summary>
+/// <summary>业务单据从凭证投影。代理查询必须使用当前用户标识，直接采纳请求中的 agentId 会泄露其他代理的单据。</summary>
 [Authorize(FinancePermissions.BizDoc.View)]
 public class FinBizDocAppService : FinanceAppServiceBase
 {
@@ -36,11 +31,10 @@ public class FinBizDocAppService : FinanceAppServiceBase
 
     private async Task<PagedResultDto<FinVoucherDto>> ReadListPageAsync(GridQueryInput? grid, FinBizDocListInput input, string? bizRefId = null)
     {
-        // 代理数据边界统一走基类助手（替代与助手逐字等价的手写内联）
         var agentId = (await ResolveAgentScopeAsync()) ?? input.AgentId;
 
         var db = await _db.GetDbContextAsync();
-        var q = db.Vouchers.AsNoTracking().Where(v => v.ReversalOf == null); // 业务视角：正本
+        var q = db.Vouchers.AsNoTracking().Where(v => v.ReversalOf == null);
         if (agentId != null) q = q.Where(v => v.AgentId == agentId);
         if (!string.IsNullOrWhiteSpace(bizRefId)) q = q.Where(v => v.BizRefId == bizRefId);
         if (input.IsDemo != null) q = q.Where(v => v.IsDemo == input.IsDemo);
@@ -60,23 +54,8 @@ public class FinBizDocAppService : FinanceAppServiceBase
                 if (deprecatedOnly.Count > 0) q = q.Where(v => !deprecatedOnly.Contains(v.BizType));
             }
         }
-        if (input.StartTime != null) q = q.Where(v => v.CreationTime >= input.StartTime);
-        if (input.EndTime != null) q = q.Where(v => v.CreationTime < input.EndTime);
-        if (!string.IsNullOrWhiteSpace(input.Filter))
-            q = q.Where(v => v.BizRefId.Contains(input.Filter) || (v.Summary != null && v.Summary.Contains(input.Filter)));
-
-        var definition = new GridQueryDefinition<FinVoucher>()
-            .SearchableField("id", x => x.Id.ToString())
-            .SearchableField("userId", x => x.UserId.ToString())
-            .SearchableField("bizRefId", x => x.BizRefId)
-            .SearchableField("bizType", x => x.BizType)
-            .SearchableField("phase", x => x.Phase)
-            .SearchableEnumField("status", x => x.Status)
-            .SearchableField("agentId", x => x.AgentId.ToString())
-            .Field("isDemo", x => x.IsDemo)
-            .Field("creationTime", x => x.CreationTime)
-            .SearchableField("summary", x => x.Summary)
-            .Field("amount", x => x.Amount);
+        q = VoucherQueries.ApplyFilters(q, input);
+        var definition = VoucherQueries.Grid();
         if (grid != null) q = definition.Filter(q, grid);
         var total = await q.CountAsync();
         var (skip, take) = grid == null ? Paging(input) : (grid.SkipCount, grid.MaxResultCount);

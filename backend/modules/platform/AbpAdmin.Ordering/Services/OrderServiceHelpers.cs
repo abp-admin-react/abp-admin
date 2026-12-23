@@ -1,23 +1,18 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using AbpAdmin.Grids;
 using AbpAdmin.Ordering.Data;
 using AbpAdmin.Ordering.Entities;
 using Microsoft.EntityFrameworkCore;
 using AbpAdmin.Ordering.Services.Dtos;
-using AbpAdmin.Ordering.Settings;
 using Volo.Abp;
 using Volo.Abp.Timing;
 
 namespace AbpAdmin.Ordering.Services;
 
-/// <summary>
-/// 订单服务共享助手：用户端与管理端两个应用服务跑同一张表，列表过滤、明细映射、
-/// Host 守卫、单号生成各自只有一份（双份漂移会让用户视图与 Host 视图分叉）。
-/// </summary>
 internal static class OrderServiceHelpers
 {
-    /// <summary>订单号唯一生成规则：ORD + 毫秒级时间戳 + 6 位随机数（唯一索引兜底）。</summary>
     public static string NextOrderNo(IClock clock)
     {
         return "ORD" + clock.Now.ToString("yyyyMMddHHmmssfff")
@@ -25,10 +20,6 @@ internal static class OrderServiceHelpers
                    .ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    /// <summary>
-    /// 用户可输入的文本列（Subject、退款 Note）拒收控制字符：PG 的 text 列不接受 NUL，
-    /// 放过去会是 500 而不是业务错误（对抗测试实证：subject 含 \u0000 → SqlState 22021）。
-    /// </summary>
     public static bool HasControlChars(string text)
     {
         foreach (var c in text)
@@ -42,7 +33,6 @@ internal static class OrderServiceHelpers
         return false;
     }
 
-    /// <summary>这两套表没有租户列：租户身份调用直接拒绝（计划第 2 节）。</summary>
     public static void ThrowIfNotHost(Guid? tenantId)
     {
         if (tenantId != null)
@@ -65,7 +55,21 @@ internal static class OrderServiceHelpers
         };
     }
 
-    /// <summary>列表分页钳制（用户端与管理端共用）：偏移不小于 0，页大小落在 (0, cap]，缺省用 def。</summary>
+    public static GridQueryDefinition<OrdOrder> CreateGridDefinition() =>
+        new GridQueryDefinition<OrdOrder>()
+            .SearchableField("orderNo", x => x.OrderNo)
+            .SearchableField("id", x => x.Id.ToString())
+            .SearchableField("userId", x => x.UserId.ToString())
+            .SearchableField("subject", x => x.Subject)
+            .Field("amount", x => x.Amount)
+            .Field("payAmount", x => x.PayAmount)
+            .SearchableField("currency", x => x.Currency)
+            .SearchableEnumField("status", x => x.Status)
+            .SearchableEnumField("payChannel", x => x.PayChannel)
+            .SearchableEnumField("orderType", x => x.OrderType)
+            .Field("creationTime", x => x.CreationTime)
+            .Field("paymentAnomaly", x => x.PaymentAnomaly);
+
     public static (int Skip, int Take) NormalizePaging(OrderListFilterDto filter, int def, int cap)
     {
         var skip = Math.Max(0, filter.SkipCount);
@@ -73,8 +77,6 @@ internal static class OrderServiceHelpers
         return (skip, take);
     }
 
-    /// <summary>订单异常明细读取（用户端与管理端共用，单一出处——两类视图不分叉）：
-    /// 批量版是唯一实现，单订单调用方传单元素序列。</summary>
     public static async Task<System.Collections.Generic.Dictionary<Guid, System.Collections.Generic.List<Dtos.OrderAnomalyLineDto>>>
         LoadAnomalyLinesBatchedAsync(OrderingDbContext dbContext, System.Collections.Generic.IEnumerable<Guid> orderIds)
     {
@@ -93,7 +95,6 @@ internal static class OrderServiceHelpers
             .ToDictionary(g => g.Key, g => g.Select(Map).ToList());
     }
 
-    /// <summary>OrderListFilterDto（用户端与管理端共用契约）的过滤规则，单一出处。</summary>
     public static IQueryable<OrdOrder> ApplyFilter(IQueryable<OrdOrder> query, OrderListFilterDto filter)
     {
         if (!string.IsNullOrEmpty(filter.OrderType) && Enum.TryParse<OrderType>(filter.OrderType, out var type))

@@ -16,23 +16,12 @@ using Volo.Abp.EntityFrameworkCore;
 
 namespace AbpAdmin.Ledger.Services;
 
-/// <summary>
-/// 科目管理：GET /api/app/fin-account（Ledger.View 或 Account.Manage），
-/// 写操作 POST/PUT/DELETE + POST {id}/disable|enable（Account.Manage）。
-/// 系统科目只读（AccountSystemReadOnly）；
-/// 有分录或仍被调账单借贷引用 → AccountHasEntries（不可删；有分录时不可改 code/type/direction，只能停用）；
-/// 仍有子科目 → AccountHasChildren；编码冲突 → AccountCodeDuplicate。
-/// </summary>
 public class FinAccountAppService : FinanceAppServiceBase
 {
     private readonly IDbContextProvider<LedgerDbContext> _db;
 
     public FinAccountAppService(IDbContextProvider<LedgerDbContext> db) => _db = db;
 
-    /// <summary>
-    /// 分页列表。需 Ledger.View 或 Account.Manage；无权 → 403（无业务码）。
-    /// 默认只返回启用科目（IsActive 未传时等价 IsActive=true）；科目树/下拉依赖此默认，避免停用科目泄漏到前端。
-    /// </summary>
     public virtual Task<PagedResultDto<FinAccountDto>> GetListAsync(FinAccountListInput input) =>
         ReadListPageAsync(null, input);
 
@@ -44,11 +33,10 @@ public class FinAccountAppService : FinanceAppServiceBase
     {
         await RequireAnyAsync(null, FinancePermissions.Ledger.View, FinancePermissions.Account.Manage);
         var db = await _db.GetDbContextAsync();
-        var q = db.Accounts.AsNoTracking().AsQueryable();
+        var q = db.Accounts.AsNoTracking();
         if (!string.IsNullOrWhiteSpace(input.Code)) { var c = input.Code.Trim(); q = q.Where(a => a.Code.Contains(c)); }
         if (!string.IsNullOrWhiteSpace(input.Name)) { var n = input.Name.Trim(); q = q.Where(a => a.Name.Contains(n)); }
         if (input.Type.HasValue) { q = q.Where(a => a.Type == input.Type.Value); }
-        // 默认隐藏停用：null → IsActive=true；显式 true/false 按调用方过滤。
         if (input.IsActive.HasValue) { q = q.Where(a => a.IsActive == input.IsActive.Value); }
         else { q = q.Where(a => a.IsActive); }
 
@@ -75,7 +63,6 @@ public class FinAccountAppService : FinanceAppServiceBase
         return new PagedResultDto<FinAccountDto>(total, rows.Select(r => Map(r.A, r.Has)).ToList());
     }
 
-    /// <summary>单科。不存在 → AccountNotFound + data.Id。权限同 GetList。</summary>
     public virtual async Task<FinAccountDto> GetAsync(Guid id)
     {
         await RequireAnyAsync(null, FinancePermissions.Ledger.View, FinancePermissions.Account.Manage);
@@ -84,10 +71,6 @@ public class FinAccountAppService : FinanceAppServiceBase
     }
 
     [Authorize(FinancePermissions.Account.Manage)]
-    /// <summary>
-    /// 新建。需 Account.Manage。校验：code/name 必填 → InvalidEvent Field=code|name；
-    /// 重码 → AccountCodeDuplicate；上级不存在或自指 → AccountNotFound + data.ParentId。
-    /// </summary>
     public virtual async Task<FinAccountDto> CreateAsync(CreateUpdateFinAccountDto input)
     {
         var code = Validate(input);
@@ -102,10 +85,6 @@ public class FinAccountAppService : FinanceAppServiceBase
     }
 
     [Authorize(FinancePermissions.Account.Manage)]
-    /// <summary>
-    /// 更新。系统科目 → AccountSystemReadOnly；有分录时改 code/type/direction → AccountHasEntries；
-    /// 仍可改 name/parent/停用。错误码与 Create 对齐。
-    /// </summary>
     public virtual async Task<FinAccountDto> UpdateAsync(Guid id, CreateUpdateFinAccountDto input)
     {
         var code = Validate(input);
@@ -130,10 +109,6 @@ public class FinAccountAppService : FinanceAppServiceBase
     }
 
     [Authorize(FinancePermissions.Account.Manage)]
-    /// <summary>
-    /// 物理删除。有分录或仍被调账单借贷引用 → AccountHasEntries；有子科目 → AccountHasChildren；
-    /// 系统科目 → AccountSystemReadOnly。已过账历史勿指望靠删科目抹掉。
-    /// </summary>
     public virtual async Task DeleteAsync(Guid id)
     {
         var db = await _db.GetDbContextAsync();
@@ -149,7 +124,6 @@ public class FinAccountAppService : FinanceAppServiceBase
             throw new BusinessException(FinanceErrorCodes.AccountHasChildren).WithData("Code", a.Code);
         }
 
-        // 无分录的空子户（及其零余额投影）一并清理
         var subIds = await db.SubAccounts.Where(s => s.AccountId == id).Select(s => s.Id).ToListAsync();
         if (subIds.Count > 0)
         {
@@ -164,9 +138,6 @@ public class FinAccountAppService : FinanceAppServiceBase
         }
         catch (Microsoft.EntityFrameworkCore.DbUpdateException)
         {
-            // 删除与并发过账存在窗口：HasEntries 检查之后，过账引擎可能刚为该科目建子户/落分录，
-            // FK/唯一约束在 SaveChanges 才拦——复核科目仍在（异常确由删除引发，避免误吞无关异常）
-            // 后转成业务错误码口径，而不是让 PG 原始异常变 500。
             if (await db.Accounts.AnyAsync(x => x.Id == id))
             {
                 throw new BusinessException(FinanceErrorCodes.AccountHasEntries).WithData("Code", a.Code);
@@ -237,7 +208,6 @@ public class FinAccountAppService : FinanceAppServiceBase
             throw new BusinessException(FinanceErrorCodes.AccountNotFound).WithData("ParentId", parentId);
         }
 
-        // 防环：沿父链上溯不得遇到自己
         var cur = parentId;
         for (var i = 0; cur != null && i < 64; i++)
         {

@@ -1,6 +1,5 @@
 using System.Threading.Tasks;
 using AbpAdmin.Biz.Template.Localization;
-using AbpAdmin.Settings;
 using EasyAbp.Abp.SettingUi;
 using Microsoft.Extensions.Localization;
 using Shouldly;
@@ -10,12 +9,6 @@ using Xunit;
 
 namespace AbpAdmin.Biz.Template.Settings;
 
-/// <summary>
-/// 第③层（运行期参数）定义契约测试：
-/// 参数名 / 默认值 / 设置页 UI 元数据（Group1=模块自带 Tab、Type=number）三类字面量
-/// 在 Provider、本地化 JSON、前端映射三处必须同源——这里钉住后端那一端，
-/// 任何一端改字面量（如组名、控件类型）本组用例先红。
-/// </summary>
 public class BizTemplateSettingDefinitionTests : BizTemplateTestBase
 {
     private readonly ISettingDefinitionManager _definitionManager;
@@ -42,7 +35,6 @@ public class BizTemplateSettingDefinitionTests : BizTemplateTestBase
     [Fact]
     public async Task Setting_Default_Should_Resolve_Without_Stored_Value()
     {
-        // 无存储值时 SettingProvider 回落定义默认（字符串口径）——配额 fail-closed 兜底的取值来源
         (await _settingProvider.GetOrNullAsync(BizTemplateSettings.Project.MaxProjectsPerUser))
             .ShouldBe(BizTemplateSettings.Project.DefaultMaxProjectsPerUser.ToString());
     }
@@ -59,8 +51,6 @@ public class BizTemplateSettingDefinitionTests : BizTemplateTestBase
     [Fact]
     public void Module_Localization_Keys_Should_Resolve()
     {
-        // 本地化链路契约：模块资源（嵌入 JSON → BizTemplateResource）必须能解析
-        // 设置项显示名/描述与业务异常文案；解析失败时 ABP 返回裸键，设置页与配额报错会露英文键名。
         var localizer = GetRequiredService<IStringLocalizer<BizTemplateResource>>();
 
         localizer["BizProject:QuotaExceeded"].Value.ShouldNotBe("BizProject:QuotaExceeded");

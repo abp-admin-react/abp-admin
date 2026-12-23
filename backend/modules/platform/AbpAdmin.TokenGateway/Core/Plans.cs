@@ -7,7 +7,6 @@ public record Plan(string Id, string Name, decimal PriceCny, long Tokens, int So
 
 public record PlanPatch(string? Name, decimal? PriceCny, long? Tokens, int? SortOrder, bool? IsActive);
 
-/// <summary>价表在 TgPlans；改代币数走管理接口，不发版。</summary>
 public class PlanCatalog(IDbContextFactory<TokenGatewayDbContext> dbf, TimeProvider clock)
 {
     public async Task<IReadOnlyList<Plan>> AllAsync(bool includeInactive = false)

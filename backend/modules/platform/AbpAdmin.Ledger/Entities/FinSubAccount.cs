@@ -5,7 +5,6 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Ledger.Entities;
 
-/// <summary>子账户 FinSubAccounts。UK (Tenant,Account,OwnerType,OwnerId,Currency,Bucket)。</summary>
 public class FinSubAccount : AuditedAggregateRoot<Guid>, IMultiTenant
 {
     public Guid? TenantId { get; set; }

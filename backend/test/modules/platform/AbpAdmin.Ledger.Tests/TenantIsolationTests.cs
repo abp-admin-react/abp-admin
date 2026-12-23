@@ -10,7 +10,6 @@ using Xunit;
 
 namespace AbpAdmin.Ledger;
 
-/// <summary>租户隔离：凭证/余额/调账互不可见；幂等键按租户独立。</summary>
 public class TenantIsolationTests : LedgerScenarioTestBase
 {
     private readonly Guid _tenantA = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
@@ -31,7 +30,7 @@ public class TenantIsolationTests : LedgerScenarioTestBase
         {
             (await UserBalance(FinanceAccountCodes.Unearned, _user)).ShouldBe(0m);
             (await VouchersAsync("T-1")).ShouldBeEmpty();
-            await Ledger.PostAsync(CreditPay("T-1", 7m, _user)); // 同 BizRefId 不同租户 → 独立凭证
+            await Ledger.PostAsync(CreditPay("T-1", 7m, _user));
             (await UserBalance(FinanceAccountCodes.Unearned, _user)).ShouldBe(7m);
             (await VouchersAsync("T-1")).Count.ShouldBe(1);
         }

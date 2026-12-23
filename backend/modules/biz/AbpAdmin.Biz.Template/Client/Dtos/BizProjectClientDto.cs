@@ -2,7 +2,7 @@ using System;
 
 namespace AbpAdmin.Biz.Template.Client.Dtos;
 
-/// <summary>客户入口 DTO，独立于管理端 <c>BizProjectDto</c>，不带审计字段。</summary>
+/// <summary>客户响应不包含审计字段，复用管理端 DTO 会暴露内部用户标识。</summary>
 public class BizProjectClientDto
 {
     public Guid Id { get; set; }

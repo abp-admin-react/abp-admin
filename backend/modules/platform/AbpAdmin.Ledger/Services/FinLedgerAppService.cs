@@ -3,6 +3,7 @@ using AbpAdmin.Grids;
 using Microsoft.AspNetCore.Mvc;
 using Volo.Abp.MultiTenancy;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Ledger.Data;
@@ -17,9 +18,6 @@ using Volo.Abp.EntityFrameworkCore;
 
 namespace AbpAdmin.Ledger.Services;
 
-/// <summary>账本查询（余额 / 试算 / 子户余额）。演示过账统一走 FinDemoEventAppService
-/// （POST /api/app/fin-demo-event）——此处曾有一份逐行同构的 post-demo-event 副本，为避免
-/// 双契约漂移已删，文档口径见 docs/ledger-f1-decisions.md。</summary>
 public class FinLedgerAppService : FinanceAppServiceBase
 {
     private readonly IDbContextProvider<LedgerDbContext> _dbContextProvider;
@@ -41,6 +39,8 @@ public class FinLedgerAppService : FinanceAppServiceBase
         public string Id { get; set; } = "";
         public string OwnerId { get; set; } = "";
         public string? OwnerName { get; set; }
+        public bool IsUser { get; set; }
+        public string? UserDisplayName { get; set; }
         public string Currency { get; set; } = "";
         [JsonNumberHandling(JsonNumberHandling.WriteAsString)]
         public decimal Available { get; set; }
@@ -52,7 +52,6 @@ public class FinLedgerAppService : FinanceAppServiceBase
         public decimal LedgerDerived { get; set; }
     }
 
-    /// <summary>用户按归属与币种合并，其他归属按子户列出。在数据库内完成聚合、过滤及分页。</summary>
     [HttpPost("api/app/fin-ledger/balance-projections/query")]
     public virtual async Task<PagedResultDto<BalanceGridRow>> QueryBalanceProjectionsAsync([FromBody] GridQueryInput input)
     {
@@ -60,9 +59,10 @@ public class FinLedgerAppService : FinanceAppServiceBase
         var agent = await ResolveAgentScopeAsync();
         var tenant = CurrentTenant.Id;
         var db = await _dbContextProvider.GetDbContextAsync();
+        List<BalanceGridRow> items;
+        long total;
         using (DataFilter.Disable<IMultiTenant>())
         {
-            // 科目模板可来自宿主，子户和投影始终限定当前租户。
             var rows = from sub in db.SubAccounts.AsNoTracking()
                        join projection in db.BalanceProjections on sub.Id equals projection.SubAccountId
                        join account in db.Accounts on sub.AccountId equals account.Id
@@ -82,6 +82,7 @@ public class FinLedgerAppService : FinanceAppServiceBase
                           {
                               Id = g.Key.SubId == null ? g.Key.OwnerId + "|" + g.Key.Currency : g.Key.SubId.ToString()!,
                               OwnerId = g.Key.OwnerId, OwnerName = g.Key.Code, Currency = g.Key.Currency,
+                              IsUser = g.Key.OwnerType == FinOwnerType.User,
                               Available = g.Sum(r => r.sub.OwnerType != FinOwnerType.User || r.Code == "2201" ? r.Balance : 0m),
                               Frozen = g.Sum(r => r.sub.OwnerType == FinOwnerType.User && r.Code == "2202" ? r.Balance : 0m),
                               Prepayment = g.Sum(r => r.sub.OwnerType == FinOwnerType.User && r.Code == "2205" ? r.Balance : 0m),
@@ -93,19 +94,24 @@ public class FinLedgerAppService : FinanceAppServiceBase
                 .Field("frozen", x => x.Frozen).Field("prepayment", x => x.Prepayment)
                 .Field("ledgerDerived", x => x.LedgerDerived);
             var query = definition.Filter(grouped, input);
-            var total = await query.LongCountAsync();
-            var items = await definition.OrderBy(query, input, "ownerId", false, x => x.Id)
+            total = await query.LongCountAsync();
+            items = await definition.OrderBy(query, input, "ownerId", false, x => x.Id)
                 .Skip(input.SkipCount).Take(input.MaxResultCount).ToListAsync();
-            return new(total, items);
         }
+        var names = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>()
+            .UserDisplayNamesAsync(items.Where(x => x.IsUser)
+                .Select(x => Guid.TryParse(x.OwnerId, out var id) ? (Guid?)id : null));
+        foreach (var item in items)
+        {
+            if (item.IsUser && Guid.TryParse(item.OwnerId, out var id))
+                item.UserDisplayName = names.GetValueOrDefault(id);
+        }
+        return new(total, items);
     }
 
     [Authorize(FinancePermissions.Ledger.View)]
     public virtual async Task<FinBalanceDto> GetBalanceAsync(GetBalanceInput input)
     {
-        // 代理切片：与 GetSubAccountBalancesAsync 同口径——持 Scope.Agent（且无 Scope.All）
-        // 的调用方无视客户端传参，强制按自己的 AgentId 查 Agent 归属余额。本路径若不调
-        // ResolveAgentScopeAsync，任意 OwnerId 的余额可被切片代理原样读出（跨代理财务披露）。
         var agentScope = await ResolveAgentScopeAsync();
         var ownerType = agentScope != null ? FinOwnerType.Agent : input.OwnerType;
         var ownerId = agentScope?.ToString() ?? input.OwnerId ?? "";
@@ -123,9 +129,6 @@ public class FinLedgerAppService : FinanceAppServiceBase
         };
     }
 
-    /// <summary>
-    /// 子户余额列表（A7）。持 Finance.Scope.Agent 时强制只看自己。
-    /// </summary>
     public virtual async Task<PagedResultDto<FinBalanceDto>> GetSubAccountBalancesAsync(FinSubAccountBalanceListInput input)
     {
         await RequireAnyAsync(null, FinancePermissions.Ledger.View, FinancePermissions.Balance.View);
@@ -171,8 +174,6 @@ public class FinLedgerAppService : FinanceAppServiceBase
         }).ToList());
     }
 
-    /// <summary>试算平衡：按科目×币种汇总分录借贷。Scope.Agent 调用方只汇总自己名下子户
-    /// 的分录（与余额路径同边界）。</summary>
     [Authorize(FinancePermissions.Ledger.View)]
     public virtual async Task<FinTrialBalanceDto> GetTrialBalanceAsync(FinTrialBalanceInput input)
     {

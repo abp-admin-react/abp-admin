@@ -5,47 +5,41 @@ using Volo.Abp.Settings;
 
 namespace AbpAdmin.Ordering.Settings;
 
-/// <summary>
-/// 订单模块运行期参数定义。WithUi 走框架 SettingDefinitionUiExtensions（纯字符串参数，
-/// 控件值与 EasyAbp SettingUi 约定一致的小写字面量）——订单工程不直接引用任何
-/// EasyAbp 包（计划第 10 节）。Stripe 报价有效期夹在 30 分钟与 24 小时之间
-///（QuoteManager 里钳制），Stripe 固定费默认不低于 0.30 USD。
-/// </summary>
+/// <summary>订单模块不能直接引用 EasyAbp。控件名须与 SettingUi 约定的小写字符串一致，否则设置页无法识别控件。</summary>
 public class OrderingSettingDefinitionProvider : SettingDefinitionProvider
 {
-    // EasyAbp SettingUi 的控件类型值（text/number），与框架 AbpAdminSettingUiConsts.PasswordType 同款镜像
     private const string ComponentText = "text";
     private const string ComponentNumber = "number";
 
     public override void Define(ISettingDefinitionContext context)
     {
         context.Add(
-            Text(OrderingSettings.Quote.UsdCnyRate, OrderingSettings.Defaults.UsdCnyRate),
-            Number(OrderingSettings.Quote.ValidityMinutes, OrderingSettings.Defaults.ValidityMinutes.ToString()),
-            Text(OrderingSettings.Quote.WechatPercentRate, OrderingSettings.Defaults.DefaultPercentRate),
-            Text(OrderingSettings.Quote.WechatFixedFee, OrderingSettings.Defaults.DefaultFixedFee),
-            Text(OrderingSettings.Quote.WechatSettlementFloor, OrderingSettings.Defaults.DefaultSettlementFloor),
-            Text(OrderingSettings.Quote.WechatFixedFeeRate, OrderingSettings.Defaults.DefaultFixedFeeRate),
-            Text(OrderingSettings.Quote.AlipayPercentRate, OrderingSettings.Defaults.DefaultPercentRate),
-            Text(OrderingSettings.Quote.AlipayFixedFee, OrderingSettings.Defaults.DefaultFixedFee),
-            Text(OrderingSettings.Quote.AlipaySettlementFloor, OrderingSettings.Defaults.DefaultSettlementFloor),
-            Text(OrderingSettings.Quote.AlipayFixedFeeRate, OrderingSettings.Defaults.DefaultFixedFeeRate),
-            Text(OrderingSettings.Quote.StripePercentRate, OrderingSettings.Defaults.StripePercentRate),
-            Text(OrderingSettings.Quote.StripeFixedFee, OrderingSettings.Defaults.StripeFixedFee),
-            Text(OrderingSettings.Quote.StripeSettlementFloor, OrderingSettings.Defaults.DefaultSettlementFloor),
-            Text(OrderingSettings.Quote.StripeFixedFeeRate, OrderingSettings.Defaults.DefaultFixedFeeRate),
-            Text(OrderingSettings.Quote.BalanceUsdtPercentRate, OrderingSettings.Defaults.DefaultPercentRate),
-            Text(OrderingSettings.Quote.BalanceUsdtFixedFee, OrderingSettings.Defaults.DefaultFixedFee),
-            Text(OrderingSettings.Quote.BalanceUsdtSettlementFloor, OrderingSettings.Defaults.DefaultSettlementFloor),
-            Text(OrderingSettings.Quote.BalanceUsdtFixedFeeRate, OrderingSettings.Defaults.DefaultFixedFeeRate),
-            Text(OrderingSettings.Quote.BalanceUsdcPercentRate, OrderingSettings.Defaults.DefaultPercentRate),
-            Text(OrderingSettings.Quote.BalanceUsdcFixedFee, OrderingSettings.Defaults.DefaultFixedFee),
-            Text(OrderingSettings.Quote.BalanceUsdcSettlementFloor, OrderingSettings.Defaults.DefaultSettlementFloor),
-            Text(OrderingSettings.Quote.BalanceUsdcFixedFeeRate, OrderingSettings.Defaults.DefaultFixedFeeRate),
-            Number(OrderingSettings.Order.ExpiryHours, OrderingSettings.Defaults.ExpiryHours.ToString()));
+            Setting(OrderingSettings.Quote.UsdCnyRate, OrderingSettings.Defaults.UsdCnyRate),
+            Setting(OrderingSettings.Quote.ValidityMinutes, OrderingSettings.Defaults.ValidityMinutes.ToString(), ComponentNumber),
+            Setting(OrderingSettings.Quote.WechatPercentRate, OrderingSettings.Defaults.DefaultPercentRate),
+            Setting(OrderingSettings.Quote.WechatFixedFee, OrderingSettings.Defaults.DefaultFixedFee),
+            Setting(OrderingSettings.Quote.WechatSettlementFloor, OrderingSettings.Defaults.DefaultSettlementFloor),
+            Setting(OrderingSettings.Quote.WechatFixedFeeRate, OrderingSettings.Defaults.DefaultFixedFeeRate),
+            Setting(OrderingSettings.Quote.AlipayPercentRate, OrderingSettings.Defaults.DefaultPercentRate),
+            Setting(OrderingSettings.Quote.AlipayFixedFee, OrderingSettings.Defaults.DefaultFixedFee),
+            Setting(OrderingSettings.Quote.AlipaySettlementFloor, OrderingSettings.Defaults.DefaultSettlementFloor),
+            Setting(OrderingSettings.Quote.AlipayFixedFeeRate, OrderingSettings.Defaults.DefaultFixedFeeRate),
+            Setting(OrderingSettings.Quote.StripePercentRate, OrderingSettings.Defaults.StripePercentRate),
+            Setting(OrderingSettings.Quote.StripeFixedFee, OrderingSettings.Defaults.StripeFixedFee),
+            Setting(OrderingSettings.Quote.StripeSettlementFloor, OrderingSettings.Defaults.DefaultSettlementFloor),
+            Setting(OrderingSettings.Quote.StripeFixedFeeRate, OrderingSettings.Defaults.DefaultFixedFeeRate),
+            Setting(OrderingSettings.Quote.BalanceUsdtPercentRate, OrderingSettings.Defaults.DefaultPercentRate),
+            Setting(OrderingSettings.Quote.BalanceUsdtFixedFee, OrderingSettings.Defaults.DefaultFixedFee),
+            Setting(OrderingSettings.Quote.BalanceUsdtSettlementFloor, OrderingSettings.Defaults.DefaultSettlementFloor),
+            Setting(OrderingSettings.Quote.BalanceUsdtFixedFeeRate, OrderingSettings.Defaults.DefaultFixedFeeRate),
+            Setting(OrderingSettings.Quote.BalanceUsdcPercentRate, OrderingSettings.Defaults.DefaultPercentRate),
+            Setting(OrderingSettings.Quote.BalanceUsdcFixedFee, OrderingSettings.Defaults.DefaultFixedFee),
+            Setting(OrderingSettings.Quote.BalanceUsdcSettlementFloor, OrderingSettings.Defaults.DefaultSettlementFloor),
+            Setting(OrderingSettings.Quote.BalanceUsdcFixedFeeRate, OrderingSettings.Defaults.DefaultFixedFeeRate),
+            Setting(OrderingSettings.Order.ExpiryHours, OrderingSettings.Defaults.ExpiryHours.ToString(), ComponentNumber));
     }
 
-    private static SettingDefinition Text(string name, string defaultValue)
+    private static SettingDefinition Setting(string name, string defaultValue, string component = ComponentText)
     {
         return new SettingDefinition(
             name,
@@ -55,20 +49,7 @@ public class OrderingSettingDefinitionProvider : SettingDefinitionProvider
             .WithProviders(
                 GlobalSettingValueProvider.ProviderName,
                 DefaultValueSettingValueProvider.ProviderName)
-            .WithUi(OrderingSettings.SettingUiGroup, group2: null, ComponentText);
-    }
-
-    private static SettingDefinition Number(string name, string defaultValue)
-    {
-        return new SettingDefinition(
-            name,
-            defaultValue,
-            L("DisplayName:" + name),
-            L("Description:" + name))
-            .WithProviders(
-                GlobalSettingValueProvider.ProviderName,
-                DefaultValueSettingValueProvider.ProviderName)
-            .WithUi(OrderingSettings.SettingUiGroup, group2: null, ComponentNumber);
+            .WithUi(OrderingSettings.SettingUiGroup, group2: null, component);
     }
 
     private static LocalizableString L(string name)

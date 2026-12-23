@@ -10,14 +10,6 @@ using Xunit;
 
 namespace AbpAdmin.Ordering;
 
-/// <summary>
-/// 架构边界测试（计划第 2、10 节）：
-/// ① Collection.Contracts 的传递闭包里不能出现 EasyAbp、Nethereum、收款实现工程、AbpAdmin.EntityFrameworkCore；
-/// ② AbpAdmin.Ordering 只检查直接引用：不能直接引用收款实现、EasyAbp 或 Nethereum
-///   （经 AbpAdmin.EntityFrameworkCore 传递进来的 EasyAbp 包是框架工程既有的，登记进 framework-contracts.md，
-///   不作为退回条件）；
-/// ③ 两个 DbContext 的 ConnectionStringName 必须都是 Default（与共享事务测试互为表里）。
-/// </summary>
 public class ModuleBoundaryContractTests
 {
     [Fact]
@@ -26,9 +18,6 @@ public class ModuleBoundaryContractTests
         var contractsAssembly = typeof(AbpAdmin.Collection.Contracts.ICollectionIntegrationService).Assembly;
         var closure = TransitiveReferences(contractsAssembly).ToHashSet();
 
-        // 闭包里不能出现 EasyAbp、Nethereum、收款实现工程、AbpAdmin.EntityFrameworkCore、订单工程。
-        // 实现工程的判断用前缀（未来 AbpAdmin.Collection.Channels 一类兄弟工程也挡住），
-        // 契约程序集自身名 "AbpAdmin.Collection.Contracts" 不在其自身引用闭包里。
         closure.ShouldNotContain(name => name.StartsWith("EasyAbp"));
         closure.ShouldNotContain(name => name.StartsWith("Nethereum"));
         closure.ShouldNotContain(name => name == "AbpAdmin.Collection" || name.StartsWith("AbpAdmin.Collection."));
@@ -41,18 +30,13 @@ public class ModuleBoundaryContractTests
     {
         var document = XDocument.Load(FindCsproj("AbpAdmin.Ordering", "modules/platform"));
 
-        // 直接引用 = ProjectReference + PackageReference 两类都要查（只扫工程引用会漏掉
-        // 直接引的 EasyAbp 包——防这种漏网）
         var projectRefs = document.Descendants("ProjectReference")
-            // csproj 的 Include 属性用反斜杠相对路径，Linux 上 Path.GetFileName 不切 \ ——
-            // 先归一为 / 再取文件名（Windows/Linux 路径分隔符平台坑）
             .Select(e => Path.GetFileNameWithoutExtension(e.Attribute("Include")!.Value.Replace('\\', '/')))
             .ToList();
         var packageRefs = document.Descendants("PackageReference")
             .Select(e => e.Attribute("Include")!.Value)
             .ToList();
 
-        // 收款实现工程（及其未来兄弟工程）即退回；Collection.Contracts 是计划要求的唯一例外
         projectRefs.ShouldNotContain("AbpAdmin.Collection");
         projectRefs.ShouldNotContain(name => name.StartsWith("AbpAdmin.Collection.") && name != "AbpAdmin.Collection.Contracts");
         packageRefs.ShouldNotContain(name => name.StartsWith("EasyAbp"), $"Ordering 的 PackageReference 里出现了 EasyAbp 包：{string.Join(",", packageRefs.Where(n => n.StartsWith("EasyAbp")))}");
@@ -64,9 +48,6 @@ public class ModuleBoundaryContractTests
     [Fact]
     public void Collection_References_Only_Ledger_Contracts_Not_Implementation()
     {
-        // Collection → Ledger 接线边界（Cursor 计划补锁）：只允许引用纯契约工程
-        // AbpAdmin.Ledger.Integration.Contracts（ILedgerIntegrationService/ILedgerSeedProvider），
-        // 不得引用 Ledger 实现（AbpAdmin.Ledger）——否则模块反向耦合总账实现。
         var collectionProject = FindCsproj("AbpAdmin.Collection", "modules/platform");
         var collectionRefs = System.Xml.Linq.XDocument.Load(collectionProject)
             .Descendants("ProjectReference")
@@ -84,8 +65,6 @@ public class ModuleBoundaryContractTests
         AssertDefaultConnectionString(typeof(Collection.Data.CollectionDbContext));
     }
 
-    // ── 内部 ─────────────────────────────────────────────────────────────────────────────
-
     private static void AssertDefaultConnectionString(Type dbContextType)
     {
         var attr = dbContextType.GetCustomAttribute<ConnectionStringNameAttribute>();
@@ -96,8 +75,6 @@ public class ModuleBoundaryContractTests
     private static string FindCsproj(string projectName, string zone)
     {
         var repoRoot = FindRepoRoot(Path.GetDirectoryName(typeof(ModuleBoundaryContractTests).Assembly.Location)!);
-        // 分区归属本身就是契约：既断言工程存在于声明区，也断言没有第二个同名工程散落别处
-        // （分区定义见 backend/AGENTS.md 工程分区节）
         var projectDir = Path.Combine(repoRoot, zone, projectName);
         Directory.Exists(projectDir).ShouldBeTrue($"{projectName} 应位于 {zone}/（分区契约被移动或删除）");
         var hits = Directory.GetFiles(projectDir, "*.csproj");
@@ -117,10 +94,6 @@ public class ModuleBoundaryContractTests
         return dir.FullName;
     }
 
-    /// <summary>
-    /// 程序集传递引用闭包（按引用程序集名，BCL 除外）。测试输出目录会带上全部依赖，
-    /// 用已加载程序集的 GetReferencedAssemblies 递归走一遍即可覆盖直接+传递。
-    /// </summary>
     private static IEnumerable<string> TransitiveReferences(Assembly assembly)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -138,7 +111,7 @@ public class ModuleBoundaryContractTests
                     || referenced.Name == "netstandard"
                     || referenced.Name == "mscorlib")
                 {
-                    continue; // 只关心业务/框架程序集
+                    continue;
                 }
 
                 if (seen.Add(referenced.Name))

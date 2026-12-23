@@ -5,9 +5,7 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.Biz.Template.ClientErrors;
 
-/// <summary>
-/// 模块公开错误声明。模块移除即从目录消失；无异常原文参数。
-/// </summary>
+/// <summary>模块卸载后不应留下公开码。将定义移到宿主会使错误目录仍对外公布已移除的入口。</summary>
 [ExposeServices(typeof(IPublicErrorDefinitionProvider))]
 public class BizTemplatePublicErrorDefinitions : IPublicErrorDefinitionProvider, ISingletonDependency
 {

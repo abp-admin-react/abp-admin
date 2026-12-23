@@ -9,24 +9,16 @@ using AbpAdmin.Ordering.Orders;
 using AbpAdmin.Ordering.Services;
 using AbpAdmin.Ordering.Services.Dtos;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Users;
 using Volo.Abp;
-using Volo.Abp.Uow;
 using Xunit;
 
 namespace AbpAdmin.Ordering;
 
-/// <summary>
-/// 订单的「商城可见性」字段（对比正常商城补齐的部分）：
-/// 渠道单号随致付归因落库（用户对账凭证）、履约时间、人工退款累计与明细的用户侧可见、
-/// 余额流水 → 订单 的关联反查。状态机迁移本身在 <see cref="OrderStateMachineTests"/>。
-/// </summary>
 public class OrderCommerceTests : OrderingTestBase
 {
-    /// <summary>测试宿主固定注入的当前用户（GetAsync/GetListAsync/GetOrderRefs 按 CurrentUser 过滤）。</summary>
     private Guid Me => GetRequiredService<ICurrentUser>().Id!.Value;
 
     private async Task<OrdOrder> CreateOrderAsync(Guid userId, decimal amount = 10m)
@@ -52,21 +44,6 @@ public class OrderCommerceTests : OrderingTestBase
         });
     }
 
-    private async Task<T> UowAsync<T>(Func<Task<T>> action)
-    {
-        using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var result = await action();
-        await uow.CompleteAsync();
-        return result;
-    }
-
-    private async Task UowAsync(Func<Task> action)
-    {
-        using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        await action();
-        await uow.CompleteAsync();
-    }
-
     private Task PayWithBalanceAsync(OrdOrder order, Guid txnId) => UowAsync(async () =>
     {
         var db = await GetRequiredService<IDbContextProvider<OrderingDbContext>>().GetDbContextAsync();
@@ -89,7 +66,6 @@ public class OrderCommerceTests : OrderingTestBase
     {
         var order = await CreateOrderAsync(Me);
         var collectionId = Guid.NewGuid();
-        // 到账核对的口径：应付三元组必须先就位（StartChannelPayAsync 的产物）
         await UowAsync(async () =>
         {
             var dbContext = await GetRequiredService<IDbContextProvider<OrderingDbContext>>().GetDbContextAsync();
@@ -113,7 +89,6 @@ public class OrderCommerceTests : OrderingTestBase
     [Fact]
     public async Task Balance_Paid_Order_Has_No_TradeNo()
     {
-        // 余额支付的单没有渠道单号（BalanceTxnId 归因），列保持 null
         var order = await CreateOrderAsync(Me);
         var balanceTxnId = Guid.NewGuid();
 
@@ -151,11 +126,8 @@ public class OrderCommerceTests : OrderingTestBase
 
         var after = await UowAsync(() => ReloadAsync(order.Id));
         after.RefundedAmount.ShouldBe(8.5m);
-        // 退款是常规运营动作，不点亮 PaymentAnomaly 异常标（否则干净支付单永远挂红标，
-        // 且过期复活守卫 !PaymentAnomaly 的语义被污染）
         after.PaymentAnomaly.ShouldBeFalse();
 
-        // 用户侧自己的详情能看到退款明细（可见性的验收点）
         var dto = await UowAsync(async () =>
         {
             var service = GetRequiredService<OrderAppService>();
@@ -172,7 +144,7 @@ public class OrderCommerceTests : OrderingTestBase
     {
         var orderA = await CreateOrderAsync(Me);
         var txnA = Guid.NewGuid();
-        var orderB = await CreateOrderAsync(Guid.NewGuid()); // 他人订单
+        var orderB = await CreateOrderAsync(Guid.NewGuid());
         var txnB = Guid.NewGuid();
         await UowAsync(async () =>
         {
@@ -189,7 +161,6 @@ public class OrderCommerceTests : OrderingTestBase
             return await service.GetOrderRefsByBalanceTxnAsync(new List<Guid> { txnA, txnB, Guid.NewGuid() });
         });
 
-        // 只映射当前用户的订单；他人订单的 txn 必须不出现（跨用户订单号零泄露）
         result.Count.ShouldBe(1);
         result.Single().BalanceTxnId.ShouldBe(txnA);
         result.Single().OrderId.ShouldBe(orderA.Id);
@@ -209,7 +180,6 @@ public class OrderCommerceTests : OrderingTestBase
     [Fact]
     public async Task Expired_Close_Revive_Persists_TradeNo()
     {
-        // 复活也是渠道版标 Paid，对账凭证不能缺（ChannelTradeNo 必须落）
         var order = await CreateOrderAsync(Me);
         var collectionId = Guid.NewGuid();
         await UowAsync(async () =>
@@ -238,7 +208,6 @@ public class OrderCommerceTests : OrderingTestBase
     [Fact]
     public async Task ManualRefund_Note_Only_Does_Not_Accumulate()
     {
-        // 只记说明不记金额的分支（amount=null → 不累加、不抛）
         var order = await CreateOrderAsync(Me, 20m);
         await UowAsync(() => GetRequiredService<OrderPaymentManager>()
             .AppendManualRefundAsync(order.Id, 5m, CollectionCurrency.Usdt, "real-refund"));
@@ -246,18 +215,17 @@ public class OrderCommerceTests : OrderingTestBase
             .AppendManualRefundAsync(order.Id, null, null, "note-only"));
 
         var after = await UowAsync(() => ReloadAsync(order.Id));
-        after.RefundedAmount.ShouldBe(5m);           // null-amount 不动累计
+        after.RefundedAmount.ShouldBe(5m);
         after.PaymentAnomaly.ShouldBeFalse();
 
         var dto = await UowAsync(async () => await GetRequiredService<OrderAppService>().GetAsync(order.Id));
-        dto.AnomalyLines!.Count.ShouldBe(2);          // 两条明细都在，用户可见
+        dto.AnomalyLines!.Count.ShouldBe(2);
     }
 
     [Fact]
     public async Task ManualRefund_Currency_Must_Match_Order_And_Max_Two_Decimals()
     {
-        // 币种混入累计列 = 对用户的错误金额；子分位被 PG 静默舍入
-        var order = await CreateOrderAsync(Me); // Currency = USD
+        var order = await CreateOrderAsync(Me);
         var service = GetRequiredService<OrderAdminAppService>();
 
         await Should.ThrowAsync<BusinessException>(async () =>
@@ -268,7 +236,6 @@ public class OrderCommerceTests : OrderingTestBase
             await service.RecordManualRefundAsync(order.Id,
                 new RecordManualRefundInput { Amount = "0.005", Currency = "USD", Note = "sub-cent" }));
 
-        // 合法路径（币种匹配、两位小数）正常累加
         await service.RecordManualRefundAsync(order.Id,
             new RecordManualRefundInput { Amount = "2.25", Currency = "USD", Note = "ok" });
         var after = await UowAsync(() => ReloadAsync(order.Id));
@@ -278,7 +245,6 @@ public class OrderCommerceTests : OrderingTestBase
     [Fact]
     public async Task Balance_Paid_And_TopUp_Orders_Carry_Bsc_Network()
     {
-        // 渠道模型：Web3/余额类订单写 PayNetwork（当前单链 BSC），法币渠道单为 null
         var order = await CreateOrderAsync(Me);
         await PayWithBalanceAsync(order, Guid.NewGuid());
 
@@ -308,7 +274,7 @@ public class OrderCommerceTests : OrderingTestBase
                 OrderingPayChannel.WechatNative, 10m, CollectionCurrency.Cny, "wx-net-probe"));
 
         var after = await UowAsync(() => ReloadAsync(order.Id));
-        after.PayNetwork.ShouldBeNull();   // 法币渠道无网络概念
+        after.PayNetwork.ShouldBeNull();
     }
 
     [Fact]

@@ -15,10 +15,6 @@ using Volo.Abp.AspNetCore.Mvc;
 
 namespace AbpAdmin.Biz.Template.Client.Controllers;
 
-/// <summary>
-/// 客户错误协议接入样例入口。不是多租户客户授权模板，不能按此直接上线正式客户模块。
-/// 默认不注册；需登录且持有 <see cref="BizTemplatePermissions.ClientErrorSample.Default"/>。
-/// </summary>
 [Route("api/client/biz-template")]
 [Authorize(BizTemplatePermissions.ClientErrorSample.Default)]
 [ClientErrorAudience(ClientErrorAudience.Public)]
@@ -31,9 +27,6 @@ public class BizProjectClientController : AbpController
         _bizProjectAccessService = bizProjectAccessService;
     }
 
-    /// <summary>
-    /// 当前用户自己的项目。未登录返回空数组，不 401（授权特性已要求登录；此处防 Id 空）。
-    /// </summary>
     [HttpGet("projects")]
     public async Task<List<BizProjectClientDto>> GetProjectsAsync()
     {
@@ -46,9 +39,7 @@ public class BizProjectClientController : AbpController
         return projects.Select(ToClientDto).ToList();
     }
 
-    /// <summary>
-    /// 单条客户项目。无权或不存在走 ProjectUnavailable 公开码，不泄露内部原因。
-    /// </summary>
+    /// <summary>项目缺失、停用和无权访问共用 ProjectUnavailable，区分原因会泄露项目是否存在。</summary>
     [HttpGet("projects/{id}")]
     public async Task<BizProjectClientDto> GetProjectAsync(Guid id)
     {

@@ -8,9 +8,6 @@ using Xunit;
 
 namespace AbpAdmin.Biz.Template.ClientErrors;
 
-/// <summary>
-/// A18：复制样板必须改名；未改公开码前缀会与样板冲突并启动失败。
-/// </summary>
 public class BizTemplateRenameAndCopyTests
 {
     private static readonly string[] RenameTokens =

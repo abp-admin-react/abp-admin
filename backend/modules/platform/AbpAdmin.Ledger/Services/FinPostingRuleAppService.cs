@@ -13,11 +13,7 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Ledger.Services;
 
-/// <summary>
-/// A2b 过账规则只读：GET /api/app/fin-posting-rule。
-/// 默认排除 Deprecated（status=2），避免已废弃模板（如 demo.commission）出现在管理端列表；
-/// 显式 IncludeDeprecated=true 时返回全部状态。
-/// </summary>
+/// <summary>历史凭证仍需引用旧规则。管理端默认隐藏已弃用版本，不能直接删除。</summary>
 [Authorize(FinancePermissions.Rule.View)]
 public class FinPostingRuleAppService : FinanceAppServiceBase
 {
@@ -39,7 +35,6 @@ public class FinPostingRuleAppService : FinanceAppServiceBase
         {
             var q = db.PostingRules.AsNoTracking()
                 .Where(r => r.TenantId == tenantId || r.TenantId == null);
-            // 默认隐藏 Deprecated；历史凭证仍记着当时的 RuleVersion，列表不必展示废弃模板。
             if (!input.IncludeDeprecated)
             {
                 q = q.Where(r => r.Status != FinPostingRuleStatus.Deprecated);

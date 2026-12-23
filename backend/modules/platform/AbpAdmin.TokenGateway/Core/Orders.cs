@@ -8,11 +8,6 @@ public enum PayMethod { Wechat = 1, Alipay = 2 }
 
 public enum OrderStatus { Pending = 0, Paid = 1, Expired = 2, Failed = 3 }
 
-/// <summary>
-/// 充值单状态机：Pending →(回调/模拟)→ Paid（入账一次）；Pending →(过期)→ Expired →(刷新二维码)→ Pending；
-/// Pending/Expired →(渠道失败)→ Failed。Paid/Failed 终态。状态翻转全用条件 UPDATE。
-/// 订单金额/代币数在建单时从价表快照，后续改价不影响已建单。
-/// </summary>
 public class OrderBook(IDbContextFactory<TokenGatewayDbContext> dbf, TimeProvider clock, PlanCatalog plans, Wallet wallet, IOptions<TokenGatewayOptions> options)
 {
     private DateTime Now() => clock.GetUtcNow().UtcDateTime;
@@ -56,7 +51,6 @@ public class OrderBook(IDbContextFactory<TokenGatewayDbContext> dbf, TimeProvide
         return await GetAsync(user, id);
     }
 
-    /// <summary>支付成功（真实回调或开发环境模拟）。幂等；已过期但渠道确认到账也入账。翻状态与入账同一事务。</summary>
     public async Task<TgOrder> MarkPaidAsync(string id)
     {
         var now = Now();

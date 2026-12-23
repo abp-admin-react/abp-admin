@@ -4,10 +4,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.Ledger.Data;
 
-/// <summary>
-/// 框架级种子：只含与行业无关的通用科目，以及「收款」「确认收入」两个通用模板和人工调账模板（A3 调账页依赖）。
-/// 行业科目/模板由业务模块通过 <see cref="ILedgerSeedProvider"/> 自行注册。
-/// </summary>
 public class FrameworkLedgerSeedProvider : ILedgerSeedProvider, ITransientDependency
 {
     public IEnumerable<LedgerAccountSeed> Accounts { get; } = new LedgerAccountSeed[]

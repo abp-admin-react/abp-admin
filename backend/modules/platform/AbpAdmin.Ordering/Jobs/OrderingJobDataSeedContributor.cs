@@ -1,6 +1,5 @@
 using System.Linq;
 using System.Threading.Tasks;
-using AbpAdmin.Ordering.Jobs;
 using AbpAdmin.ScheduledJobs;
 using Volo.Abp.Data;
 using Volo.Abp.DependencyInjection;
@@ -10,13 +9,7 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Ordering.Jobs;
 
-/// <summary>
-/// 订单模块的作业种子（计划第 2 节）：Host 专用——context.TenantId != null 时直接返回，
-/// 只给 Host 插行，默认停用（上线时由人打开，不在种子里打开）。
-/// 与框架 ScheduledJobDataSeedContributor 的区别：那个会给 Host 和每个租户各插一行，
-/// 且种子直接写仓储、绕过应用服务上的 Host 守卫，所以本模块必须自带只给 Host 的种子。
-/// 测试断言租户上下文不会产生这些行（计划第 8 节）。
-/// </summary>
+/// <summary>种子直接写入仓储，不经过应用服务的宿主检查。租户上下文不得创建核对作业，否则会重复处理宿主订单。作业默认停用。</summary>
 public class OrderingJobDataSeedContributor : IDataSeedContributor, ITransientDependency
 {
     private readonly IRepository<ScheduledJob, System.Guid> _jobRepository;
@@ -33,7 +26,6 @@ public class OrderingJobDataSeedContributor : IDataSeedContributor, ITransientDe
     [UnitOfWork]
     public virtual async Task SeedAsync(DataSeedContext context)
     {
-        // Host 专用作业：租户上下文不产生任何行
         if (context.TenantId != null)
         {
             return;

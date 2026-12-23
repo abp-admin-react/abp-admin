@@ -4,7 +4,6 @@ using Volo.Abp.Localization;
 
 namespace AbpAdmin.Webhooks.Permissions;
 
-/// <summary>Webhook 权限常量。管理面收敛到一个独立权限组（不是框架 AbpAdmin 组——模块自持）。</summary>
 public static class WebhooksPermissions
 {
     public const string GroupName = "AbpAdmin.Webhooks";
@@ -25,7 +24,6 @@ public static class WebhooksPermissions
     }
 }
 
-/// <summary>权限定义提供者（模块自持，随模块装配生效）。</summary>
 public class WebhooksPermissionDefinitionProvider : PermissionDefinitionProvider
 {
     public override void Define(IPermissionDefinitionContext context)

@@ -19,9 +19,8 @@ using Volo.Abp.EntityFrameworkCore;
 namespace AbpAdmin.Ordering.Services;
 
 /// <summary>
-/// 管理端订单应用服务（/api/app/order-admin）：Host 管理员能看到全部订单（表没有租户列）。
-/// 标履约只从业务单的 Paid 标出，标了之后不能回冲；人工退款不改 Status，记在异常明细上
-///（计划第 1、4.2 节）。列表过滤/明细映射/Host 守卫与用户端共用 OrderServiceHelpers（单一出处）。
+/// 订单没有租户列，只有宿主管理员可查询全部订单。履约仅适用于已支付业务单，完成后不能回冲。
+/// 人工退款只追加明细，修改订单状态会破坏支付记录。
 /// </summary>
 [Authorize(OrderingPermissions.Orders.ViewAll)]
 public class OrderAdminAppService : ApplicationService
@@ -49,10 +48,13 @@ public class OrderAdminAppService : ApplicationService
         }
 
         var linesByOrder = await OrderServiceHelpers.LoadAnomalyLinesBatchedAsync(dbContext, new[] { id });
-        return OrderAppService.Map(order, linesByOrder.GetValueOrDefault(id));
+        var dto = OrderAppService.Map(order, linesByOrder.GetValueOrDefault(id));
+        var names = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>()
+            .UserDisplayNamesAsync([order.UserId]);
+        dto.UserDisplayName = names.GetValueOrDefault(order.UserId);
+        return dto;
     }
 
-    /// <summary>全部订单；列表可按订单类型、状态和「有异常」过滤（更早的关闭单用这里的过滤查看）。</summary>
     public virtual Task<PagedResultDto<OrderDto>> GetListAsync(OrderListFilterDto filter) =>
         ReadListPageAsync(null, filter);
 
@@ -67,19 +69,7 @@ public class OrderAdminAppService : ApplicationService
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         var query = OrderServiceHelpers.ApplyFilter(dbContext.Orders.AsNoTracking(), filter);
 
-        var definition = new GridQueryDefinition<OrdOrder>()
-            .SearchableField("orderNo", x => x.OrderNo)
-            .SearchableField("id", x => x.Id.ToString())
-            .SearchableField("userId", x => x.UserId.ToString())
-            .SearchableField("subject", x => x.Subject)
-            .Field("amount", x => x.Amount)
-            .Field("payAmount", x => x.PayAmount)
-            .SearchableField("currency", x => x.Currency)
-            .SearchableEnumField("status", x => x.Status)
-            .SearchableEnumField("payChannel", x => x.PayChannel)
-            .SearchableEnumField("orderType", x => x.OrderType)
-            .Field("creationTime", x => x.CreationTime)
-            .Field("paymentAnomaly", x => x.PaymentAnomaly);
+        var definition = OrderServiceHelpers.CreateGridDefinition();
         if (grid != null) query = definition.Filter(query, grid);
         var total = await query.CountAsync();
         var (skip, take) = grid == null ? OrderServiceHelpers.NormalizePaging(filter, def: 50, cap: 500) : (grid.SkipCount, grid.MaxResultCount);
@@ -90,10 +80,16 @@ public class OrderAdminAppService : ApplicationService
             .Take(take)
             .ToListAsync();
 
-        return new PagedResultDto<OrderDto>(total, items.Select(o => OrderAppService.Map(o, null)).ToList());
+        var dtos = items.Select(o => OrderAppService.Map(o, null)).ToList();
+        var names = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>()
+            .UserDisplayNamesAsync(items.Select(x => (Guid?)x.UserId));
+        foreach (var item in dtos)
+        {
+            item.UserDisplayName = names.GetValueOrDefault(item.UserId);
+        }
+        return new PagedResultDto<OrderDto>(total, dtos);
     }
 
-    /// <summary>把业务单从 Paid 标成 Fulfilled（管理端动作；不可回冲，退款只做人工记录）。</summary>
     [Authorize(OrderingPermissions.Orders.Fulfill)]
     public virtual async Task<OrderDto> MarkFulfilledAsync(Guid id)
     {
@@ -104,10 +100,6 @@ public class OrderAdminAppService : ApplicationService
         return OrderAppService.Map(await LoadAsync(id), null);
     }
 
-    /// <summary>
-    /// 人工退款记录，不改订单状态，也不把钱退回钱包。
-    /// 关联已有退款只追加说明；原资产金额进入待核实；标价币种金额才累加 RefundedAmount。
-    /// </summary>
     [Authorize(OrderingPermissions.Orders.RecordManualRefund)]
     public virtual async Task<OrderDto> RecordManualRefundAsync(Guid id, RecordManualRefundInput input)
     {
@@ -131,7 +123,6 @@ public class OrderAdminAppService : ApplicationService
                     .WithData("Amount", "Refund amount must be positive.");
             }
 
-            // IsDefined 挡住未定义数值（TryParse 对 "99" 这类数字串返回 true）
             if (string.IsNullOrEmpty(input.Currency)
                 || !Enum.TryParse<AbpAdmin.Collection.Contracts.CollectionCurrency>(input.Currency, ignoreCase: true, out var parsed)
                 || !Enum.IsDefined(typeof(AbpAdmin.Collection.Contracts.CollectionCurrency), parsed))
@@ -169,7 +160,6 @@ public class OrderAdminAppService : ApplicationService
             }
         }
 
-        // 余额支付的补录按实付资产占用额度。其他订单的累计列仍是标价币种。
         if (linkedRequestId == null && currency.HasValue && balancePaid)
         {
             var matchesAsset = currency == order.PayCurrency;
@@ -192,7 +182,6 @@ public class OrderAdminAppService : ApplicationService
                 .WithData("Amount", "Refund amount supports at most 2 decimal places.");
         }
 
-        // 关联和待核实不累加标价币种 RefundedAmount，见 AppendManualRefundAsync。
         await _orderPaymentManager.AppendManualRefundAsync(
             order.Id, amount, currency, input.Note.Trim(), linkedRequestId);
         return OrderAppService.Map(await LoadAsync(id), null);
@@ -203,8 +192,7 @@ public class OrderAdminAppService : ApplicationService
         OrderServiceHelpers.ThrowIfNotHost(CurrentTenant.Id);
     }
 
-    /// <summary>备注写入列的长度预算：512 上限减去固定前缀（防 varchar 溢出）。</summary>
-    private const int MaxManualRefundNoteLength = 490; // OrderingConsts.MaxNoteLength(512) - len("Manual refund record: ")(22)
+    private const int MaxManualRefundNoteLength = 490;
 
     private async Task<OrdOrder> LoadAsync(Guid id)
     {

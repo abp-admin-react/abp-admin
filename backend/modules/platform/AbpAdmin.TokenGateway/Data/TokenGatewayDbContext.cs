@@ -2,10 +2,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AbpAdmin.TokenGateway.Data;
 
-/// <summary>
-/// 纯 EF DbContext（不走 ABP UoW）：钱包操作需要显式事务 + 条件 UPDATE 保证原子，
-/// 自己管事务比套 UoW 更直白。迁移独立 History 表 __TokenGateway_EFMigrationsHistory。
-/// </summary>
 public class TokenGatewayDbContext(DbContextOptions<TokenGatewayDbContext> options) : DbContext(options)
 {
     private const string P = TokenGatewayConsts.DbTablePrefix;
@@ -34,9 +30,6 @@ public class TokenGatewayDbContext(DbContextOptions<TokenGatewayDbContext> optio
             e.ToTable(P + "LedgerEntries");
             e.Property(x => x.Ref).HasMaxLength(64).IsRequired();
             e.HasIndex(x => new { x.Kind, x.Ref }).IsUnique();
-            // (UserId, Kind, CreatedAt) + INCLUDE(Amount)：ViewAsync 的当月 PeriodUsed 聚合走
-            // index-only 扫描——旧 (UserId, CreatedAt) 要回表过滤 Kind，重度用户当月流水上万行时
-            // 每次余额查询都重扫
             e.HasIndex(x => new { x.UserId, x.Kind, x.CreatedAt }).IncludeProperties(x => x.Amount);
         });
         b.Entity<TgReservation>(e =>
@@ -82,7 +75,6 @@ public class TokenGatewayDbContext(DbContextOptions<TokenGatewayDbContext> optio
             e.Property(x => x.Id).HasMaxLength(32);
             e.Property(x => x.Name).HasMaxLength(64).IsRequired();
             e.Property(x => x.PriceCny).HasPrecision(18, 2);
-            // 种子四档，占位口径 ¥1 = 100,000 代币，无加赠；改代币数走管理接口，不发版。
             var at = new DateTime(2026, 10, 14, 0, 0, 0, DateTimeKind.Utc);
             e.HasData(
                 new TgPlan { Id = "p30", Name = "体验包", PriceCny = 30, Tokens = 3_000_000, SortOrder = 1, IsActive = true, UpdatedAt = at },

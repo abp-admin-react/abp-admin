@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AbpAdmin.TokenGateway.Core;
 
-/// <summary>用户可见用量：只记别名，不记真实模型/渠道。</summary>
 public record UsageEntry(DateTimeOffset Time, string Alias, string? Bot, long PromptTokens, long CompletionTokens, long Cost, bool Success);
 
 public class UsageLog(IDbContextFactory<TokenGatewayDbContext> dbf, TimeProvider clock)

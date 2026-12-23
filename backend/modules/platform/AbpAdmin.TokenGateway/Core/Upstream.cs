@@ -8,7 +8,6 @@ namespace AbpAdmin.TokenGateway.Core;
 
 public interface IUpstream
 {
-    /// <summary>发往内网网关；body.model 已是内部模型名。返回原始响应，由出口剥离痕迹。</summary>
     Task<HttpResponseMessage> SendAsync(JsonObject body, CancellationToken ct);
 }
 
@@ -39,7 +38,6 @@ public class OneApiUpstream(IHttpClientFactory http, IOptions<TokenGatewayOption
     }
 }
 
-/// <summary>联调桩：不出网，回一段固定文本和 usage，用于走通 reserve→settle。</summary>
 public class MockUpstream : IUpstream
 {
     public const string Reply = "（联调桩回复）";

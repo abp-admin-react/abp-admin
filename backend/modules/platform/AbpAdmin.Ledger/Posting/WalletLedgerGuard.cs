@@ -3,9 +3,6 @@ using Volo.Abp;
 
 namespace AbpAdmin.Ledger.Posting;
 
-/// <summary>
-/// 用户可用、冻结和订单预收桶只能由钱包命令改。空桶 2205 和平台 2241 仍走原财务权限。
-/// </summary>
 public static class WalletLedgerGuard
 {
     public static bool IsControlledBizType(string bizType)

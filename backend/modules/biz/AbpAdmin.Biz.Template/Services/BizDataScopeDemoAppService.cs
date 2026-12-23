@@ -20,19 +20,9 @@ using Volo.Abp.Validation;
 
 namespace AbpAdmin.Biz.Template.Services;
 
-/// <summary>
-/// 数据权限示例的最小 AppService：演示业务模块消费框架数据范围基建。
-/// 实体实现 IHasDataScope + 模块 DbContext 的数据范围筛选器后，这里的查询无需写任何
-/// 过滤条件——GetListAsync 返回的就是当前用户数据范围内可见的行（范围由角色的
-/// RoleDataScope 配置决定，配置入口位于本业务示例页）。
-/// Auto API：/api/app/biz-data-scope-demo。
-/// 写入侧校验显式指定的归属组织（<see cref="EnsureOrganizationUnitAllowedAsync"/>）：
-/// 本模块是可复制的业务样板，客户端提交的 organizationUnitId 不可信。
-/// </summary>
 [Authorize(BizTemplatePermissions.DataScopeDemo.Default)]
 public class BizDataScopeDemoAppService : ApplicationService, IBizDataScopeDemoAppService
 {
-    /// <summary>排序白名单：Sorting 直达 Dynamic LINQ 的字符串 OrderBy，非法值应 400 而非 500。</summary>
     private static readonly string[] SortableFields =
     [
         nameof(BizDataScopeDemo.Name),
@@ -72,7 +62,6 @@ public class BizDataScopeDemoAppService : ApplicationService, IBizDataScopeDemoA
 
     public async Task<PagedResultDto<BizDataScopeDemoDto>> GetListAsync(PagedAndSortedResultRequestDto input)
     {
-        // 白名单键在框架资源（AbpAdminResource）里，本模块资源不继承——用注入的框架本地化器
         if (!SortingWhitelist.IsValid(input.Sorting, SortableFields))
         {
             throw new AbpValidationException(
@@ -116,15 +105,6 @@ public class BizDataScopeDemoAppService : ApplicationService, IBizDataScopeDemoA
         await _repository.DeleteAsync(id);
     }
 
-    /// <summary>
-    /// 写入侧数据权限防线：显式指定归属组织时，该组织必须落在当前数据范围内
-    /// （IsAll 例外——但校验组织确实存在）。放行越权归属等于允许把数据种进
-    /// 别人的可见范围（归属伪造：SelfOnly 用户可向任意 OU 植入他人可见的数据），
-    /// 或种进不存在的组织造成全员不可见。留空不在此拦——DbContext 写入侧自动填充
-    /// / 算不出组织抛异常的那套语义照常兜底。
-    /// SelfOnly（可见组织集合为空）的成员显式指定任何组织都会被拒：
-    /// 其范围语义是「仅本人创建的行」，指定组织归属整体超出范围——与读取侧 fail-closed 同一口径。
-    /// </summary>
     private async Task EnsureOrganizationUnitAllowedAsync(Guid? organizationUnitId)
     {
         if (organizationUnitId is not { } ouId)
@@ -134,7 +114,6 @@ public class BizDataScopeDemoAppService : ApplicationService, IBizDataScopeDemoA
 
         if (_dataScopeState.IsAll)
         {
-            // All 范围没有可见集合可比对，退而校验组织确实存在（fail-closed：不存在即拒）
             if (await _organizationUnitRepository.FindAsync(ouId) == null)
             {
                 throw new UserFriendlyException(L["BizDataScope:OrganizationUnitNotFound"]);

@@ -12,7 +12,6 @@ using Xunit;
 
 namespace AbpAdmin.Ledger;
 
-/// <summary>A2b 过账规则列表：默认排除 Deprecated。</summary>
 public class FinPostingRuleTests : LedgerScenarioTestBase
 {
     private FinPostingRuleAppService Rules => GetRequiredService<FinPostingRuleAppService>();
@@ -26,7 +25,7 @@ public class FinPostingRuleTests : LedgerScenarioTestBase
             before.Items.ShouldNotBeEmpty();
             before.Items.ShouldAllBe(r => r.Status != FinPostingRuleStatus.Deprecated);
 
-            var targetId = before.Items.First().Id;
+            var targetId = before.Items[0].Id;
             await RunInNewUowAsync(async sp =>
             {
                 var db = await sp.GetRequiredService<IDbContextProvider<LedgerDbContext>>().GetDbContextAsync();
@@ -41,7 +40,6 @@ public class FinPostingRuleTests : LedgerScenarioTestBase
             var all = await Rules.GetListAsync(new FinPostingRuleListInput { IncludeDeprecated = true });
             all.Items.ShouldContain(r => r.Id == targetId && r.Status == FinPostingRuleStatus.Deprecated);
 
-            // 还原，避免污染同进程后续用例
             await RunInNewUowAsync(async sp =>
             {
                 var db = await sp.GetRequiredService<IDbContextProvider<LedgerDbContext>>().GetDbContextAsync();

@@ -28,7 +28,6 @@ public sealed class TestDbFactory(string cs) : IDbContextFactory<TokenGatewayDbC
     }
 }
 
-/// <summary>真 PG（Testcontainers），跑真实迁移；每个用例用新用户 Id 隔离。</summary>
 public sealed class PgFixture
 {
     public IDbContextFactory<TokenGatewayDbContext> Db { get; }
@@ -52,7 +51,6 @@ public sealed class PgCollection : ICollectionFixture<PgFixture>
     public const string Name = "tg-pg";
 }
 
-/// <summary>身份状态门测试桩。默认放行，置 Usable=false 模拟停用/锁定/已删。</summary>
 public sealed class TestUserGate : ITgUserGate
 {
     public bool Usable { get; set; } = true;

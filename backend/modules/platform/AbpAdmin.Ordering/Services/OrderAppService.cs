@@ -25,12 +25,7 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Ordering.Services;
 
-/// <summary>
-/// 用户侧订单应用服务（/api/app/order）。只查 CurrentUser.Id 的订单；
-/// 这两套表没有租户列——租户身份调用直接拒绝（Host 守卫，计划第 2 节）。
-/// 发起支付的方法用非事务 UoW：渠道调用（取消/创建的 HTTP 部分）不得坐在数据库事务里，
-/// 事务边界由 OrderPaymentManager 显式控制（余额扣款 + 标支付的 requiresNew 工作单元）。
-/// </summary>
+/// <summary>订单没有租户列，必须限制宿主身份并按当前用户查询，否则会泄露他人订单。</summary>
 [Authorize]
 public class OrderAppService : ApplicationService
 {
@@ -60,7 +55,6 @@ public class OrderAppService : ApplicationService
         _moduleStates = moduleStates;
     }
 
-    /// <summary>创建业务单（待支付）。商品目录、库存、物流不在本计划范围。</summary>
     public virtual async Task<OrderDto> CreateAsync(CreateOrderInput input)
     {
         AssertHost();
@@ -71,7 +65,6 @@ public class OrderAppService : ApplicationService
         }
 
         var amount = AbpAdmin.Collection.Contracts.CollectionAmounts.Parse(input.Amount);
-        // 业务单标价 numeric(18,2)：两位小数 + 正数 + 不超列上限，越界给业务错误而不是 PG 22003 500
         if (amount <= 0 || decimal.Round(amount, 2) != amount || amount >= 10_000_000_000_000_000m)
         {
             throw new BusinessException(OrderingErrorCodes.InvalidOrderInput)
@@ -138,22 +131,9 @@ public class OrderAppService : ApplicationService
 
         query = OrderServiceHelpers.ApplyFilter(query, filter);
 
-        var definition = new GridQueryDefinition<OrdOrder>()
-            .SearchableField("orderNo", x => x.OrderNo)
-            .SearchableField("id", x => x.Id.ToString())
-            .SearchableField("userId", x => x.UserId.ToString())
-            .SearchableField("subject", x => x.Subject)
-            .Field("amount", x => x.Amount)
-            .Field("payAmount", x => x.PayAmount)
-            .SearchableField("currency", x => x.Currency)
-            .SearchableEnumField("status", x => x.Status)
-            .SearchableEnumField("payChannel", x => x.PayChannel)
-            .SearchableEnumField("orderType", x => x.OrderType)
-            .Field("creationTime", x => x.CreationTime)
-            .Field("paymentAnomaly", x => x.PaymentAnomaly);
+        var definition = OrderServiceHelpers.CreateGridDefinition();
         if (grid != null) query = definition.Filter(query, grid);
         var total = await query.CountAsync();
-        // 真分页（硬顶 100，无 Skip 的首页只看最新 100 笔，更早的用管理端过滤查）
         var (skip, take) = grid == null ? OrderServiceHelpers.NormalizePaging(filter, def: 20, cap: 100) : (grid.SkipCount, grid.MaxResultCount);
         var items = await (grid == null
             ? query.OrderByDescending(o => o.CreationTime)
@@ -162,17 +142,12 @@ public class OrderAppService : ApplicationService
             .Take(take)
             .ToListAsync();
 
-        // 本页异常明细批量装配（退款记录/多笔到账告警，用户侧自己的单自己可见）
         var linesByOrder = await OrderServiceHelpers.LoadAnomalyLinesBatchedAsync(dbContext, items.Select(o => o.Id));
 
         return new PagedResultDto<OrderDto>(total,
             items.Select(o => Map(o, linesByOrder.GetValueOrDefault(o.Id))).ToList());
     }
 
-    /// <summary>
-    /// 按余额流水 Id 反查自己的订单号（流水页「关联订单」跳转用）：
-    /// 扣款/回冲流水 → 订单。只查 CurrentUser 名下的单，不泄露他人订单号。
-    /// </summary>
     public virtual async Task<List<OrderRefDto>> GetOrderRefsByBalanceTxnAsync(List<Guid> balanceTxnIds)
     {
         AssertHost();
@@ -181,9 +156,6 @@ public class OrderAppService : ApplicationService
             return new List<OrderRefDto>();
         }
 
-        // 去重 + 上限（合法调用方每页 ≤200；不设防则客户端可拉出任意大的 IN 探测）。
-        // 截断必须留痕：第 201 条起的流水将查不到关联订单（fail-open 的展示缺口）——
-        // 该上限的正确解除方式是把 200 提进契约/分页约束，而不是静默放宽
         var distinctIds = balanceTxnIds.Distinct().ToList();
         var probeIds = distinctIds.Take(200).ToList();
         if (distinctIds.Count > probeIds.Count)
@@ -202,7 +174,6 @@ public class OrderAppService : ApplicationService
         return refs;
     }
 
-    /// <summary>获取（必要时创建）某支付方式的有效报价。</summary>
     public virtual async Task<QuoteDto> GetQuoteAsync(Guid orderId, string payMethod)
     {
         AssertHost();
@@ -212,15 +183,6 @@ public class OrderAppService : ApplicationService
         return Map(quote);
     }
 
-    /// <summary>
-    /// 发起支付（换渠道，或余额）。换渠道/改余额之前先取消旧收款；取消返回已完成则不建新单、不扣款
-    ///（计划第 3.1、6 节）。渠道调用在 requiresNew 提交之后、扣款工作单元打开之前完成。
-    /// 事务边界显式控制：方法内开 requiresNew 非事务工作单元——Auto API 的 UnitOfWork 中间件
-    /// 按 HTTP 动词（POST=事务）建环境 UoW，方法级 [UnitOfWork] 特性不改变已建 UoW 的选项，
-    /// 报价写库会被请求后段抛出的渠道异常连带回滚。显式 requiresNew 之后行为不再
-    /// 依赖特性传导：报价与支付字段各条语句即时提交，渠道 HTTP 不坐在数据库事务里；
-    /// 余额路径仍由 OrderPaymentManager 自带 requiresNew 事务保证扣款+标支付原子。
-    /// </summary>
     [UnitOfWork(isTransactional: false)]
     public virtual async Task<StartPayResultDto> StartPayAsync(Guid orderId, string payMethod)
     {
@@ -234,11 +196,6 @@ public class OrderAppService : ApplicationService
             OrderingConsts.OrderBusinessType, order.Id, method.ToCollectionChannel(), method.BalanceCurrency());
         var quote = await _quoteManager.GetOrCreateActiveQuoteAsync(order, method);
 
-        // 报价过期后不能支付，过期之后立刻重新报价——翻状态由 QuoteManager 内部完成；
-        ///Stripe 另有一条：剩余时间不足 30 分钟时 CreateAsync 会拒绝且不插行（计划第 3.1 节），
-        ///而 GetOrCreateActiveQuoteAsync 只按「未过期」返回旧 Active 报价，不主动刷新——
-        ///不在这里强制换新报价的话，报价会在「已过 30 分钟线但未到 ExpiresAt」的窗口里
-        ///每笔支付都失败且无新报价可拿
         if (method == OrderingPayChannel.StripeCheckout
             && quote.ExpiresAt - _clock.Now < Quotes.QuoteManager.StripeMinimumValidity)
         {
@@ -259,10 +216,6 @@ public class OrderAppService : ApplicationService
         };
     }
 
-    /// <summary>
-    /// 用户在页面上取消（CloseReason = UserCancel；只对待支付订单）。取消要先调渠道关单
-    ///（HTTP 不进数据库事务），同样用显式 requiresNew 非事务工作单元。
-    /// </summary>
     [UnitOfWork(isTransactional: false)]
     public virtual async Task<OrderDto> CancelAsync(Guid id)
     {
@@ -275,11 +228,8 @@ public class OrderAppService : ApplicationService
         return Map(await GetOwnOrderAsync(id), null);
     }
 
-    // ── 内部 ─────────────────────────────────────────────────────────────────────────────
-
     protected virtual void AssertHost()
     {
-        // 这两套表没有租户列：租户身份调用直接拒绝（计划第 2 节；规则单一出处）
         OrderServiceHelpers.ThrowIfNotHost(CurrentTenant.Id);
     }
 
@@ -299,13 +249,11 @@ public class OrderAppService : ApplicationService
             return OrderingSettings.Defaults.ExpiryHours;
         }
 
-        // 配置成 0.5 这类小数时截断为 0 会造出「落地即过期」的订单——向上取整到 1 小时
         return hours >= int.MaxValue ? int.MaxValue : Math.Max(1, (int)Math.Ceiling(hours));
     }
 
     private static OrderingPayChannel ParsePayMethod(string payMethod)
     {
-        // IsDefined 挡住未定义数值（Enum.TryParse 对 "99" 这类数字串返回 true）
         if (!Enum.TryParse<OrderingPayChannel>(payMethod, ignoreCase: true, out var method)
             || !Enum.IsDefined(typeof(OrderingPayChannel), method))
         {

@@ -18,10 +18,12 @@ public sealed class FinanceRolePermissionUsageContributor(IStringLocalizer<Ledge
             "/finance/reconcile"),
         new(FinancePermissions.Scope.Agent, text["Usage:DataScope"], text["Usage:Agent"], true),
         new(FinancePermissions.Scope.All, text["Usage:DataScope"], text["Usage:All"], true),
-        // The published key may be consumed by extensions. Keep existing grants individually reviewable.
         new(FinancePermissions.Ledger.Export, text["Usage:ExportCompatibility"], text["Usage:Export"], true)
     ];
 
     public IEnumerable<RolePermissionPageBinding> GetPageBindings() =>
-        [new("AbpAdmin.SettingUi.Update", "/finance/overview")];
+    [
+        new(FinancePermissions.Voucher.Reverse, "/finance/vouchers"),
+        new("AbpAdmin.SettingUi.Update", "/finance/overview")
+    ];
 }

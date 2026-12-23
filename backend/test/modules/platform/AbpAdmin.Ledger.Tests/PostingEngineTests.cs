@@ -18,7 +18,6 @@ using Xunit;
 
 namespace AbpAdmin.Ledger;
 
-/// <summary>定稿 §2/§3/§10：事件→模板→GL、预收→收入、幂等、借贷平衡、非负、开关。</summary>
 public class PostingEngineTests : LedgerScenarioTestBase
 {
     private readonly Guid _user = Guid.NewGuid();
@@ -26,12 +25,6 @@ public class PostingEngineTests : LedgerScenarioTestBase
     [Fact]
     public async Task Posting_Ignores_Period_Status_F1_Contract_Pinned()
     {
-        // 契约钉住：过账引擎不检查 FinPeriod.Status——A4 期间页只做展示，
-        // 本阶段无关账语义。把当期置 Closed 后过账仍成功；将来引入关账校验时本用例必红，
-        // 逼一次显式决策（改语义 + 改 A4 + 改这里），而不是悄悄改掉。
-        // 直读 DbContext 须自开 UoW（Provider 只能在 UoW 内解析）；期间行找不到（跨月边界跑 CI）
-        // 则跳过置 Closed——引擎会自建当期，核心断言（照常过账）不受影响。置 Closed 不回滚：
-        // 引擎按契约无视 Status，无其他用例断言期间状态
         using (var uow = GetRequiredService<Volo.Abp.Uow.IUnitOfWorkManager>().Begin(new Volo.Abp.Uow.AbpUnitOfWorkOptions()))
         {
             var db = await GetRequiredService<Volo.Abp.EntityFrameworkCore.IDbContextProvider<LedgerDbContext>>().GetDbContextAsync();
@@ -312,7 +305,6 @@ public class PostingEngineTests : LedgerScenarioTestBase
     }
 }
 
-/// <summary>借贷平衡守卫（纯单测）。</summary>
 public class BalanceGuardTests
 {
     private static readonly FinAccount A = new(Guid.NewGuid(), "1002", "a", FinAccountType.Asset, FinNormalSide.Debit);

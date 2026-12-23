@@ -16,7 +16,6 @@ using Volo.Abp.Domain.Repositories;
 
 namespace AbpAdmin.Webhooks;
 
-/// <summary>订阅管理实现。租户语义：订阅按 TenantId 隔离（各租户管理自己的订阅）。</summary>
 [Authorize(WebhooksPermissions.Subscriptions.Default)]
 public class WebhookSubscriptionAppService : ApplicationService, IWebhookSubscriptionAppService
 {
@@ -32,7 +31,6 @@ public class WebhookSubscriptionAppService : ApplicationService, IWebhookSubscri
         _subscriptionRepository = subscriptionRepository;
         _eventRepository = eventRepository;
         _configuration = configuration;
-        // 模块资源：L["Webhooks:*"]（URI 校验/重名事件等用户可见文案）
         LocalizationResource = typeof(Localization.WebhooksResource);
     }
 
@@ -44,7 +42,6 @@ public class WebhookSubscriptionAppService : ApplicationService, IWebhookSubscri
 
     public virtual async Task<PagedResultDto<WebhookSubscriptionDto>> QueryAsync(GridQueryInput input)
     {
-        // 先按订阅聚合事件。每个订阅只占一行，总数和分页不受订阅事件数量影响。
         var subscriptions = await _subscriptionRepository.GetQueryableAsync();
         var events = await _eventRepository.GetQueryableAsync();
         var grouped = events.GroupBy(e => e.SubscriptionId).Select(g => new
@@ -57,6 +54,7 @@ public class WebhookSubscriptionAppService : ApplicationService, IWebhookSubscri
                    from item in allNames.DefaultIfEmpty()
                    select new SubscriptionGridRow { Subscription = subscription, EventNames = item.Names ?? "" };
         var grid = new GridQueryDefinition<SubscriptionGridRow>()
+            .Field("id", x => x.Subscription.Id)
             .SearchableField("webhookUri", x => x.Subscription.WebhookUri)
             .SearchableField("description", x => x.Subscription.Description)
             .SearchableField("events", x => x.EventNames)
@@ -73,9 +71,7 @@ public class WebhookSubscriptionAppService : ApplicationService, IWebhookSubscri
 
     public virtual async Task<PagedResultDto<WebhookSubscriptionDto>> GetListAsync(GetWebhookSubscriptionListInput input)
     {
-        var queryable = await _subscriptionRepository.GetQueryableAsync();
-
-        var filtered = queryable.AsQueryable();
+        var filtered = await _subscriptionRepository.GetQueryableAsync();
         if (!string.IsNullOrWhiteSpace(input.Filter))
         {
             filtered = filtered.Where(s =>
@@ -136,12 +132,10 @@ public class WebhookSubscriptionAppService : ApplicationService, IWebhookSubscri
         EnsureEventsDistinct(input.Events);
         await EnsureValidTargetUriAsync(input.WebhookUri);
 
-        // SetEvents 做差量增删，必须带出 Events 导航（默认仓储不带 Include）
         var queryable = await _subscriptionRepository.WithDetailsAsync(s => s.Events);
         var subscription = await AsyncExecuter.FirstOrDefaultAsync(queryable.Where(s => s.Id == id))
             ?? throw new Volo.Abp.Domain.Entities.EntityNotFoundException(typeof(WebhookSubscription), id);
         subscription.SetWebhookUri(input.WebhookUri);
-        // 密钥可空语义：编辑表单不回显密钥，留空 = 保持原值
         if (!string.IsNullOrWhiteSpace(input.Secret))
         {
             subscription.SetSecret(input.Secret);
@@ -157,7 +151,6 @@ public class WebhookSubscriptionAppService : ApplicationService, IWebhookSubscri
     [Authorize(WebhooksPermissions.Subscriptions.Delete)]
     public virtual async Task DeleteAsync(Guid id)
     {
-        // 只停发不抹历史：SendRecord 保留（订阅删除后其记录的查看/重发按记录权限管理）
         await _subscriptionRepository.DeleteAsync(id, autoSave: true);
     }
 
@@ -174,7 +167,6 @@ public class WebhookSubscriptionAppService : ApplicationService, IWebhookSubscri
         };
     }
 
-    /// <summary>重名事件在实体层是 ArgumentException（编程契约），在此前置转换为用户可见 400。</summary>
     private void EnsureEventsDistinct(List<string> events)
     {
         var duplicated = events.GroupBy(e => e).FirstOrDefault(g => g.Count() > 1);
@@ -184,13 +176,6 @@ public class WebhookSubscriptionAppService : ApplicationService, IWebhookSubscri
         }
     }
 
-    /// <summary>
-    /// URI 必须是绝对 http(s) URL（交付作业用 HttpClient POST，相对串/其他 scheme 无意义），
-    /// 且目标不得解析到内网/保留地址（SSRF 防线，SafeHttpUrl；DNS 解析后校验防
-    /// "提交合法域名、投递时切内网记录"的 rebinding——投递作业发送前还会再校验一次）。
-    /// 内网部署的放行开关见 <see cref="AbpAdminWebhooksConsts.AllowIntranetTargetsConfigurationKey"/>，
-    /// 判定统一走 SafeHttpUrl 重载（显式 true 才放行）。
-    /// </summary>
     private async Task EnsureValidTargetUriAsync(string uri)
     {
         if (!Uri.TryCreate(uri, UriKind.Absolute, out var parsed)
@@ -208,7 +193,6 @@ public class WebhookSubscriptionAppService : ApplicationService, IWebhookSubscri
     }
 }
 
-/// <summary>发送记录实现（查询/重发/删除）。</summary>
 [Authorize(WebhooksPermissions.SendRecords.Default)]
 public class WebhookSendRecordAppService : ApplicationService, IWebhookSendRecordAppService
 {
@@ -227,6 +211,7 @@ public class WebhookSendRecordAppService : ApplicationService, IWebhookSendRecor
     {
         var rows = await _recordRepository.GetQueryableAsync();
         var grid = new GridQueryDefinition<WebhookSendRecord>()
+            .Field("subscriptionId", x => x.SubscriptionId)
             .SearchableField("eventName", x => x.EventName)
             .SearchableField("payload", x => x.Payload)
             .Field("succeeded", x => x.Succeeded)
@@ -241,9 +226,7 @@ public class WebhookSendRecordAppService : ApplicationService, IWebhookSendRecor
 
     public virtual async Task<PagedResultDto<WebhookSendRecordDto>> GetListAsync(GetWebhookSendRecordListInput input)
     {
-        var queryable = await _recordRepository.GetQueryableAsync();
-
-        var filtered = queryable.AsQueryable();
+        var filtered = await _recordRepository.GetQueryableAsync();
         if (input.SubscriptionId.HasValue)
         {
             filtered = filtered.Where(r => r.SubscriptionId == input.SubscriptionId.Value);

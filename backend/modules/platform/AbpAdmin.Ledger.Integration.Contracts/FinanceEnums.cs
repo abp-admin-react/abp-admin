@@ -29,10 +29,7 @@ public enum FinVoucherStatus
     Reversed = 1
 }
 
-/// <summary>
-/// 调账五态（定稿 §5.1）：Draft→Pending→Rejected/Posted；Rejected→Draft；Posted→Reversed。
-/// 数值已定型不重排（存量库按数值持久化）。
-/// </summary>
+/// <summary>状态值已按数字存入数据库。调整枚举顺序或复用编号会改变历史调账单的状态。</summary>
 public enum FinManualAdjustStatus
 {
     Draft = 0,

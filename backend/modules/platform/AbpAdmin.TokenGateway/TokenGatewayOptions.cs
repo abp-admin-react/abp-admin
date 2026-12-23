@@ -12,10 +12,8 @@ public class TokenGatewayOptions
     public UpstreamOptions Upstream { get; set; } = new();
     public List<AliasOption> Aliases { get; set; } = new();
     public string DefaultAlias { get; set; } = "hb-chat";
-    /// <summary>新用户首次登录赠送试用代币；产品未定，默认 0（不送）。</summary>
     public long TrialTokens { get; set; }
     public int SessionHours { get; set; } = 24 * 7;
-    /// <summary>预占单滞留 Open 超过该时长视为进程中断残留，由 ReservationJanitor 全额解冻（不是退款）；正常对话生命周期以分钟计。</summary>
     public int ReservationStaleHours { get; set; } = 24;
 
     internal IReadOnlyList<AliasOption> EffectiveAliases => Aliases.Count > 0 ? Aliases : DefaultAliases;
@@ -29,7 +27,6 @@ public class TokenGatewayOptions
 public class AliasOption
 {
     public string Alias { get; set; } = "";
-    /// <summary>one-api 侧模型名；仅内部使用，绝不回给客户端。</summary>
     public string Model { get; set; } = "";
     public decimal PromptRate { get; set; } = 1;
     public decimal CompletionRate { get; set; } = 1;
@@ -49,7 +46,6 @@ public class PaymentOptions
 public class UpstreamOptions
 {
     public UpstreamMode Mode { get; set; } = UpstreamMode.OneApi;
-    /// <summary>one-api 内网地址，如 http://one-api:3000 。空 = 未接，对话返回 UPSTREAM_UNAVAILABLE。</summary>
     public string BaseUrl { get; set; } = "";
     public string InternalToken { get; set; } = "CHANGE_ME";
     public int TimeoutSeconds { get; set; } = 120;

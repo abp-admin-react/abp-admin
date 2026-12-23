@@ -1,7 +1,6 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
-using AbpAdmin.Ledger.Entities;
 using AbpAdmin.Ledger.Integration.Contracts;
 using AbpAdmin.Ledger.Services;
 using Shouldly;
@@ -10,7 +9,6 @@ using Xunit;
 
 namespace AbpAdmin.Ledger;
 
-/// <summary>红冲：不删原分录、借贷互换、余额归零、幂等再冲。</summary>
 public class ReverseTests : LedgerScenarioTestBase
 {
     private readonly Guid _user = Guid.NewGuid();

@@ -21,7 +21,6 @@ using Volo.Abp.Identity;
 
 namespace AbpAdmin.Ledger.Services;
 
-/// <summary>查询和红冲凭证。总账手工调账红冲时同步调账状态，用户余额调账不允许单独红冲总账。</summary>
 [Authorize(FinancePermissions.Voucher.View)]
 public class FinVoucherAppService : FinanceAppServiceBase
 {
@@ -69,7 +68,6 @@ public class FinVoucherAppService : FinanceAppServiceBase
             q = q.Where(v => statuses.Contains(v.Status));
         }
 
-        // 代理范围优先于客户端过滤，防止按其他代理 ID 查询。
         var agentScope = await ResolveAgentScopeAsync();
         if (agentScope != null) q = q.Where(v => v.AgentId == agentScope);
         else if (input.AgentId != null) q = q.Where(v => v.AgentId == input.AgentId);
@@ -77,25 +75,8 @@ public class FinVoucherAppService : FinanceAppServiceBase
         if (!string.IsNullOrWhiteSpace(input.BizType)) q = q.Where(v => v.BizType == input.BizType);
         if (!string.IsNullOrWhiteSpace(input.BizRefId)) q = q.Where(v => v.BizRefId == input.BizRefId);
         if (!string.IsNullOrWhiteSpace(input.Phase)) q = q.Where(v => v.Phase == input.Phase);
-        if (input.StartTime != null) q = q.Where(v => v.CreationTime >= input.StartTime);
-        if (input.EndTime != null) q = q.Where(v => v.CreationTime < input.EndTime);
-        if (!string.IsNullOrWhiteSpace(input.Filter))
-        {
-            q = q.Where(v => v.BizRefId.Contains(input.Filter) || (v.Summary != null && v.Summary.Contains(input.Filter)));
-        }
-
-        var definition = new GridQueryDefinition<FinVoucher>()
-            .SearchableField("id", x => x.Id.ToString())
-            .SearchableField("userId", x => x.UserId.ToString())
-            .SearchableField("bizRefId", x => x.BizRefId)
-            .SearchableField("bizType", x => x.BizType)
-            .SearchableField("phase", x => x.Phase)
-            .SearchableEnumField("status", x => x.Status)
-            .SearchableField("agentId", x => x.AgentId.ToString())
-            .Field("isDemo", x => x.IsDemo)
-            .Field("creationTime", x => x.CreationTime)
-            .SearchableField("summary", x => x.Summary)
-            .Field("amount", x => x.Amount)
+        q = VoucherQueries.ApplyFilters(q, input);
+        var definition = VoucherQueries.Grid()
             .SearchableField("voucherNo", x => "V-" + x.Id.ToString().Replace("-", "").Substring(0, 10).ToUpper())
             .Field("amountText", x => x.Amount)
             .Field("balanced", x => db.Entries.Where(e => e.VoucherId == x.Id).Sum(e => e.Debit) == db.Entries.Where(e => e.VoucherId == x.Id).Sum(e => e.Credit))
@@ -117,13 +98,15 @@ public class FinVoucherAppService : FinanceAppServiceBase
             .ToDictionaryAsync(group => group.Id);
         var reversedBy = await db.Vouchers.AsNoTracking().Where(v => v.ReversalOf != null && ids.Contains(v.ReversalOf.Value))
             .ToDictionaryAsync(v => v.ReversalOf!.Value, v => v.Id);
-        // 批量读取当前页的会计期间，避免逐笔查询。
         var periodIds = items.Where(v => v.PeriodId != null).Select(v => v.PeriodId!.Value).Distinct().ToList();
         var periodLabels = await db.Periods.AsNoTracking().Where(p => periodIds.Contains(p.Id))
             .ToDictionaryAsync(p => p.Id, p => PeriodLabel(p.Year, p.Month));
+        var names = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>()
+            .UserDisplayNamesAsync(items.Select(x => x.UserId));
         return new PagedResultDto<FinVoucherDto>(total, items.Select(v =>
         {
             var dto = Map(v, reversedBy.GetValueOrDefault(v.Id));
+            dto.UserDisplayName = v.UserId is { } userId ? names.GetValueOrDefault(userId) : null;
             if (entryTotals.TryGetValue(v.Id, out var totals))
             {
                 dto.EntryCount = totals.Count;
@@ -137,7 +120,6 @@ public class FinVoucherAppService : FinanceAppServiceBase
         }).ToList());
     }
 
-    /// <summary>详情和红冲对代理范围外的凭证返回 VoucherNotFound，避免暴露凭证是否存在。</summary>
     private async Task<FinVoucher> GetScopedVoucherAsync(LedgerDbContext db, Guid id)
     {
         var v = await db.Vouchers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id)
@@ -169,6 +151,10 @@ public class FinVoucherAppService : FinanceAppServiceBase
             orderby e.Seq
             select new { e, s }).ToListAsync();
         var accounts = await _rules.GetAccountsByIdAsync(rows.Select(r => r.s.AccountId));
+        var names = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>()
+            .UserDisplayNamesAsync(rows.Where(x => x.s.OwnerType == FinOwnerType.User)
+                .Select(x => Guid.TryParse(x.s.OwnerId, out var id) ? (Guid?)id : null).Append(v.UserId));
+        dto.UserDisplayName = v.UserId is { } userId ? names.GetValueOrDefault(userId) : null;
         dto.Entries = rows.Select(r => new FinEntryDto
         {
             Seq = r.e.Seq,
@@ -176,6 +162,8 @@ public class FinVoucherAppService : FinanceAppServiceBase
             AccountName = accounts[r.s.AccountId].Name,
             OwnerType = r.s.OwnerType,
             OwnerId = r.s.OwnerId,
+            UserDisplayName = r.s.OwnerType == FinOwnerType.User && Guid.TryParse(r.s.OwnerId, out var owner)
+                ? names.GetValueOrDefault(owner) : null,
             Bucket = r.s.Bucket,
             Debit = r.e.Debit,
             Credit = r.e.Credit,
@@ -196,7 +184,6 @@ public class FinVoucherAppService : FinanceAppServiceBase
         return dto;
     }
 
-    /// <summary>对允许红冲的凭证返回对应红字凭证，重复请求返回原红字凭证。</summary>
     [Authorize(FinancePermissions.Voucher.Reverse)]
     public virtual async Task<FinVoucherDto> ReverseAsync(Guid id)
     {
@@ -242,7 +229,6 @@ public class FinVoucherAppService : FinanceAppServiceBase
         Currency = v.Currency,
         Amount = v.Amount,
         AmountText = Money(v.Amount),
-        // 初始值使用业务金额，列表和详情随后按实际分录覆盖借贷合计。
         TotalDebit = v.Amount,
         TotalCredit = v.Amount,
         TotalDebitText = Money(v.Amount),

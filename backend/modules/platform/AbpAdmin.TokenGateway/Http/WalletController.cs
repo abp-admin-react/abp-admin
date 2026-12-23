@@ -58,7 +58,6 @@ public class WalletController(
     [HttpPost("orders/{id}/refresh-qr")]
     public Task<IActionResult> RefreshQr(string id) => Run(async () => Ok(View(await orders.RefreshQrAsync(await Me(), id))), log);
 
-    /// <summary>仅 Development 环境且支付为桩时可用；其他环境一律 404，与配置无关。</summary>
     [HttpPost("orders/{id}/simulate-paid")]
     public Task<IActionResult> SimulatePaid(string id) => Run(async () =>
     {
@@ -70,7 +69,6 @@ public class WalletController(
     internal static bool SimulatePayAllowed(IHostEnvironment env, TokenGatewayOptions o) =>
         env.IsDevelopment() && o.Payment.Mode == PaymentMode.Stub;
 
-    /// <summary>桩二维码图（img 标签直接拉，无鉴权，不含敏感信息）。</summary>
     [HttpGet("orders/{id}/qr.svg")]
     public IActionResult QrStub(string id, string? m, string? a)
     {
@@ -87,7 +85,6 @@ public class WalletController(
         return Content(svg, "image/svg+xml");
     }
 
-    // 真实商户回调钩子：商户就绪后在这里验签 → orders.MarkPaidAsync(outTradeNo)。
     [HttpPost("notify/wechat")]
     public IActionResult NotifyWechat() => StatusCode(501);
 
@@ -111,13 +108,6 @@ public class WalletController(
         });
     }, log);
 
-    /// <summary>
-    /// 轮换 hb- 长期凭证（安全审计 run-2 C-4）：删除旧 TgApiKeys 行（旧 key 立即 401）并签发
-    /// 新 key，明文只在本次响应返回一次。hb- 无到期、IssueOrReuseKeyAsync 每次登录复用同一把
-    /// 钥匙、RevokeKeyAsync 原先无任何生产调用方——凭证一旦外泄，受害者除了销户无处吊销。
-    /// 轮换入口必须持有效 hb- 本体（allowSession:false）：hbs- 会话最长一周，用会话轮换等于
-    /// 允许"只偷到会话"的攻击者顺手把受害者的长期钥匙换成自己的。会话不受轮换影响（独立表）。
-    /// </summary>
     [HttpPost("keys/rotate")]
     public Task<IActionResult> RotateKey() => Run(async () =>
     {
@@ -126,12 +116,6 @@ public class WalletController(
         return Ok(new { apiKey = await keys.IssueOrReuseKeyAsync(me) });
     }, log);
 
-    /// <summary>
-    /// 吊销全部 hbs- 会话（安全审计 run-3，run-2 C-4 残余）：会话此前只有自然过期
-    /// （默认 168h）一条路，外泄凭证无法在不销户的前提下作废。与轮换同口径，仅
-    /// hb- 本体可触发——用 hbs- 吊销等于让"只偷到会话"的攻击者顺手废掉受害者
-    /// 其余会话（DoS 面）。被吊销会话下次解析即 401 INVALID_KEY（与未知 Key 同错）。
-    /// </summary>
     [HttpPost("sessions/revoke")]
     public Task<IActionResult> RevokeSessions() => Run(async () =>
     {

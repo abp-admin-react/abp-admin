@@ -4,10 +4,8 @@ using System.Threading.Tasks;
 using AbpAdmin.Collection.Contracts;
 using AbpAdmin.Ordering.Data;
 using AbpAdmin.Ordering.Entities;
-using AbpAdmin.Ordering.Jobs;
 using AbpAdmin.Ordering.Orders;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Uow;
@@ -15,11 +13,6 @@ using Xunit;
 
 namespace AbpAdmin.Ordering;
 
-/// <summary>
-/// 补状态作业用例（桩环境，计划第 3.3、8 节）：事件丢失时作业能发现已支付订单的第二笔到账；
-/// 过期待支付单按 CancelAsync→关单路径处理；到账匹配把待支付单标 Paid；
-/// 错额异常行只追加一次（PaymentAnomaly 标志去重）。
-/// </summary>
 public class OrderStatusSyncJobTests : OrderingStubTestBase
 {
     private static readonly Guid UserId = Guid.Parse("11111111-1111-1111-1111-111111111111");
@@ -33,10 +26,10 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
 
         var lines = await ReadAsync(async dbContext =>
             await dbContext.PaymentAnomalyLines.AsNoTracking().Where(l => l.OrderId == order.Id).ToListAsync());
-        lines.Count.ShouldBe(1); // 第二笔到账：追加异常明细并告警
+        lines.Count.ShouldBe(1);
         lines[0].CollectionId.ShouldNotBeNull();
         var current = await ReloadAsync(order.Id);
-        current.Status.ShouldBe(OrderStatus.Paid); // 状态不动，只记明细
+        current.Status.ShouldBe(OrderStatus.Paid);
         current.PaymentAnomaly.ShouldBeTrue();
     }
 
@@ -54,7 +47,6 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
     [Fact]
     public async Task Job_Marks_Pending_Paid_From_Matching_Completed()
     {
-        // 发起微信支付（PayAmount 已写入），桩里的收款随后变为 Completed
         var order = await StartWechatPayAsync();
         var dto = await Stub.GetAsync((await ReloadAsync(order.Id)).CollectionId!.Value);
         dto.ShouldNotBeNull();
@@ -75,19 +67,17 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
         dto.ShouldNotBeNull();
         dto.Status = CollectionStatus.Completed;
         dto.Amount = CollectionAmounts.Format(
-            CollectionAmounts.Parse(dto.Amount) + 10m); // 错额完成
+            CollectionAmounts.Parse(dto.Amount) + 10m);
 
         await ExecuteJobAsync();
-        await ExecuteJobAsync(); // 第二轮不得重复写行
+        await ExecuteJobAsync();
 
         var lines = await ReadAsync(async dbContext =>
             await dbContext.PaymentAnomalyLines.AsNoTracking().Where(l => l.OrderId == order.Id).ToListAsync());
         lines.Count.ShouldBe(1);
-        (await ReloadAsync(order.Id)).Status.ShouldBe(OrderStatus.PendingPayment); // 错额不提前关单
+        (await ReloadAsync(order.Id)).Status.ShouldBe(OrderStatus.PendingPayment);
     }
 
-
-    // ── M2：充值补插 / 已扣未标支付（计划第 3.3 节）────────────────────────────────────
 
     [Fact]
     public async Task Job_Backfills_TopUp_Orders_From_Credited_Txns()
@@ -101,14 +91,13 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
 
         var topUps = await ReadAsync(async dbContext =>
             await dbContext.Orders.AsNoTracking().Where(o => o.OrderType == OrderType.TopUp).ToListAsync());
-        topUps.Count.ShouldBe(2); // 每笔已入账充值一条 Paid 充值订单，停在 Paid（计划第 2 节）
+        topUps.Count.ShouldBe(2);
         topUps.ShouldAllBe(o => o.Status == OrderStatus.Paid);
         topUps.Single(o => o.BalanceTxnId == txnA).PayChannel.ShouldBe(OrderingPayChannel.ChainDeposit);
         topUps.Single(o => o.BalanceTxnId == txnA).PayNetwork.ShouldBe("BSC");
         topUps.Single(o => o.BalanceTxnId == txnB).PayChannel.ShouldBe(OrderingPayChannel.ChainDeposit);
         topUps.Single(o => o.BalanceTxnId == txnB).PayNetwork.ShouldBe("BSC");
 
-        // 幂等：重跑不重复插（余额流水重扫会再次带回，按充值订单存在性去重）
         await ExecuteJobAsync();
         (await ReadAsync(async dbContext =>
             await dbContext.Orders.AsNoTracking().CountAsync(o => o.OrderType == OrderType.TopUp))).ShouldBe(2);
@@ -150,7 +139,6 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
             UserId = UserId, Currency = CollectionCurrency.Usdt, Amount = "40",
         });
 
-        // 推到过期：同一轮作业先关单（Expired），余额核对步骤随后按扣款复活
         await SetExpiredAsync(orderId);
         await ExecuteJobAsync();
 
@@ -180,12 +168,12 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
         await ExecuteJobAsync();
 
         var current = await ReloadAsync(orderId);
-        current.Status.ShouldBe(OrderStatus.Closed); // 不复活
+        current.Status.ShouldBe(OrderStatus.Closed);
         current.CloseReason.ShouldBe(OrderCloseReason.UserCancel);
-        Stub.ReversedBusinessIds.ShouldContain(orderId); // 扣款已回冲
+        Stub.ReversedBusinessIds.ShouldContain(orderId);
         var lines = await ReadAsync(async dbContext =>
             await dbContext.PaymentAnomalyLines.AsNoTracking().Where(l => l.OrderId == orderId).ToListAsync());
-        lines.Count.ShouldBe(1); // 异常明细留痕
+        lines.Count.ShouldBe(1);
     }
 
 
@@ -205,7 +193,7 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
         await ExecuteJobAsync();
 
         var current = await ReloadAsync(orderId);
-        current.Status.ShouldBe(OrderStatus.PendingPayment); // 错额扣款不是付款证据
+        current.Status.ShouldBe(OrderStatus.PendingPayment);
         current.BalanceTxnId.ShouldBeNull();
     }
 
@@ -227,7 +215,6 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
             await uow.CompleteAsync();
         }
 
-        // 重跑：stub 的重扫腿会把窗口内的两行再次带回（契约语义），按充值订单存在性去重
         await ExecuteJobAsync();
         (await ReadAsync(async dbContext =>
             await dbContext.Orders.AsNoTracking().CountAsync(o => o.OrderType == OrderType.TopUp))).ShouldBe(2);
@@ -237,18 +224,15 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
     [Fact]
     public async Task Job_Skip_Counter_Alerts_And_Resets_At_Threshold()
     {
-        // 坏金额行：作业里 Parse 抛 → 单行跳过路径（不需要注入缝，数据本身就是故障源）
         var bad = Guid.NewGuid();
         Stub.CreditedTxns.Add(new CreditedTxnDto { Seq = 1, BalanceTxnId = bad, UserId = UserId, Currency = CollectionCurrency.Usdt, Amount = "not-a-number", CreditedAt = GetRequiredService<Volo.Abp.Timing.IClock>().Now });
 
-        // 阈值 2：第一轮计数 1，第二轮达阈值告警并清零重计
         await ExecuteJobAsync(payload: "{\"SkipAlertThreshold\":2}");
         (await ReadSkippedJsonAsync())!.ShouldContain($"\"{bad}\":1");
 
         await ExecuteJobAsync(payload: "{\"SkipAlertThreshold\":2}");
-        (await ReadSkippedJsonAsync())!.ShouldContain($"\"{bad}\":0"); // 告警后重新计数
+        (await ReadSkippedJsonAsync())!.ShouldContain($"\"{bad}\":0");
 
-        // 坏金额行不产生充值订单
         (await ReadAsync(async dbContext =>
             await dbContext.Orders.AsNoTracking().CountAsync(o => o.OrderType == OrderType.TopUp && o.BalanceTxnId == bad))).ShouldBe(0);
     }
@@ -265,14 +249,13 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
         }).ToList();
         Stub.CreditedTxns.AddRange(credits);
         var jobType = AbpAdmin.ScheduledJobs.ScheduledJobConsts.OrderStatusSyncJobType;
-        await RunInUowAsync(async () =>
+        await UowAsync(async () =>
         {
             var db = await GetRequiredService<IDbContextProvider<OrderingDbContext>>().GetDbContextAsync();
             db.JobStates.Add(new OrdJobState(jobType)
             {
                 CreditCursor = 201, CreditRescanBeforeSeq = 202, CreditRescanStartedAt = now.AddMinutes(-5), UpdatedAt = now
             });
-            // The forward pass has handled every recent credit except the oldest one.
             db.Orders.AddRange(credits.Skip(1).Select(txn => new OrdOrder(Guid.NewGuid())
             {
                 UserId = UserId, OrderNo = $"TOPUP-{txn.Seq}", OrderType = OrderType.TopUp, Subject = "topup",
@@ -326,13 +309,12 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
                 BusinessId = target.Id, Currency = CollectionCurrency.Usdt, Amount = "1"
             });
         }
-        await RunInUowAsync(async () =>
+        await UowAsync(async () =>
         {
             var db = await GetRequiredService<IDbContextProvider<OrderingDbContext>>().GetDbContextAsync();
             db.Orders.AddRange(orders);
         });
 
-        // A full order page must leave room for the first credit batch in the same invocation.
         var credit = Guid.NewGuid();
         Stub.CreditedTxns.Add(new CreditedTxnDto { Seq = 1, BalanceTxnId = credit, UserId = UserId,
             Currency = CollectionCurrency.Usdt, Amount = "1", CreditedAt = now });
@@ -400,8 +382,6 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
         Stub.CreditedTxns.Add(new CreditedTxnDto { Seq = 2, BalanceTxnId = good, UserId = UserId,
             Currency = CollectionCurrency.Usdt, Amount = "1", CreditedAt = GetRequiredService<Volo.Abp.Timing.IClock>().Now });
 
-        // Force a real SaveChanges failure even when input validation accepts the event.
-        // The constraint applies only to this fixture's transaction and is removed after the run.
         await ReadAsync(db => db.Database.ExecuteSqlRawAsync("""
             ALTER TABLE "OrdOrders" ADD CONSTRAINT "test_rejected_credit" CHECK
                 ("BalanceTxnId" <> '00a650b3-b004-4bd4-ad7b-c52da6df67e2'::uuid)
@@ -443,11 +423,8 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
         await uow.CompleteAsync();
     }
 
-    // ── 共用 ─────────────────────────────────────────────────────────────────────────────
-
     private Task ExecuteJobAsync(string? payload = null)
     {
-        // [ExposeServices(typeof(IScheduledJobHandler))] 只按接口暴露：按 JobType 从全部 handler 里挑
         var job = GetRequiredService<System.Collections.Generic.IEnumerable<AbpAdmin.ScheduledJobs.IScheduledJobHandler>>()
             .Single(h => h.JobType == AbpAdmin.ScheduledJobs.ScheduledJobConsts.OrderStatusSyncJobType);
         return job.ExecuteAsync(new AbpAdmin.ScheduledJobs.ScheduledJobContext
@@ -470,7 +447,6 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
 
     private async Task<Guid> CreateOrderAsync(bool expired = false, decimal amount = 10m)
     {
-        // 过期与否由作业按 IClock（本地钟）判断，测试造数据必须同一口钟
         var now = GetRequiredService<Volo.Abp.Timing.IClock>().Now;
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
         var dbContext = await GetRequiredService<IDbContextProvider<OrderingDbContext>>().GetDbContextAsync();
@@ -512,12 +488,10 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
         var order = await StartWechatPayAsync();
         var manager = GetRequiredService<OrderPaymentManager>();
 
-        // 当前收款完成 → 订单 Paid（事件路径）
-        await RunInUowAsync(() => manager.HandleCollectionCompletedAsync(
+        await UowAsync(() => manager.HandleCollectionCompletedAsync(
             order.Id, order.CollectionId!.Value, OrderingPayChannel.WechatNative,
             order.PayAmount!.Value, CollectionCurrency.Cny, "wx-1"));
 
-        // 第二笔（事件丢失，只能靠作业发现）
         var second = new CollectionDto
         {
             Id = Guid.NewGuid(),
@@ -547,12 +521,5 @@ public class OrderStatusSyncJobTests : OrderingStubTestBase
         var result = await read(dbContext);
         await uow.CompleteAsync();
         return result;
-    }
-
-    private async Task RunInUowAsync(Func<Task> action)
-    {
-        using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        await action();
-        await uow.CompleteAsync();
     }
 }

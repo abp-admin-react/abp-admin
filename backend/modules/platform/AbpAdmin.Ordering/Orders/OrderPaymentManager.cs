@@ -15,19 +15,14 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Ordering.Orders;
 
-/// <summary>发起支付的结果。</summary>
 public enum StartPayOutcome
 {
-    /// <summary>发起了新的渠道收款（返回二维码/跳转凭据）。</summary>
     ChannelCreated = 0,
 
-    /// <summary>余额扣款与标支付在同一工作单元提交成功。</summary>
     BalancePaid = 1,
 
-    /// <summary>取消旧收款时发现渠道已完成，订单已按到账规则处理（不再创建新收款、不扣款）。</summary>
     AlreadyCompleted = 2,
 
-    /// <summary>订单已关闭。</summary>
     Closed = 3,
 }
 
@@ -40,10 +35,6 @@ public class StartPayResult
     public OrdOrder Order { get; init; } = default!;
 }
 
-/// <summary>
-/// 订单支付状态机。余额扣款与待支付订单转为已支付共用一个事务；并发更新失败时一起回滚。
-/// 渠道调用在扣款事务之外执行。
-/// </summary>
 public class OrderPaymentManager : DomainService
 {
     private const string CollectionMismatchNote = "Completed collection amount or currency mismatch.";
@@ -88,13 +79,6 @@ public class OrderPaymentManager : DomainService
         }
     }
 
-    // ── 发起支付（外部渠道，计划第 6 节时序）──────────────────────────────────────────────
-
-    /// <summary>
-    /// 换渠道或首次发起。前置：方法必须是渠道方式；报价仍有效。
-    /// 改用不同报价前先关当前收款，原报价重试沿用同一收款尝试。
-    /// 收款与报价绑定后，渠道请求才会发出。
-    /// </summary>
     public virtual async Task<StartPayResult> StartChannelPayAsync(OrdOrder order, OrdQuote quote)
     {
         AssertPayable(order, quote);
@@ -169,7 +153,6 @@ public class OrderPaymentManager : DomainService
         };
     }
 
-    /// <summary>和本地收款单共用事务，外部渠道可回调前已关联订单与报价。</summary>
     private async Task BindPreparedCollectionAsync(OrdOrder order, OrdQuote quote, CollectionDto prepared)
     {
         var dbContext = await _dbContextProvider.GetDbContextAsync();
@@ -189,13 +172,6 @@ public class OrderPaymentManager : DomainService
         }
     }
 
-    // ── 余额支付（计划第 6 节时序）────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// 同一个工作单元里调用 DebitBalanceAsync，再把订单条件更新为 Paid。
-    /// 更新影响 0 行则整个工作单元回滚（扣款不会留下），按第 3.2 节读状态后返回——
-    /// 不在这里调用 ReverseDebitAsync。
-    /// </summary>
     public virtual async Task<StartPayResult> PayWithBalanceAsync(OrdOrder order, OrdQuote quote)
     {
         AssertPayable(order, quote);
@@ -220,12 +196,8 @@ public class OrderPaymentManager : DomainService
 
         var now = _clock.Now;
         var rolledBack = false;
-        // using 确保任何路径都释放（无 dispose 会泄漏 DbContext 作用域与连接）；
-        // 0 行路径在 using 内回滚、在 using 外（另开的上下文）读状态——计划第 3.2 节
-        ///「另开工作单元读当前状态」，不能在已回滚的工作单元里继续读和写
         using (var uow = _unitOfWorkManager.Begin(requiresNew: true, isTransactional: true))
         {
-            // 扣款与标支付同在这个 requiresNew 工作单元（真实实现按 Default 连接串加入同一事务）
             var debit = await _integrationService.DebitBalanceAsync(new AbpAdmin.Collection.Contracts.DebitBalanceInput
             {
                 BusinessType = OrderingConsts.OrderBusinessType,
@@ -251,7 +223,6 @@ public class OrderPaymentManager : DomainService
 
             if (rows == 0)
             {
-                // 整个（含扣款）回滚；状态读取与善后放到 using 之外
                 await uow.RollbackAsync();
                 rolledBack = true;
             }
@@ -265,21 +236,17 @@ public class OrderPaymentManager : DomainService
         if (!rolledBack)
         {
             var paid = (await ReloadAsync(order.Id))!;
-            // 并发发起的其他收款可能仍处于待支付，提交后再向渠道发起关单。
             await AfterCommitAsync(order.Id, () => CancelOtherPendingCollectionsAsync(order.Id, paid.CollectionId ?? Guid.Empty));
             return new StartPayResult { Outcome = StartPayOutcome.BalancePaid, Order = paid };
         }
 
-        // 另开上下文读当前状态（using 已释放，读取落在环境工作单元上）
         var current = await ReloadAsync(order.Id);
         switch (current!.Status)
         {
             case OrderStatus.Paid when current.PayChannel == quote.PayMethod:
-                // 已是 Paid 且归因（方式、金额、币种）与本次相同：这次调用当作成功
                 return new StartPayResult { Outcome = StartPayOutcome.BalancePaid, Order = current };
 
             case OrderStatus.Paid:
-                // 已是 Paid 且归因不同：写 PaymentAnomaly
                 await AppendAnomalyAsync(current.Id, quote.PayAmount, quote.PayCurrency,
                     null, null, "Balance debit raced with another paying source; debit rolled back.");
                 return new StartPayResult { Outcome = StartPayOutcome.AlreadyCompleted, Order = (await ReloadAsync(order.Id))! };
@@ -292,20 +259,12 @@ public class OrderPaymentManager : DomainService
                     .WithData("BusinessId", order.Id);
 
             default:
-                // 仍是 PendingPayment 的窗口极小（条件更新只认 PendingPayment）；按已支付处理时留异常
                 await AppendAnomalyAsync(order.Id, quote.PayAmount, quote.PayCurrency,
                     null, null, "Conditional pay update returned 0 rows unexpectedly; debit rolled back.");
                 return new StartPayResult { Outcome = StartPayOutcome.AlreadyCompleted, Order = (await ReloadAsync(order.Id))! };
         }
     }
 
-    // ── 到账处理（计划第 3.2 节）──────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// 渠道完成事件 / 取消返回已完成 / 补状态作业共用的到账规则。
-    /// 金额和币种与订单的 PayAmount、PayCurrency 比较；金额或币种不一致只追加异常明细，
-    /// 订单保持 PendingPayment，等到它自己的 ExpiresAt 再关闭（错额不提前关单）。
-    /// </summary>
     public virtual async Task HandleCollectionCompletedAsync(
         Guid orderId,
         Guid collectionId,
@@ -347,7 +306,6 @@ public class OrderPaymentManager : DomainService
             case OrderStatus.PendingPayment:
                 if (!amountsMatch)
                 {
-                    // 只追加异常明细，不关单；关单留到订单自己的 ExpiresAt
                     await AppendCollectionAnomalyOnceAsync(order.Id, amount, currency, collectionId, channelTradeNo,
                         CollectionMismatchNote);
                     return;
@@ -355,7 +313,6 @@ public class OrderPaymentManager : DomainService
 
                 if (order.CollectionId == collectionId)
                 {
-                    // 同一笔收款完成：标 Paid（条件更新），渠道单号随归因落库（用户对账凭证）
                     await MarkPaidFromChannelAsync(order.Id, collectionId, sourceChannel, channelTradeNo, completedAt);
                     return;
                 }
@@ -370,13 +327,11 @@ public class OrderPaymentManager : DomainService
 
             case OrderStatus.Paid:
             case OrderStatus.Fulfilled:
-                // 同一笔渠道支付可重复投递，余额支付留下的旧渠道收款号不能用于去重。
                 if (order.BalanceTxnId == null && order.CollectionId == collectionId)
                 {
                     return;
                 }
 
-                // 另一笔收款在订单已支付后到达：追加一条异常明细，不覆盖已有明细，并告警
                 await AppendCollectionAnomalyOnceAsync(order.Id, amount, currency, collectionId, channelTradeNo,
                     DuplicateCollectionNote);
                 Logger.LogWarning("订单 {OrderId} 已支付后又收到收款 {CollectionId} 的完成", order.Id, collectionId);
@@ -385,8 +340,6 @@ public class OrderPaymentManager : DomainService
             case OrderStatus.Closed:
                 if (order.CloseReason == OrderCloseReason.Expired && !order.PaymentAnomaly && amountsMatch)
                 {
-                    // 超时关闭且没有任何异常明细、金额币种一致：标回 Paid，并写上这笔的归因
-                    //（渠道单号一并落库——复活也是渠道版标 Paid，对账凭证不能缺）
                     await ReviveFromExpiredCloseAsync(order.Id, collectionId, sourceChannel, channelTradeNo, completedAt);
                     return;
                 }
@@ -417,9 +370,6 @@ public class OrderPaymentManager : DomainService
         return HandleBalanceCreditedAsync(balanceTxnId, userId, currency, value, creditedAt);
     }
 
-    /// <summary>
-    /// 充值到账：插入已支付的充值订单（BalanceTxnId 唯一，幂等——已存在即跳过）。
-    /// </summary>
     public virtual async Task HandleBalanceCreditedAsync(
         Guid balanceTxnId, Guid userId, AbpAdmin.Collection.Contracts.CollectionCurrency currency, decimal amount, DateTime creditedAt)
     {
@@ -469,13 +419,10 @@ public class OrderPaymentManager : DomainService
                   && pg.ConstraintName != null
                   && pg.ConstraintName.Contains("BalanceTxnId"))
         {
-            // 充值订单 BalanceTxnId 部分唯一索引兜底：事件重投/与补插作业并发的赢家已插入。
-            // 只认这一个约束：同毫秒 OrderNo 撞号也是 23505，吞掉会把插入静默延迟一整轮
             dbContext.Entry(order).State = Microsoft.EntityFrameworkCore.EntityState.Detached;
         }
     }
 
-    /// <summary>扣款事件到达时订单仍待支付，则记录异常，后续由补状态作业核对。</summary>
     public virtual async Task HandleBalanceDebitedAsync(
         Guid orderId, Guid balanceTxnId, decimal amount, AbpAdmin.Collection.Contracts.CollectionCurrency currency)
     {
@@ -495,9 +442,6 @@ public class OrderPaymentManager : DomainService
         }
     }
 
-    // ── 关闭 / 履约 / 取消 ────────────────────────────────────────────────────────────────
-
-    /// <summary>用户取消待支付订单前，先确认关联收款已关闭。</summary>
     public virtual async Task CancelByUserAsync(OrdOrder order)
     {
         if (order.Status != OrderStatus.PendingPayment)
@@ -509,18 +453,13 @@ public class OrderPaymentManager : DomainService
 
         await CancelPendingCollectionAsync(order);
 
-        var dbContext = await _dbContextProvider.GetDbContextAsync();
-        await dbContext.Orders
-            .Where(o => o.Id == order.Id && o.Status == OrderStatus.PendingPayment
-                && o.CollectionId == order.CollectionId)
-            .ExecuteUpdateAsync(s => s
-                .SetProperty(o => o.Status, OrderStatus.Closed)
-                .SetProperty(o => o.ClosedAt, _clock.Now)
-                .SetProperty(o => o.CloseReason, OrderCloseReason.UserCancel));
+        await ClosePendingAsync(order, OrderCloseReason.UserCancel);
     }
 
-    /// <summary>过期关闭（补状态作业）：把仍为 PendingPayment 且已过 ExpiresAt 的订单关闭。</summary>
-    public virtual async Task CloseExpiredAsync(OrdOrder order)
+    public virtual Task CloseExpiredAsync(OrdOrder order) =>
+        ClosePendingAsync(order, OrderCloseReason.Expired);
+
+    private async Task ClosePendingAsync(OrdOrder order, OrderCloseReason reason)
     {
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         await dbContext.Orders
@@ -529,10 +468,9 @@ public class OrderPaymentManager : DomainService
             .ExecuteUpdateAsync(s => s
                 .SetProperty(o => o.Status, OrderStatus.Closed)
                 .SetProperty(o => o.ClosedAt, _clock.Now)
-                .SetProperty(o => o.CloseReason, OrderCloseReason.Expired));
+                .SetProperty(o => o.CloseReason, reason));
     }
 
-    /// <summary>把仍为 Paid 的业务单标为已履约。</summary>
     public virtual async Task MarkFulfilledAsync(OrdOrder order)
     {
         if (order.OrderType != OrderType.Business)
@@ -556,9 +494,6 @@ public class OrderPaymentManager : DomainService
                 .SetProperty(o => o.FulfilledAt, _clock.Now));
     }
 
-    // ── 异常明细（只追加）────────────────────────────────────────────────────────────────
-
-    /// <summary>追加支付明细。<paramref name="markAnomaly"/> 只用于错额、多笔到账等异常，常规退款不标异常。</summary>
     public virtual Task AppendAnomalyAsync(
         Guid orderId, decimal? amount, AbpAdmin.Collection.Contracts.CollectionCurrency? currency,
         Guid? collectionId, string? channelTradeNo, string note, bool markAnomaly = true) =>
@@ -597,7 +532,6 @@ public class OrderPaymentManager : DomainService
     private async Task AppendCollectionAnomalyOnceAsync(
         Guid orderId, decimal amount, CollectionCurrency currency, Guid collectionId, string? channelTradeNo, string note)
     {
-        // 所有渠道完成入口持有同一个订单行锁。作业补偿与事件重投共享按收款单的去重范围。
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         if (await dbContext.PaymentAnomalyLines.AnyAsync(line =>
                 line.OrderId == orderId && line.CollectionId == collectionId
@@ -622,7 +556,6 @@ public class OrderPaymentManager : DomainService
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         if (!await dbContext.PaymentAnomalyLines.AnyAsync(line => line.Id == refund.RefundId))
         {
-            // 退款按原渠道实付币种记录。订单上的人工退款累计使用标价币种，不能混加。
             await InsertPaymentDetailAsync(refund.RefundId, order.Id, CollectionAmounts.Parse(refund.Amount),
                 refund.Currency, refund.CollectionId, refund.ChannelRefundNo,
                 "Original-channel refund completed.", refund.SucceededAt, markAnomaly: false);
@@ -631,10 +564,6 @@ public class OrderPaymentManager : DomainService
         await uow.CompleteAsync();
     }
 
-    /// <summary>
-    /// 人工退款记录。关联已有退款或原资产待核实都不累加 RefundedAmount；只有标价币种金额才累加。
-    /// 关联和待核实先过收款锁，失败时不写说明。
-    /// </summary>
     public virtual async Task AppendManualRefundAsync(
         Guid orderId, decimal? amount, AbpAdmin.Collection.Contracts.CollectionCurrency? currency, string note,
         string? linkedRequestId = null)
@@ -699,9 +628,6 @@ public class OrderPaymentManager : DomainService
                 o => (o.RefundedAmount ?? 0m) + amount.Value));
     }
 
-    // ── 内部 ─────────────────────────────────────────────────────────────────────────────
-
-    /// <summary>取消该订单当前指向的 Pending 收款。返回 true 表示渠道已完成、到账已按规则处理。</summary>
     private async Task<bool> CancelPendingCollectionAsync(OrdOrder order)
     {
         if (order.CollectionId == null)
@@ -709,11 +635,9 @@ public class OrderPaymentManager : DomainService
             return false;
         }
 
-        // 先在扣款/写单事务外取消（渠道关单的 HTTP 不进任何数据库事务，计划第 6 节）
         var cancel = await _integrationService.CancelAsync(order.CollectionId.Value);
         if (cancel.Collection.Status == AbpAdmin.Collection.Contracts.CollectionStatus.Completed)
         {
-            // 返回已完成：按金额币种走支付或异常，不再创建新收款、不扣款
             await HandleCompletedCollectionAsync(order.Id, cancel.Collection);
             return true;
         }
@@ -728,7 +652,6 @@ public class OrderPaymentManager : DomainService
         return false;
     }
 
-    /// <summary>订单和扣款提交后发布给消费者核对。发布失败只记录告警。</summary>
     private async Task PublishDebitedSafelyAsync(Guid orderId, Guid userId, Guid balanceTxnId, OrdQuote quote)
     {
         try
@@ -780,7 +703,6 @@ public class OrderPaymentManager : DomainService
         });
     }
 
-    /// <summary>条件更新标 Paid（WHERE Status = 'PendingPayment'）。返回是否生效。</summary>
     private async Task<bool> MarkPaidFromChannelAsync(
         Guid orderId, Guid collectionId, OrderingPayChannel channel, string? channelTradeNo, DateTime completedAt)
     {
@@ -792,8 +714,6 @@ public class OrderPaymentManager : DomainService
                 .SetProperty(o => o.PaidAt, completedAt)
                 .SetProperty(o => o.CollectionId, collectionId)
                 .SetProperty(o => o.PayChannel, channel)
-                // 法币渠道无网络概念（PayNetwork 保持 null）；将来若加链上直付渠道，
-                // 由渠道定义携带网络名写入（与余额路径的 OrderingConsts.BscNetworkName 同口径）
                 .SetProperty(o => o.ChannelTradeNo, channelTradeNo));
         return rows > 0;
     }
@@ -816,7 +736,6 @@ public class OrderPaymentManager : DomainService
         }
 
         var db = await _dbContextProvider.GetDbContextAsync();
-        // Compare the debit against the current quote and owner in the UPDATE itself.
         var order = db.Orders.Where(o => o.Id == orderId && o.OrderType == OrderType.Business
             && o.UserId == userId && o.PayAmount == amount && o.PayCurrency == currency);
         var eligible = reviveExpired
@@ -831,10 +750,6 @@ public class OrderPaymentManager : DomainService
         return rows > 0;
     }
 
-    /// <summary>
-    /// 超时关闭订单的复活：条件更新把 CloseReason = Expired、无异常、仍 Closed 的行标回 Paid
-    ///（把 CloseReason/PaymentAnomaly 放进 WHERE，避免与并发的异常写入竞争，计划第 3.2 节）。
-    /// </summary>
     private async Task ReviveFromExpiredCloseAsync(
         Guid orderId, Guid collectionId, OrderingPayChannel channel, string? channelTradeNo, DateTime completedAt)
     {
@@ -897,7 +812,7 @@ public class OrderPaymentManager : DomainService
     {
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         var orders = await dbContext.Orders
-            .FromSqlInterpolated($"SELECT * FROM \"OrdOrders\" WHERE \"Id\" = {orderId} FOR UPDATE")
+            .FromSql($"SELECT * FROM \"OrdOrders\" WHERE \"Id\" = {orderId} FOR UPDATE")
             .AsNoTracking()
             .ToListAsync();
         return orders.SingleOrDefault();

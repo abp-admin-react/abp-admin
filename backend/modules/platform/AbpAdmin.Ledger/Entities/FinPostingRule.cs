@@ -5,7 +5,7 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Ledger.Entities;
 
-/// <summary>过账规则 FinPostingRules。定位键 (BizType, Phase) + Version。</summary>
+/// <summary>同一业务类型和阶段可有多版规则。覆盖原版本会使历史凭证无法还原当时的过账依据。</summary>
 public class FinPostingRule : AuditedAggregateRoot<Guid>, IMultiTenant
 {
     public Guid? TenantId { get; set; }
@@ -18,7 +18,6 @@ public class FinPostingRule : AuditedAggregateRoot<Guid>, IMultiTenant
 
     public FinPostingRuleStatus Status { get; set; } = FinPostingRuleStatus.Approved;
 
-    /// <summary>借贷行模板 JSON。</summary>
     public string TemplateJson { get; set; } = "[]";
 
     public string? Description { get; set; }
@@ -41,6 +40,5 @@ public class FinPostingRule : AuditedAggregateRoot<Guid>, IMultiTenant
         Version = version;
         Description = description;
         TenantId = tenantId;
-        Status = FinPostingRuleStatus.Approved;
     }
 }

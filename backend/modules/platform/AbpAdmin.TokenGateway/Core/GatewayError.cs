@@ -7,7 +7,6 @@ public static class GatewayErrorCodes
     public const string RateLimited = "RATE_LIMITED";
     public const string UpstreamUnavailable = "UPSTREAM_UNAVAILABLE";
     public const string Internal = "INTERNAL";
-    // 非对话错误码（钱包/登录接口用）
     public const string InvalidCredentials = "INVALID_CREDENTIALS";
     public const string NotFound = "NOT_FOUND";
     public const string BadRequest = "BAD_REQUEST";

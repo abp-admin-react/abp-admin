@@ -7,9 +7,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Ordering.Handlers;
 
-/// <summary>
-/// 渠道完成事件：投递可能重试，订单处理与补状态作业共用同一幂等入口。
-/// </summary>
 public class CollectionCompletedEventHandler
     : IDistributedEventHandler<CollectionCompletedEto>, ITransientDependency
 {
@@ -39,7 +36,6 @@ public class CollectionCompletedEventHandler
     }
 }
 
-/// <summary>渠道退款成功后，把实退金额和币种投影到原业务单的支付明细。</summary>
 public class CollectionRefundSucceededEventHandler(OrderPaymentManager orderPaymentManager)
     : IDistributedEventHandler<CollectionRefundSucceededEto>, ITransientDependency
 {
@@ -50,7 +46,6 @@ public class CollectionRefundSucceededEventHandler(OrderPaymentManager orderPaym
             : Task.CompletedTask;
 }
 
-/// <summary>充值到账：插入已支付的充值订单（BalanceTxnId 唯一）。</summary>
 public class BalanceCreditedEventHandler
     : IDistributedEventHandler<AbpAdmin.Collection.Contracts.BalanceCreditedEto>, ITransientDependency
 {
@@ -69,7 +64,6 @@ public class BalanceCreditedEventHandler
     }
 }
 
-/// <summary>订单应与扣款一起提交为 Paid；仍待支付时告警，交由定时核对处理。</summary>
 public class BalanceDebitedEventHandler
     : IDistributedEventHandler<AbpAdmin.Collection.Contracts.BalanceDebitedEto>, ITransientDependency
 {

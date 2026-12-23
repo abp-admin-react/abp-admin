@@ -43,7 +43,6 @@ public abstract class LedgerScenarioTestBase : LedgerTestBase
     protected Task<List<FinEntry>> EntriesAsync(Guid voucherId) =>
         ReadAsync(db => db.Entries.AsNoTracking().Where(e => e.VoucherId == voucherId).OrderBy(e => e.Seq).ToListAsync());
 
-    /// <summary>全账本按币种 Σ借 = Σ贷（从分录重算）。</summary>
     protected async Task AssertTrialBalancedAsync()
     {
         var sums = await ReadAsync(db => db.Entries.AsNoTracking()
@@ -54,7 +53,6 @@ public abstract class LedgerScenarioTestBase : LedgerTestBase
         }
     }
 
-    /// <summary>投影 = 分录重算（每个子户）。</summary>
     protected async Task AssertProjectionMatchesEntriesAsync()
     {
         var rows = await ReadAsync(async db =>

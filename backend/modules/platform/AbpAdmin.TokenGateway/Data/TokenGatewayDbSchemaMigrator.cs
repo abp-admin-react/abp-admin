@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AbpAdmin.TokenGateway.Data;
 
-/// <summary>迁移循环约定点：宿主 AutoMigrateOnStartup / DbMigrator 自动枚举。</summary>
 public class TokenGatewayDbSchemaMigrator(IDbContextFactory<TokenGatewayDbContext> factory) : IAbpAdminDbSchemaMigrator
 {
     public async Task MigrateAsync()

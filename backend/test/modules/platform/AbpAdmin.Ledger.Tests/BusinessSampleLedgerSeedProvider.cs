@@ -4,10 +4,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.Ledger;
 
-/// <summary>
-/// 测试专用：模拟「业务模块接入 Ledger」——经 <see cref="ILedgerSeedProvider"/> 扩展点注册租赁/返佣/支付/钱包科目与模板。
-/// 只在测试程序集里，框架宿主不会加载。
-/// </summary>
 public class BusinessSampleLedgerSeedProvider : ILedgerSeedProvider, ITransientDependency
 {
     public IEnumerable<LedgerAccountSeed> Accounts { get; } = new LedgerAccountSeed[]

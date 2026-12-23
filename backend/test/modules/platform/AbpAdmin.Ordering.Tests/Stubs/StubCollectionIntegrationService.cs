@@ -8,11 +8,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.Ordering.Stubs;
 
-/// <summary>
-/// 集成服务桩（计划第 7 节 M1：「桩放在订单测试工程，用 ReplaceServices 替换集成服务」）。
-/// 状态全部保存在单个测试用例内（每用例重启应用 + Respawn 清表，桩也随之重建）；
-/// 用例通过属性配置渠道行为后调 OrderPaymentManager/应用服务，断言记录的调用。
-/// </summary>
 public class StubCollectionIntegrationService : ICollectionIntegrationService, ITransientDependency
 {
     private int _seq;
@@ -23,19 +18,14 @@ public class StubCollectionIntegrationService : ICollectionIntegrationService, I
 
     public int CancelCallCount { get; private set; }
 
-    /// <summary>计数与字典操作的互斥锁：并发支付用例下多线程共享同一个单例桩。</summary>
     private readonly object _gate = new();
 
-    /// <summary>CancelAsync 对某个收款单返回的状态（默认 Closed）。</summary>
     public System.Collections.Generic.Dictionary<Guid, CollectionStatus> CancelOutcomes { get; } = new();
 
-    /// <summary>按业务单号存放的收款单列表（ListByBusinessAsync / 补状态作业用）。</summary>
     public System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<CollectionDto>> BusinessCollections { get; } = new();
 
-    /// <summary>DebitBalanceAsync 抛出的异常（余额不足等）；为 null 时成功。</summary>
     public System.Exception? DebitException { get; set; }
 
-    /// <summary>CreateAsync 抛出的异常（渠道拒绝 / 上限 / Stripe 时限）。</summary>
     public System.Exception? CreateException { get; set; }
 
     public Func<CollectionDto, Task>? OnChannelCreate { get; set; }
@@ -125,17 +115,13 @@ public class StubCollectionIntegrationService : ICollectionIntegrationService, I
         return Task.FromResult(new DebitBalanceResult { BalanceTxnId = Guid.NewGuid() });
     }
 
-    /// <summary>按业务单号存放的未回冲扣款（GetDebitAsync；补状态作业 M2 步骤用例配置）。</summary>
     public System.Collections.Generic.Dictionary<string, DebitDto> Debits { get; } = new();
 
-    /// <summary>ReverseDebitAsync 的调用记录（businessId）。</summary>
     public System.Collections.Generic.List<Guid> ReversedBusinessIds { get; } = new();
 
-    /// <summary>配置某个业务单的未回冲扣款（键格式是桩的私有细节，测试不手拼）。</summary>
     public void SetDebit(string businessType, Guid businessId, DebitDto dto)
         => Debits[Key(businessType, businessId)] = dto;
 
-    /// <summary>ListCreditedTxnsAsync 返回的已入账充值流水（按 Seq 排好后塞入）。</summary>
     public System.Collections.Generic.List<CreditedTxnDto> CreditedTxns { get; } = new();
 
     public Task ReverseDebitAsync(string businessType, Guid businessId)
@@ -150,8 +136,6 @@ public class StubCollectionIntegrationService : ICollectionIntegrationService, I
 
     public Task<ListCreditedTxnsResult> ListCreditedTxnsAsync(long afterSeq, int maxCount, long rescanBeforeSeq = 0, DateTime? rescanStartedAt = null)
     {
-        // 对齐契约（与真实现同一语义）：正向序号段 + 最近 7 天重扫段（游标之前、窗口之内）。
-        // 没有重扫腿的话，作业级幂等重跑测试拿不到任何行，断言空转
         var through = rescanStartedAt ?? DateTime.Now;
         var cutoff = through.AddDays(-7);
         var forward = CreditedTxns.Where(t => t.Seq > afterSeq).OrderBy(t => t.Seq).Take(maxCount).ToList();
@@ -184,8 +168,6 @@ public class StubCollectionIntegrationService : ICollectionIntegrationService, I
 
     public Task<bool> HasWalletRefundAsync(Guid balanceTxnId)
         => Task.FromResult(false);
-
-    // ── 内部：把桩里的收款单按业务单号归档，供 ListByBusinessAsync 返回 ─────────────────
 
     public void Track(CollectionDto dto)
     {

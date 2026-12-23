@@ -60,7 +60,7 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
         (await w.SettleAsync(U, r, 299)).ShouldBe(299);
         await w.ReserveAsync(U, 100, "hb-chat");
         var v = await w.ViewAsync(U);
-        v.Percent.ShouldBe(86);  // floor(2601/3000*100)
+        v.Percent.ShouldBe(86);
         v.Low.ShouldBeFalse();
         v.Frozen.ShouldBe(100);
         v.Available.ShouldBe(3000 - 299 - 100);
@@ -145,8 +145,6 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
     [Fact]
     public async Task Settle_clamps_to_held_and_zero_settles_to_full_release()
     {
-        // 钳制分支补测：流式用量超预占是真实形态——结算封顶到预占额；
-        // actual=0 → 全额解冻、只写 Release 流水不写 Settle
         var w = NewWallet();
         await w.CreditAsync(U, 1000, "t-" + Guid.NewGuid());
 
@@ -163,8 +161,6 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
         v2.Balance.ShouldBe(700);
 
         await using var db = await Db.CreateDbContextAsync();
-        // ThenBy(Amount) 消同 Kind 平局的不稳定序（FrozenClock 下两笔 Reserve 的 CreatedAt 相同，
-        // 纯 Kind 排序的平局序无契约保证）
         var kinds = await db.Ledger.Where(e => e.UserId == U).OrderBy(e => e.Kind).ThenBy(e => e.Amount)
             .Select(e => new { e.Kind, e.Amount }).ToListAsync();
         kinds.Select(k => (k.Kind, k.Amount)).ShouldBe(new[]
@@ -196,9 +192,6 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
     [Fact]
     public async Task Estimate_counts_non_message_fields_so_tools_heavy_body_reserves_more()
     {
-        // 回归锁：上游按整个请求体计费（tools 等非消息字段原样转发），预估只数
-        // messages[].content 会结构性低估 → 结算 clamp 到预占额 = 平台倒贴上游差额。
-        // 修复后非消息字段的序列化质量计入估算（宁多冻不少冻）。
         var tiny = JsonNode.Parse("""{"messages":[{"role":"user","content":"hi"}]}""")!.AsObject();
         var toolsHeavy = JsonNode.Parse("""
             {
@@ -225,12 +218,7 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
     [Fact]
     public void Estimate_counts_tool_calls_arguments_inside_messages()
     {
-        // 回归锁（安全审计 run-3）：messages[] 内的非 content 字段（assistant
-        // tool_calls[].function.arguments，可塞满 2MB 上限）同样按输入计费且原样转发。
-        // 旧实现只数 content：~2MB 计费输入仅预冻 ~20 token（比值 ~22,700:1 平台倒贴）。
-        // 修复后逐消息整对象序列化计量，content=null 的 tool_calls 消息也计入质量。
         var tiny = JsonNode.Parse("""{"messages":[{"role":"user","content":"hi"}]}""")!.AsObject();
-        // $$""" 下连续 }} 会被当成插值结束符（CS9007）；大 payload 用 Replace 注入，避免与 JSON 对象闭合括号冲突。
         var argsHeavy = JsonNode.Parse("""
             {
               "messages": [
@@ -253,9 +241,6 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
     [Fact]
     public async Task Stream_abort_after_delivered_frames_charges_estimate_instead_of_full_release()
     {
-        // 回归锁：流式中客户端断开——已 flush 的帧真实消耗上游计费，不得全额解冻
-        // 全额解冻 = 已交付内容零计费。修复后 SettleAbortedAsync 按粗估收费（clamp 到预占额），
-        // 用量行 success=false 区分正常完成；零交付（首帧前断开）仍走 FailAsync 全额解冻。
         var w = NewWallet();
         await w.CreditAsync(U, 100_000, "t-" + Guid.NewGuid());
         var billing = new ChatBilling(w, NewUsage(), Opt);
@@ -264,7 +249,6 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
         var reserved = (await w.ViewAsync(U)).Frozen;
         reserved.ShouldBeGreaterThan(0);
 
-        // 有已交付内容的中断：按粗估结算而非全额解冻
         await billing.SettleAbortedAsync(ticket, promptTokens: 20, completionTokens: 40);
         var afterAbort = await w.ViewAsync(U);
         afterAbort.Frozen.ShouldBe(0, "断开后预占必须关单");
@@ -275,7 +259,6 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
         row.PromptTokens.ShouldBe(20);
         row.CompletionTokens.ShouldBe(40);
 
-        // 对照：零交付（首帧前断开）仍全额解冻
         var t2 = await billing.BeginAsync(U, req, null);
         await billing.FailAsync(t2);
         (await w.ViewAsync(U)).Balance.ShouldBe(100_000 - 60);
@@ -318,10 +301,6 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
     [Fact]
     public async Task Rotate_issues_new_key_and_invalidates_old_one()
     {
-        // 回归锁（run-2 C-4）：hb- 无到期、登录永远复用同一把钥匙、RevokeKeyAsync 曾无生产
-        // 调用方——凭证外泄后受害者无处吊销。WalletController keys/rotate 端点的组合语义在此
-        // 钉住：吊销旧行 → 旧 key 立即 401 → 再签发得到全新 key（非复用）→ 新 key 可用；
-        // 端点本体只收 hb-（allowSession:false），存量会话不受轮换影响（独立表，自然过期）。
         var keys = NewKeys();
         var oldKey = await keys.IssueOrReuseKeyAsync(U);
         var (session, _) = await keys.IssueSessionAsync(U);
@@ -333,16 +312,12 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
         newKey.ShouldStartWith("hb-");
         newKey.ShouldNotBe(oldKey);
         (await keys.ResolveAsync(newKey, false)).ShouldBe(U);
-        (await keys.ResolveAsync(session, true)).ShouldBe(U); // 存量会话照常
+        (await keys.ResolveAsync(session, true)).ShouldBe(U);
     }
 
     [Fact]
     public async Task Revoke_sessions_invalidates_all_hbs_tokens_and_new_login_still_works()
     {
-        // 回归锁（run-3，run-2 C-4 残余）：hbs- 会话此前只有自然过期一条路（默认 168h），
-        // 外泄凭证无法在不销户的前提下作废。WalletController sessions/revoke 端点的组合
-        // 语义在此钉住：删除该用户全部 TgSessions 行 → 所有存量会话立即 401 INVALID_KEY
-        // （与未知 Key 同错）→ hb- 本体不受影响 → 重新登录得到新会话可用。
         var keys = NewKeys();
         var key = await keys.IssueOrReuseKeyAsync(U);
         var (session1, _) = await keys.IssueSessionAsync(U);
@@ -354,23 +329,21 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
 
         await Should.ThrowAsync<GatewayException>(() => keys.ResolveAsync(session1, true));
         await Should.ThrowAsync<GatewayException>(() => keys.ResolveAsync(session2, true));
-        (await keys.ResolveAsync(key, false)).ShouldBe(U); // hb- 本体不受会话吊销影响
+        (await keys.ResolveAsync(key, false)).ShouldBe(U);
 
         var (session3, _) = await keys.IssueSessionAsync(U);
-        (await keys.ResolveAsync(session3, true)).ShouldBe(U); // 重新登录照常
+        (await keys.ResolveAsync(session3, true)).ShouldBe(U);
     }
 
     [Fact]
     public async Task Deactivated_identity_rejects_existing_key_and_session_at_use_time()
     {
-        // 回归锁：凭证签发时刻查过 IsActive 不代表此刻有效——hb- 无到期、hbs- 最长一周，
-        // 停用/锁定账户的存量凭证必须在使用时刻过身份状态门（与未知 Key 同错 401，不泄露状态差异）。
         var keys = NewKeys();
         var key = await keys.IssueOrReuseKeyAsync(U);
         var (session, _) = await keys.IssueSessionAsync(U);
         (await keys.ResolveAsync(key, true)).ShouldBe(U);
 
-        UserGate.Usable = false; // 模拟停用/锁定/已删
+        UserGate.Usable = false;
 
         var hb = await Should.ThrowAsync<GatewayException>(() => keys.ResolveAsync(key, true));
         hb.Status.ShouldBe(401);
@@ -378,7 +351,7 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
         (await Should.ThrowAsync<GatewayException>(() => keys.ResolveAsync(session, true))).Status.ShouldBe(401);
         UserGate.Calls.ShouldBeGreaterThanOrEqualTo(2, "hb- 与 hbs- 命中后都必须过身份状态门");
 
-        UserGate.Usable = true; // 恢复（如管理员重新启用）
+        UserGate.Usable = true;
         (await keys.ResolveAsync(key, true)).ShouldBe(U);
     }
 
@@ -427,7 +400,6 @@ public class TokenGatewayTests(PgFixture pg) : GatewayTestBase(pg)
     {
         await NewWallet().CreditAsync(U, 777, "t-" + Guid.NewGuid());
         var key = await NewKeys().IssueOrReuseKeyAsync(U);
-        // 模拟进程重启：全新实例，只靠库
         (await NewWallet().ViewAsync(U)).Balance.ShouldBe(777);
         (await NewKeys().ResolveAsync(key, false)).ShouldBe(U);
     }

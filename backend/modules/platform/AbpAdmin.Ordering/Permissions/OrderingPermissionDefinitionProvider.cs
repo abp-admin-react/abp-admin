@@ -4,10 +4,6 @@ using Volo.Abp.Localization;
 
 namespace AbpAdmin.Ordering.Permissions;
 
-/// <summary>
-/// 订单模块权限定义：不往框架 AbpAdminPermissionDefinitionProvider 里加业务权限，
-/// 显示名随模块本地化资源走（同 Biz.Template 纪律）。
-/// </summary>
 public class OrderingPermissionDefinitionProvider : PermissionDefinitionProvider
 {
     public override void Define(IPermissionDefinitionContext context)
