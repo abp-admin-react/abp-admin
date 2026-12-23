@@ -1,25 +1,17 @@
-import { message, notification } from 'antd';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAccessToken, getAccessTokenSnapshot } from './abp/oidc';
 import { getAbpHeaders } from './abp/tenant';
 import {
+  bindRequestFeedback,
   errorConfig,
   isNotFound,
   RequestSessionContextChangedError,
-  setNotificationInstance,
 } from './requestErrorConfig';
 
 const mockHistoryReplace = vi.hoisted(() => vi.fn());
 
-vi.mock('antd', () => ({
-  message: {
-    warning: vi.fn(),
-    error: vi.fn(),
-  },
-  notification: {
-    error: vi.fn(),
-  },
-}));
+const message = { error: vi.fn() };
+const notification = { error: vi.fn() };
 
 vi.mock('@umijs/max', () => ({
   getIntl: vi.fn(() => ({
@@ -41,16 +33,14 @@ vi.mock('./abp/tenant', () => ({
 }));
 
 describe('requestErrorConfig', () => {
-  // biome-ignore lint/style/noNonNullAssertion: config handlers are always defined
-  const errorThrower = errorConfig.errorConfig!.errorThrower!;
-  // biome-ignore lint/style/noNonNullAssertion: config handlers are always defined
-  const errorHandler = errorConfig.errorConfig!.errorHandler!;
+  const { errorThrower, errorHandler } = errorConfig.errorConfig;
 
+  let unbind: () => void;
   beforeEach(() => {
     vi.clearAllMocks();
-    // 桥接实例是模块级状态：不重置会串场（上一用例注入的实例会劫持后续断言目标）
-    setNotificationInstance(null);
+    unbind = bindRequestFeedback({ message, notification });
   });
+  afterEach(() => unbind());
 
   describe('errorThrower', () => {
     it('should throw BizError with ABP error payload when success is false', () => {
@@ -113,12 +103,16 @@ describe('requestErrorConfig', () => {
     });
 
     it('交给表单处理已识别的账号错误，未处理的仍有全局提示', () => {
-      const validationErrors = [{ message: '邮箱已被占用', members: ['email'] }];
+      const validationErrors = [
+        { message: '邮箱已被占用', members: ['email'] },
+      ];
       const onValidationErrors = vi.fn().mockReturnValueOnce(true);
       const error = Object.assign(new Error('Bad Request'), {
         response: {
           status: 400,
-          data: { error: { code: 'Client:ValidationFailed', validationErrors } },
+          data: {
+            error: { code: 'Client:ValidationFailed', validationErrors },
+          },
         },
       });
 
@@ -169,6 +163,50 @@ describe('requestErrorConfig', () => {
       expect(notification.error).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['another-account', null, 'user'],
+      ['initial-account', 'other-tenant', 'tenant'],
+      ['initial-account', null, undefined],
+      [undefined, null, undefined],
+    ] as const)(
+      '已发送角色请求的 401 按当前主体和租户处理 %s %s',
+      async (userId, tenantId, changed) => {
+        const options = {
+          expectedUserId: 'initial-account',
+          expectedTenantId: null,
+        };
+        const unauthorized = Object.assign(new Error('Unauthorized'), {
+          config: options,
+          response: { status: 401 },
+        });
+        vi.mocked(getAccessTokenSnapshot).mockResolvedValueOnce(
+          userId ? { userId, token: 'test-token' } : undefined,
+        );
+        vi.mocked(getAbpHeaders).mockReturnValueOnce(
+          tenantId ? { __tenant: tenantId } : {},
+        );
+        const pair = errorConfig.responseInterceptors?.[1];
+        if (!Array.isArray(pair) || !pair[1])
+          throw new Error('缺少 401 会话拦截器');
+        const result = pair[1](unauthorized);
+        await expect(result).rejects.toBeInstanceOf(Error);
+        const failure = await result.catch((error: Error) => error);
+        if (changed) {
+          expect(failure).toEqual(
+            new RequestSessionContextChangedError(changed),
+          );
+          expect(() => errorHandler(failure, options)).toThrow(failure);
+          expect(mockHistoryReplace).not.toHaveBeenCalled();
+        } else {
+          expect(failure).toBe(unauthorized);
+          errorHandler(failure, options);
+          expect(mockHistoryReplace).toHaveBeenCalledWith(
+            '/user/login?retry=1',
+          );
+        }
+      },
+    );
+
     it.each([403, 500])('角色权限请求的 %i 由编辑器展示', (status) => {
       const error = Object.assign(new Error('Request failed'), {
         response: { status },
@@ -182,6 +220,22 @@ describe('requestErrorConfig', () => {
       expect(notification.error).not.toHaveBeenCalled();
     });
 
+    it('角色与菜单保存绑定会话后仍展示服务端拒绝原因', () => {
+      const error = Object.assign(new Error('Request failed'), {
+        response: {
+          status: 409,
+          data: { error: { message: '请先解除部门绑定' } },
+        },
+      });
+      errorHandler(error, {
+        expectedUserId: 'initial-account',
+        showRequestError: true,
+      });
+      expect(notification.error).toHaveBeenCalled();
+      expect(
+        JSON.stringify(vi.mocked(notification.error).mock.calls),
+      ).toContain('请先解除部门绑定');
+    });
     it('should show ABP error message on 403', () => {
       const error: any = new Error('Forbidden');
       error.response = {
@@ -283,7 +337,6 @@ describe('requestErrorConfig', () => {
       errorHandler(error, {});
 
       expect(notification.error).toHaveBeenCalledWith({
-        // antd 6：notification 的 message 键已更名 title（源文件随之迁移，测试对齐）
         title: 'HTTP 500',
         description: '服务器内部错误',
       });
@@ -295,47 +348,47 @@ describe('requestErrorConfig', () => {
       error.response = { status: 404, data: {} };
 
       errorHandler(error, {});
+      errorHandler(error, {
+        expectedUserId: 'operator',
+        showRequestError: true,
+      });
 
-      // 404 是业务语义（数据不存在/端点未覆盖），页面层自行 catch 降级——全局层零反馈
       expect(notification.error).not.toHaveBeenCalled();
       expect(message.error).not.toHaveBeenCalled();
     });
 
-    it('should prefer the injected notification instance over the static one', () => {
-      // app.tsx 的 NotificationInstanceBridge 在挂载后注入 App 上下文里的实例；
-      // 注入后静态 notification（每弹一条打两条弃用警告）不得再被触达
-      const injected = { error: vi.fn() };
-      setNotificationInstance(injected as unknown as typeof notification);
-
-      const error: any = new Error('Server Error');
-      error.response = {
-        status: 500,
-        data: { error: { message: '服务器内部错误' } },
+    it('更新 App 实例后，旧实例的清理不会解绑新实例', () => {
+      const current = {
+        message: { error: vi.fn() },
+        notification: { error: vi.fn() },
       };
-
-      errorHandler(error, {});
-
-      expect(injected.error).toHaveBeenCalledWith({
-        title: 'HTTP 500',
-        description: '服务器内部错误',
-      });
-      expect(notification.error).not.toHaveBeenCalled();
+      const detach = bindRequestFeedback(current);
+      unbind();
+      try {
+        errorHandler(new Error('网络错误'), {});
+        errorHandler(
+          Object.assign(new Error('服务异常'), { response: { status: 500 } }),
+          {},
+        );
+        expect(current.message.error).toHaveBeenCalledExactlyOnceWith(
+          '网络错误',
+        );
+        expect(current.notification.error).toHaveBeenCalledExactlyOnceWith({
+          title: 'HTTP 500',
+          description: '服务异常',
+        });
+        expect(message.error).not.toHaveBeenCalled();
+        expect(notification.error).not.toHaveBeenCalled();
+      } finally {
+        detach();
+      }
     });
 
-    it('should fall back to the static notification when the instance is reset to null', () => {
-      setNotificationInstance({
-        error: vi.fn(),
-      } as unknown as typeof notification);
-      setNotificationInstance(null);
-
-      const error: any = new Error('Server Error');
-      error.response = { status: 500, data: {} };
-
-      errorHandler(error, {});
-
-      expect(notification.error).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'HTTP 500' }),
-      );
+    it('卸载后的迟到错误不会使用旧实例或在新会话重放', () => {
+      unbind();
+      errorHandler(new Error('旧会话错误'), {});
+      unbind = bindRequestFeedback({ message, notification });
+      expect(message.error).not.toHaveBeenCalled();
     });
 
     it('should show offline message when navigator is offline', () => {
@@ -367,8 +420,6 @@ describe('requestErrorConfig', () => {
   });
 
   describe('requestInterceptors', () => {
-    // The interceptor is registered as a plain function (not a tuple),
-    // so narrow the union type to a callable for the test.
     const interceptor = errorConfig.requestInterceptors?.[0] as (config: {
       url?: string;
       method?: string;
@@ -389,7 +440,6 @@ describe('requestErrorConfig', () => {
       expect(result.url).toBe('https://api.example.com/users');
       expect(result.headers.Authorization).toBe('Bearer token-1');
       expect(result.headers['x-tenant']).toBe('tenant-1');
-      // SPA 语言单源：每请求经 Accept-Language 传给后端（zh-CN 映射 zh-Hans）
       expect(result.headers['Accept-Language']).toBe('zh-Hans');
     });
 
@@ -461,8 +511,6 @@ describe('requestErrorConfig', () => {
 });
 
 describe('isNotFound', () => {
-  // 404 全局静默的配套判别器：页面层靠它区分「未配置/不存在」与「读失败」——
-  // 形态漂移（如 umi 错误结构变化）会让 dataScope 一类分流静默误判
 
   it('识别 response.status 为 404 的错误', () => {
     const error = Object.assign(new Error('HTTP 404'), {

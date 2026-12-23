@@ -38,7 +38,6 @@ export default {
     'ProComponents 是基于 Ant Design 的高抽象模板组件，以一个组件就是一个页面为开发理念。',
   'pages.404.subTitle': '抱歉，您访问的页面不存在。',
   'pages.404.buttonText': '返回首页',
-  // ===== 文件管理页（pages/files，只追加不改既有键） =====
   'pages.files.rootDir': '根目录',
   'pages.files.currentLocation': '当前位置：{name}',
   'pages.files.tree.title': '目录',

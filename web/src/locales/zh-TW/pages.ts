@@ -29,7 +29,6 @@ export default {
   'pages.welcome.alertMessage': '更快更強的重型組件，已經發布。',
   'pages.404.subTitle': '抱歉，您訪問的頁面不存在。',
   'pages.404.buttonText': '返回首頁',
-  // ===== 檔案管理頁（pages/files，只追加不改既有鍵） =====
   'pages.files.rootDir': '根目錄',
   'pages.files.currentLocation': '目前位置：{name}',
   'pages.files.tree.title': '目錄',

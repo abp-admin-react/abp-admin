@@ -39,7 +39,6 @@ export default {
     'ProComponents provides higher-abstraction template components on top of Ant Design, with one-component-one-page philosophy.',
   'pages.404.subTitle': 'Sorry, the page you visited does not exist.',
   'pages.404.buttonText': 'Back Home',
-  // ===== File management page (pages/files, append-only) =====
   'pages.files.rootDir': 'Root directory',
   'pages.files.currentLocation': 'Current location: {name}',
   'pages.files.tree.title': 'Directories',

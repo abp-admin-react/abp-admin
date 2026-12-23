@@ -1,10 +1,3 @@
-/**
- * 登录后顶栏用的运行信息。
- *
- * 后端版本：GET /api/app/runtime-info（宿主程序集 InformationalVersion，改 backend/common.props 的 Version）。
- * 前端版本：当前页面打进包的 web/package.json，不是 C# 版本。
- * 服务器时钟：Unix 毫秒 + 操作系统 UTC 偏移走时，不转成浏览器时区。
- */
 import { request } from '@umijs/max';
 import { formatCompactUtcOffset, parseUtcOffsetMinutes } from '@/utils/time';
 
@@ -34,7 +27,6 @@ export function formatWebVersion(
   return short ? `${base}（${short}）` : base;
 }
 
-/** 当前页面包的版本。define 进包的是 web/package.json，不是后端程序集。 */
 export function readWebVersion(): string {
   let version: string | undefined;
   try {
@@ -54,7 +46,6 @@ export function readWebVersion(): string {
   return formatWebVersion(version, commit);
 }
 
-/** 顶栏显示简短 UTC 偏移，悬停显示服务器时区详情。 */
 export function formatServerZoneLabel(
   info: Pick<
     RuntimeInfoDto,

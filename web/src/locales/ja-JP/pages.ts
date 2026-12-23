@@ -31,7 +31,6 @@ export default {
   'pages.404.subTitle':
     '申し訳ありませんが、アクセスしたページは存在しません。',
   'pages.404.buttonText': 'ホームに戻る',
-  // ===== ファイル管理ページ（pages/files、追加のみ） =====
   'pages.files.rootDir': 'ルートディレクトリ',
   'pages.files.currentLocation': '現在の場所：{name}',
   'pages.files.tree.title': 'ディレクトリ',

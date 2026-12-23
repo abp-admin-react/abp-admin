@@ -1,9 +1,3 @@
-/**
- * 路由级错误边界：区分「代码异常」与「ChunkLoadError（发版后旧 chunk 404）」。
- *
- * - Chunk 类错误提示用户刷新；普通错误展示可复制信息 + 回首页。
- * - 文案走 i18n；不要在这里吞掉错误却不打日志——开发态依赖 React 默认 overlay。
- */
 import { getIntl } from '@umijs/max';
 import { Button, Card, Result } from 'antd';
 import React from 'react';
@@ -94,7 +88,7 @@ export default class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
   ErrorBoundaryState
 > {
-  state: ErrorBoundaryState = {
+  override state: ErrorBoundaryState = {
     hasError: false,
     error: null,
     isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -105,12 +99,12 @@ export default class ErrorBoundary extends React.Component<
     return { hasError: true, error };
   }
 
-  componentDidMount() {
+  override componentDidMount() {
     window.addEventListener('online', this.handleOnline);
     window.addEventListener('offline', this.handleOffline);
   }
 
-  componentWillUnmount() {
+  override componentWillUnmount() {
     window.removeEventListener('online', this.handleOnline);
     window.removeEventListener('offline', this.handleOffline);
   }
@@ -130,14 +124,11 @@ export default class ErrorBoundary extends React.Component<
     this.setState({ isOnline: false });
   };
 
-  componentDidCatch(error: Error, info: React.ErrorInfo) {
+  override componentDidCatch(error: Error, info: React.ErrorInfo) {
     console.error('[ErrorBoundary]', error, info.componentStack);
   }
 
   handleRetry = () => {
-    // Incrementing retryCount changes the key on the children fragment,
-    // forcing React to unmount and remount all lazy components.
-    // This causes React.lazy to re-execute import() for the failed chunk.
     this.setState((prev) => ({
       hasError: false,
       error: null,
@@ -149,7 +140,7 @@ export default class ErrorBoundary extends React.Component<
     window.location.reload();
   };
 
-  render() {
+  override render() {
     if (!this.state.hasError || !this.state.error) {
       return (
         <React.Fragment key={this.state.retryCount}>

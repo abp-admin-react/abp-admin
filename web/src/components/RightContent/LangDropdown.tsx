@@ -1,7 +1,6 @@
 import { CheckOutlined, GlobalOutlined } from '@ant-design/icons';
 import { getAllLocales, getLocale, setLocale } from '@umijs/max';
-import type { MenuProps } from 'antd';
-import { Button } from 'antd';
+import { type MenuProps, Button } from 'antd';
 import { useMemo } from 'react';
 import HeaderDropdown from '../HeaderDropdown';
 import useHeaderActionStyles from './style';
@@ -22,8 +21,6 @@ const onLangClick: MenuProps['onClick'] = ({ key }) => {
   if (key.startsWith('lang-')) {
     const locale = key.replace('lang-', '');
     setLocale(locale, false);
-    // 同步 ABP culture cookie：后端 Razor 页（登录页）与 API 的 cookie provider
-    // 都读它，不写的话后端永远停在旧语言（cookie 优先级高于 Accept-Language 头）。
     syncCultureCookie(locale);
   }
 };

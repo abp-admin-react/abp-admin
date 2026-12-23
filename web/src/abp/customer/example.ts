@@ -1,8 +1,3 @@
-/**
- * Biz.Template 客户入口手写函数（/api/client/biz-template/projects）。
- * DTO 仅在本文件定义；传输与错误处理只使用 createCustomerRequest 类型。
- * 后端返回项目数组，没有分页包装，也不下发 isActive。
- */
 import type { CustomerRequestFn, CustomerRequestOptions } from './request';
 
 export type ClientBizProjectDto = {

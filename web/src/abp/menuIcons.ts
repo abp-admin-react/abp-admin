@@ -42,10 +42,8 @@ import {
   WalletOutlined,
   WechatOutlined,
 } from '@ant-design/icons';
-import type { ReactNode } from 'react';
-import { createElement } from 'react';
+import { type ReactNode, createElement } from 'react';
 
-/** 服务端菜单和编辑器共用的 Ant Design 图标名称。 */
 const menuIcons: Record<string, ReactNode> = {
   smile: createElement(SmileOutlined),
   appstore: createElement(AppstoreOutlined),
@@ -93,12 +91,9 @@ const menuIcons: Record<string, ReactNode> = {
 
 export const menuIconNames = Object.keys(menuIcons);
 
-/** 后端 icon 字符串转 ProLayout 菜单项可用的 ReactNode；未知名称返回 undefined（不显示图标）。 */
 export function toMenuIcon(icon?: string | null): ReactNode | undefined {
   if (!icon) {
     return undefined;
   }
   return menuIcons[icon];
 }
-
-export { menuIcons };

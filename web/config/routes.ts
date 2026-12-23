@@ -1,8 +1,6 @@
 import type { ModulePageEntries } from '../src/abp/moduleEntry';
 
-/** 页面路由、访问权限和历史地址跳转。运行时侧栏分组由 /api/app/my-menu 提供。 */
 export default [
-  // 根路径先匹配工作台跳转，避免落到空路径的权限分组。
   {
     path: '/',
     layout: false,
@@ -119,6 +117,13 @@ export default [
             component: './identity/sessions',
           },
         ],
+      },
+      {
+        path: '/administration/members',
+        name: 'members',
+        icon: 'contacts',
+        access: 'canViewMembers',
+        component: './members',
       },
       {
         path: '/administration/webhooks',
@@ -287,7 +292,6 @@ export default [
     ],
   },
   {
-    // 业务数据范围扩展配置与 Biz.Template 示例。
     path: '/biz-template/data-scope',
     name: 'biz-template-data-scope',
     icon: 'apartment',
@@ -295,7 +299,6 @@ export default [
     component: './biz-template/data-scope',
   },
   {
-    // 基础财务层 A1–A7（定稿 §5 / §6）；权限码对齐 FinancePermissions
     path: '/finance',
     name: 'finance',
     icon: 'accountBook',
@@ -358,7 +361,10 @@ export default [
         access: 'canViewFinanceConfiguration',
         hideInMenu: true,
         routes: [
-          { path: '/finance/configuration', component: './finance/overview/legacy-configuration' },
+          {
+            path: '/finance/configuration',
+            component: './finance/overview/legacy-configuration',
+          },
           {
             path: '/finance/accounts',
             name: 'finance-accounts',
@@ -388,7 +394,6 @@ export default [
     ],
   },
   {
-    // 路由保留已有页面地址，侧栏按业务用途分组。
     path: '',
     name: 'collection',
     icon: 'payCircle',
@@ -407,7 +412,8 @@ export default [
       },
       {
         path: '/collection/order-settings',
-        component: './workspace/legacy-route', hideInMenu: true,
+        component: './workspace/legacy-route',
+        hideInMenu: true,
       },
       {
         path: '/operations/payments',
@@ -421,7 +427,11 @@ export default [
         } satisfies ModulePageEntries,
         component: './payments',
       },
-      { path: '/administration/payments', component: './workspace/legacy-route', hideInMenu: true },
+      {
+        path: '/administration/payments',
+        component: './workspace/legacy-route',
+        hideInMenu: true,
+      },
       {
         path: '/collection/member-funds',
         name: 'collection-member-funds',
@@ -443,7 +453,8 @@ export default [
       },
       {
         path: '/collection/settings',
-        component: './workspace/legacy-route', hideInMenu: true,
+        component: './workspace/legacy-route',
+        hideInMenu: true,
       },
     ],
   },
@@ -460,19 +471,31 @@ export default [
         component: './collection/operations',
         moduleEntries: {
           '': [
-            { access: 'canViewDepositRecords', to: '/operations/payments?view=deposits' },
+            {
+              access: 'canViewDepositRecords',
+              to: '/operations/payments?view=deposits',
+            },
             { access: 'canAdminWithdrawals', to: '/collection/withdrawals' },
             { access: 'canViewWeb3Operations' },
           ],
           '?settings=network': [
             { access: 'canAdminNetwork' },
-            { access: 'canConfigureCollectionNetwork', to: '/web3/operations?settings=chain-rules' },
-            { access: 'canAdminWithdrawals', to: '/collection/withdrawals?settings=withdraw' },
+            {
+              access: 'canConfigureCollectionNetwork',
+              to: '/web3/operations?settings=chain-rules',
+            },
+            {
+              access: 'canAdminWithdrawals',
+              to: '/collection/withdrawals?settings=withdraw',
+            },
           ],
           '?settings=chain-rules': 'canConfigureCollectionNetwork',
           '?settings=deposit': [
             { access: 'canConfigureCollectionNetwork' },
-            { access: 'canAdminWithdrawals', to: '/collection/withdrawals?settings=withdraw' },
+            {
+              access: 'canAdminWithdrawals',
+              to: '/collection/withdrawals?settings=withdraw',
+            },
           ],
         } satisfies ModulePageEntries,
       },
@@ -494,22 +517,49 @@ export default [
       },
       {
         path: '/collection/dashboard',
-        component: './workspace/legacy-route', hideInMenu: true,
+        component: './workspace/legacy-route',
+        hideInMenu: true,
       },
       {
         path: '/collection/deposits',
-        component: './workspace/legacy-route', hideInMenu: true,
+        component: './workspace/legacy-route',
+        hideInMenu: true,
       },
-      { path: '/collection/sweeps', component: './workspace/legacy-route', hideInMenu: true },
-      { path: '/collection/vault', component: './workspace/legacy-route', hideInMenu: true },
+      {
+        path: '/collection/sweeps',
+        component: './workspace/legacy-route',
+        hideInMenu: true,
+      },
+      {
+        path: '/collection/vault',
+        component: './workspace/legacy-route',
+        hideInMenu: true,
+      },
       {
         path: '/collection/hot-wallet',
-        component: './workspace/legacy-route', hideInMenu: true,
+        component: './workspace/legacy-route',
+        hideInMenu: true,
       },
-      { path: '/web3/configuration', component: './workspace/legacy-route', hideInMenu: true },
-      { path: '/web3/settings', component: './workspace/legacy-route', hideInMenu: true },
-      { path: '/collection/network', component: './workspace/legacy-route', hideInMenu: true },
-      { path: '/collection/wallets', component: './workspace/legacy-route', hideInMenu: true },
+      {
+        path: '/web3/configuration',
+        component: './workspace/legacy-route',
+        hideInMenu: true,
+      },
+      {
+        path: '/web3/settings',
+        component: './workspace/legacy-route',
+        hideInMenu: true,
+      },
+      {
+        path: '/collection/network',
+        component: './workspace/legacy-route',
+        hideInMenu: true,
+      },
+      {
+        path: '/collection/wallets',
+        component: './workspace/legacy-route',
+        hideInMenu: true,
+      },
     ],
   },
   {
@@ -520,14 +570,38 @@ export default [
     hideInMenu: true,
   },
   { path: '/alipay', component: './workspace/legacy-route', hideInMenu: true },
-  { path: '/alipay/payments', component: './workspace/legacy-route', hideInMenu: true },
-  { path: '/alipay/settings', component: './workspace/legacy-route', hideInMenu: true },
+  {
+    path: '/alipay/payments',
+    component: './workspace/legacy-route',
+    hideInMenu: true,
+  },
+  {
+    path: '/alipay/settings',
+    component: './workspace/legacy-route',
+    hideInMenu: true,
+  },
   { path: '/wechat', component: './workspace/legacy-route', hideInMenu: true },
-  { path: '/wechat/payments', component: './workspace/legacy-route', hideInMenu: true },
-  { path: '/wechat/settings', component: './workspace/legacy-route', hideInMenu: true },
+  {
+    path: '/wechat/payments',
+    component: './workspace/legacy-route',
+    hideInMenu: true,
+  },
+  {
+    path: '/wechat/settings',
+    component: './workspace/legacy-route',
+    hideInMenu: true,
+  },
   { path: '/stripe', component: './workspace/legacy-route', hideInMenu: true },
-  { path: '/stripe/payments', component: './workspace/legacy-route', hideInMenu: true },
-  { path: '/stripe/settings', component: './workspace/legacy-route', hideInMenu: true },
+  {
+    path: '/stripe/payments',
+    component: './workspace/legacy-route',
+    hideInMenu: true,
+  },
+  {
+    path: '/stripe/settings',
+    component: './workspace/legacy-route',
+    hideInMenu: true,
+  },
   {
     path: '/account/center',
     name: 'account-center',
@@ -541,7 +615,6 @@ export default [
     component: './account/force-change-password',
   },
   {
-    // 历史路径兼容：旧菜单层级下的地址重定向到新层级
     path: '/saas/tenants',
     redirect: '/administration/saas/tenants',
   },
@@ -619,7 +692,8 @@ export default [
   },
   {
     path: '/settings',
-    component: './workspace/legacy-route', hideInMenu: true,
+    component: './workspace/legacy-route',
+    hideInMenu: true,
   },
   {
     path: '/background-jobs',
@@ -647,7 +721,8 @@ export default [
   },
   {
     path: '/payments',
-    component: './workspace/legacy-route', hideInMenu: true,
+    component: './workspace/legacy-route',
+    hideInMenu: true,
   },
   ...(process.env.NODE_ENV === 'production'
     ? []

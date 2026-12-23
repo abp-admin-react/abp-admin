@@ -53,11 +53,22 @@ vi.mock('@/abp/collectionAdmin', () => ({
   getCollectionPayments: mocks.getCollectionPayments,
 }));
 
-function show(access: OperationAccess, userId?: string) {
+const allPaths = new Set([
+  '/collection/orders',
+  '/operations/payments',
+  '/collection/withdrawals',
+  '/web3/operations',
+  '/finance/balance-adjustments',
+]);
+function show(access: OperationAccess, userId?: string, paths = allPaths) {
   const client = new QueryClient();
   const element = (id = userId) => (
     <QueryClientProvider client={client}>
-      <OperationsOverview access={access} userId={id} />
+      <OperationsOverview
+        access={access}
+        queryKey={id ? ['workbench', 'host', id] : undefined}
+        paths={paths}
+      />
     </QueryClientProvider>
   );
   const view = render(element());
@@ -230,10 +241,7 @@ describe('工作台业务运营', () => {
     const tasks = within(screen.getByRole('region', { name: '待处理' }));
     const expected = [
       [/待审核提现.*12/, '/collection/withdrawals?status=Pending'],
-      [
-        /打款失败.*3/,
-        '/collection/withdrawals?status=BroadcastFailed',
-      ],
+      [/打款失败.*3/, '/collection/withdrawals?status=BroadcastFailed'],
       [/待审批调账.*9/, '/finance/balance-adjustments?status=Pending'],
       [/归集失败.*7/, '/web3/operations?view=sweeps&status=Failed'],
       [/有异常的订单.*6/, '/collection/orders?view=all&hasAnomaly=true'],
@@ -255,7 +263,21 @@ describe('工作台业务运营', () => {
     expect(mocks.getMyOrders).not.toHaveBeenCalled();
   });
 
-  it('一项查询失败仍展示其他数据，一键刷新可恢复失败来源', async () => {
+  it('套餐未开放的业务不请求，全空时只保留状态，不重复提供工作标签刷新', async () => {
+    mocks.getMyOrders.mockResolvedValue({ items: [], totalCount: 0 });
+    show(
+      { canViewOrders: true, canViewCollectionPayments: true },
+      'person-1',
+      new Set(['/collection/orders']),
+    );
+    expect(await screen.findByText('暂无新增记录')).toBeVisible();
+    expect(screen.queryByRole('region', { name: '最新动态' })).toBeNull();
+    expect(screen.queryByRole('link', { name: '查看我的订单' })).toBeNull();
+    expect(mocks.getCollectionPayments).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /刷新|重试/ })).toBeNull();
+  });
+
+  it('一项查询失败仍展示其他数据，仅重试失败来源，成功后收起入口', async () => {
     mocks.getMyOrders.mockResolvedValue({
       items: [sampleOrder],
       totalCount: 1,
@@ -266,10 +288,12 @@ describe('工作台业务运营', () => {
     show({ canViewOrders: true, canViewCollectionPayments: true }, 'person-1');
     expect(await screen.findByText('暂时无法读取收款的最新记录')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'ORDER-1' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /刷新业务数据/ }));
+    fireEvent.click(screen.getByRole('button', { name: '重试业务数据' }));
     expect(await screen.findByRole('link', { name: 'PAYMENT-1' })).toBeTruthy();
     expect(screen.queryByText('暂时无法读取收款的最新记录')).toBeNull();
-    expect(mocks.getMyOrders).toHaveBeenCalledTimes(2);
+    expect(mocks.getMyOrders).toHaveBeenCalledOnce();
+    expect(mocks.getCollectionPayments).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: /刷新|重试/ })).toBeNull();
   });
 
   it('无运营授权或未登录时不查询，对换账号读取独立缓存', async () => {

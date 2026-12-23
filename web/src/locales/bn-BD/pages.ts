@@ -29,7 +29,6 @@ export default {
   'pages.welcome.alertMessage': 'দ্রুত এবং শক্তিশালী ভারী শুল্ক উপাদান প্রকাশ করা হয়েছে।',
   'pages.404.subTitle': 'দুঃখিত, আপনি যে পৃষ্ঠাটি দেখতে চান তা বিদ্যমান নেই।',
   'pages.404.buttonText': 'প্রধান পাতায় ফিরে যান',
-  // ===== ফাইল ব্যবস্থাপনা পৃষ্ঠা (pages/files, শুধু সংযোজন) =====
   'pages.files.rootDir': 'রুট ডিরেক্টরি',
   'pages.files.currentLocation': 'বর্তমান অবস্থান: {name}',
   'pages.files.tree.title': 'ডিরেক্টরি',

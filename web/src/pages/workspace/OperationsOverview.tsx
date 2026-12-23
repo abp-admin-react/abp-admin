@@ -1,4 +1,4 @@
-import { ArrowRightOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ArrowRightOutlined } from '@ant-design/icons';
 import { useQueries } from '@tanstack/react-query';
 import { history, Link, useLocation } from '@umijs/max';
 import { Button, Skeleton, Tag } from 'antd';
@@ -166,28 +166,29 @@ function formattedTime(value: string) {
 
 export default function OperationsOverview({
   access,
-  userId,
-  tenantId,
+  paths,
+  queryKey,
 }: {
   access: OperationAccess;
-  userId?: string;
-  tenantId?: string;
+  paths: ReadonlySet<string>;
+  queryKey?: readonly unknown[];
 }) {
   const { cx, styles } = useStyles();
   const { pathname, search } = useLocation();
   const filter = new URLSearchParams(search).get('activity') ?? 'all';
-  const activitySources = userId ? recentSources(access) : [];
-  const todoSources = userId ? taskSources(access) : [];
+  const available = (path: string) => paths.has(path.split('?')[0]);
+  const activitySources = queryKey
+    ? recentSources(access).filter((source) => available(source.path))
+    : [];
+  const todoSources = queryKey
+    ? taskSources(access).filter((source) =>
+        source.alerts.every((alert) => available(alert.path)),
+      )
+    : [];
   const activityQueries = useQueries({
     queries: activitySources.map((source) => ({
       ...queryOptions,
-      queryKey: [
-        'workbench',
-        tenantId ?? 'host',
-        userId,
-        'activity',
-        source.key,
-      ],
+      queryKey: [...(queryKey ?? []), 'activity', source.key],
       queryFn: source.load,
       refetchOnMount:
         source.key === 'withdrawals' || source.key === 'deposits'
@@ -202,7 +203,7 @@ export default function OperationsOverview({
   const todoQueries = useQueries({
     queries: todoSources.map((source) => ({
       ...queryOptions,
-      queryKey: ['workbench', tenantId ?? 'host', userId, 'tasks', source.key],
+      queryKey: [...(queryKey ?? []), 'tasks', source.key],
       queryFn: source.load,
       refetchOnMount: source.key === 'withdrawals' ? ('always' as const) : true,
       refetchInterval:
@@ -241,7 +242,17 @@ export default function OperationsOverview({
       return count ? [{ label, path, count }] : [];
     }),
   );
-  const queries = [...activityQueries, ...todoQueries];
+  const failedQueries = [
+    ...activity.map(({ query }) => query),
+    ...todoQueries,
+  ].filter((query) => query.isError);
+  const showTasks = !!(pendingTasks.length || taskErrors.length || taskLoading);
+  const showActivity = !!(
+    records.length ||
+    activityErrors.length ||
+    activityLoading ||
+    activeFilter !== 'all'
+  );
 
   function setFilter(key: string) {
     const query = new URLSearchParams(search);
@@ -254,25 +265,30 @@ export default function OperationsOverview({
     <section className={styles.overview} aria-label="业务运营">
       <div className={styles.heading}>
         <h2 className={styles.title}>业务运营</h2>
-        <Button
-          size="small"
-          icon={<ReloadOutlined />}
-          loading={queries.some((query) => query.isFetching)}
-          onClick={() => {
-            for (const query of queries) void query.refetch();
-          }}
-        >
-          刷新业务数据
-        </Button>
+        {!showTasks && !showActivity && (
+          <span className={styles.secondary} role="status">
+            {[
+              todoSources.length ? '暂无待处理事项' : '',
+              activitySources.length ? '暂无新增记录' : '',
+            ]
+              .filter(Boolean)
+              .join('，')}
+          </span>
+        )}
+        {!!failedQueries.length && (
+          <Button
+            size="small"
+            loading={failedQueries.some((query) => query.isFetching)}
+            onClick={() => {
+              for (const query of failedQueries) void query.refetch();
+            }}
+          >
+            重试业务数据
+          </Button>
+        )}
       </div>
-      <div
-        className={
-          activitySources.length && todoSources.length
-            ? styles.columns
-            : undefined
-        }
-      >
-        {!!todoSources.length && (
+      <div className={showActivity && showTasks ? styles.columns : undefined}>
+        {showTasks && (
           <section
             className={cx(styles.panel, styles.tasksPanel)}
             aria-labelledby="workbench-tasks"
@@ -308,12 +324,9 @@ export default function OperationsOverview({
                 暂时无法读取{taskErrors.join('、')}的待处理事项
               </p>
             )}
-            {!pendingTasks.length && !taskLoading && !taskErrors.length && (
-              <p className={styles.secondary}>当前没有待处理事项</p>
-            )}
           </section>
         )}
-        {!!activitySources.length && (
+        {showActivity && (
           <section
             className={cx(styles.panel, styles.activityPanel)}
             aria-labelledby="workbench-latest"
@@ -390,11 +403,13 @@ export default function OperationsOverview({
               <p className={styles.secondary}>暂无新增记录</p>
             )}
             <div className={styles.links}>
-              {activity.map(({ source }) => (
-                <Link key={source.key} to={source.path}>
-                  查看{source.label}
-                </Link>
-              ))}
+              {activity
+                .filter(({ query }) => !!query.data?.length)
+                .map(({ source }) => (
+                  <Link key={source.key} to={source.path}>
+                    查看{source.label}
+                  </Link>
+                ))}
             </div>
           </section>
         )}

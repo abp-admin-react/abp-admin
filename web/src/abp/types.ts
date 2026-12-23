@@ -1,6 +1,11 @@
 import type { ModuleAvailability } from './moduleManagement';
 
-export type AbpCurrentUser = {
+export type PagedResult<T> = {
+  items: T[];
+  totalCount: number;
+};
+
+type AbpCurrentUser = {
   isAuthenticated?: boolean;
   id?: string | null;
   userName?: string | null;
@@ -18,6 +23,13 @@ export type AbpCurrentTenant = {
   id?: string | null;
   name?: string | null;
   isAvailable?: boolean;
+};
+
+export type CookieConsentConfig = {
+  isEnabled?: boolean;
+  cookiePolicyUrl?: string | null;
+  privacyPolicyUrl?: string | null;
+  expirationDays?: number;
 };
 
 export type AbpApplicationConfiguration = {
@@ -43,20 +55,13 @@ export type AbpApplicationConfiguration = {
       displayName?: string;
     };
   };
-  /** Cookie Consent 配置（后端 IApplicationConfigurationContributor 下发） */
-  cookieConsent?: {
-    isEnabled?: boolean;
-    cookiePolicyUrl?: string;
-    privacyPolicyUrl?: string;
-    expirationDays?: number;
-  };
-  /** 后端 IApplicationConfigurationContributor 下发的扩展属性 */
   extraProperties?: {
-    /** SignalR 开关（T3.2）：false 时前端不尝试连接，实时能力降级为轮询 */
+    cookieConsent?: CookieConsentConfig;
+    employeeSession?: { direct: boolean; isBuiltIn: boolean };
+    dataScopeVersion?: string;
     signalr?: {
       enabled?: boolean;
     };
-    /** 字典标签色白名单（T3.4，DataDictionaryTagTypes.All），唯一来源是后端 */
     dataDictionaryTagTypes?: string[];
     modules?: ModuleAvailability;
   };
@@ -76,13 +81,10 @@ export type TenantDto = {
   extraProperties?: Record<string, string | null>;
 };
 
-export type TenantListResult = {
-  items: TenantDto[];
-  totalCount: number;
-};
-
 export type CreateTenantInput = {
   name: string;
   adminEmailAddress: string;
   adminPassword: string;
+  editionId?: string | null;
+  packageId?: string | null;
 };

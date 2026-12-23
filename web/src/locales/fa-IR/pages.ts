@@ -30,7 +30,6 @@ export default {
   'pages.welcome.alertMessage': 'اجزای سنگین تر سریعتر و قوی تر آزاد شده اند.',
   'pages.404.subTitle': 'ببخشيد، صفحه اي که ديديد وجود نداره',
   'pages.404.buttonText': 'بازگشت به صفحه اصلی',
-  // ===== صفحه مدیریت فایل (pages/files، فقط افزودن) =====
   'pages.files.rootDir': 'پوشه ریشه',
   'pages.files.currentLocation': 'موقعیت فعلی: {name}',
   'pages.files.tree.title': 'پوشه‌ها',

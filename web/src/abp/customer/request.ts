@@ -1,15 +1,10 @@
-/**
- * 客户请求：transport → 解析/归一化 → 会话动作 → 展示责任 → 始终 reject CustomerError。
- * 不依赖 Umi/axios/antd/react。管理 skip 与客户 skip 语义分离。
- */
-import type {
-  CustomerError,
-  CustomerErrorDisplay,
-  CustomerLocalMessages,
-  PublicErrorCatalogSnapshot,
-} from './errors';
 import {
+  type CustomerError,
+  type CustomerErrorDisplay,
+  type CustomerLocalMessages,
+  type PublicErrorCatalogSnapshot,
   isCustomerError,
+  isRecord,
   normalizeCustomerError,
   publicErrorCatalog,
 } from './errors';
@@ -25,7 +20,6 @@ export type CustomerAuthAdapter = {
     headers: Record<string, string>,
     snapshot: CustomerAuthSnapshot,
   ): void;
-  /** true 表示已恢复；不自动重放原请求。 */
   recoverFromUnauthorized(snapshot: CustomerAuthSnapshot): Promise<boolean>;
 };
 
@@ -64,7 +58,6 @@ export type CustomerRequestOptions = {
   params?: Record<string, unknown>;
   data?: unknown;
   display?: CustomerErrorDisplay;
-  /** 仅映射 display=none，不能绕过归一化，也不能把失败变成成功。 */
   skipErrorHandler?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -82,21 +75,6 @@ export type CustomerRequestFn = <T>(
   url: string,
   options?: CustomerRequestOptions,
 ) => Promise<T>;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function isAbpErrorEnvelope(body: unknown): boolean {
-  return isRecord(body) && isRecord(body.error);
-}
-
-function isClientFailureShape(body: unknown): boolean {
-  if (!isRecord(body) || isRecord(body.error) || Array.isArray(body.items)) {
-    return false;
-  }
-  return typeof body.code === 'string' && typeof body.message === 'string';
-}
 
 function appendQuery(url: string, params?: Record<string, unknown>): string {
   if (!params) {
@@ -174,7 +152,6 @@ export function createCustomerRequest(
     ) {
       return inFlightRecovery.promise;
     }
-    // 同一代会话共用恢复结果；恢复器失败也继续用这次 HTTP 401 生成的 CustomerError 通知调用方。
     const promise = (async () => {
       const latest = options.auth.getSnapshot();
       if (latest.sessionGeneration !== snapshot.sessionGeneration) {
@@ -236,27 +213,22 @@ export function createCustomerRequest(
       };
     }
 
-    const status = transportResult.status;
-    const asResultItem =
-      status !== undefined &&
-      status >= 200 &&
-      status < 300 &&
-      isClientFailureShape(transportResult.body) &&
-      !isAbpErrorEnvelope(transportResult.body);
-
-    if (
-      status !== undefined &&
-      status >= 200 &&
-      status < 300 &&
-      !isAbpErrorEnvelope(transportResult.body) &&
-      !asResultItem
-    ) {
-      return transportResult.body as T;
+    const { status, body } = transportResult;
+    let asResultItem = false;
+    if (status !== undefined && status >= 200 && status < 300) {
+      if (!isRecord(body)) return body as T;
+      if (!isRecord(body.error)) {
+        asResultItem =
+          !Array.isArray(body.items) &&
+          typeof body.code === 'string' &&
+          typeof body.message === 'string';
+        if (!asResultItem) return body as T;
+      }
     }
 
     const error = normalizeCustomerError({
       status,
-      body: transportResult.body,
+      body,
       headers: transportResult.headers,
       catalog,
       localMessages: options.messages,
@@ -268,7 +240,7 @@ export function createCustomerRequest(
       asResultItem,
     });
 
-    if (status === 401 && !asResultItem) {
+    if (status === 401) {
       await recoverUnauthorized(snapshot);
     }
 

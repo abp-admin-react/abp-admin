@@ -1,12 +1,6 @@
-/**
- * 顶栏 Host 标签左侧：后端版本、前端版本、服务器时间、本机时间。
- * 登录页 layout: false，不经过这组顶栏，看不到它。
- *
- * 服务器时间按拉取瞬间 + 本机经过毫秒走，每分钟对一次；失败不改用浏览器时间。
- * 本机时间按浏览器 IANA 时区单独一行，和服务器时间上下对齐。
- */
 import { createStyles } from 'antd-style';
-import React, { useEffect, useRef, useState } from 'react';
+import type React from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   formatServerZoneLabel,
   getRuntimeInfo,
@@ -28,9 +22,32 @@ const useStyles = createStyles(({ token, css }) => ({
     font-size: ${token.fontSizeSM}px;
     line-height: 1.3;
     cursor: default;
+
+    @media (min-width: 992px) and (max-width: 1279px) {
+      display: inline-grid;
+      grid-auto-flow: column;
+      grid-template-rows: auto auto;
+      row-gap: 2px;
+
+      > [aria-hidden] {
+        display: none;
+      }
+    }
+
+    @media (max-width: 991px) {
+      display: none;
+    }
+  `,
+  version: css`
+    @media (max-width: 1279px) {
+      max-inline-size: 12em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   `,
   times: css`
     display: grid;
+    grid-row: span 2;
     grid-template-columns: auto auto;
     column-gap: 8px;
     row-gap: 2px;
@@ -94,9 +111,13 @@ const RuntimeStatus: React.FC = () => {
       data-testid="runtime-status"
       title={zone?.title}
     >
-      <span>后端 {apiVersion}</span>
+      <span className={styles.version} title={apiVersion}>
+        后端 {apiVersion}
+      </span>
       <span aria-hidden="true">·</span>
-      <span>前端 {webVersion}</span>
+      <span className={styles.version} title={webVersion}>
+        前端 {webVersion}
+      </span>
       <span className={styles.times}>
         <span>服务器时间</span>
         <span>{timeText}</span>

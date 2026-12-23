@@ -41,6 +41,7 @@
 
 :root {
   color-scheme: light dark;
+  scroll-padding-block-end: var(--abp-cookie-banner-height, 0px);
 }
 
 html,
@@ -91,6 +92,44 @@ body,
 }
 .ant-pro-sider.ant-layout-sider.ant-pro-sider-fixed {
   left: unset;
+  padding-block-end: var(--abp-cookie-banner-height, 0px);
+}
+body .ant-pro-setting-drawer-handle {
+  display: none;
+}
+
+.admin-account-name,
+.admin-tenant-name {
+  display: block;
+  max-width: 10em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 1279px) {
+  /* 外部约束：ProLayout 内联保留旧的最小宽度。修改风险：运行信息换行或收起后若不覆盖，账号菜单会被挤出视口。 */
+  .ant-pro-global-header-right-content {
+    min-width: max-content !important;
+  }
+}
+
+@media (max-width: 575px) {
+  .ant-pro-global-header .ant-pro-global-header-header-actions-avatar {
+    padding-inline: 0;
+  }
+
+  .admin-account-name {
+    max-width: clamp(46px, calc(100vw - 308px), 116px);
+  }
+
+  .admin-tenant-name {
+    max-width: 13vw;
+  }
+}
+
+.ant-pro-sider a[aria-current='page'] {
+  font-weight: 600;
 }
 
 .ant-pro-sider-collapsed .ant-pro-sider-link span:not([role='img']) {
@@ -101,43 +140,72 @@ canvas {
   display: block;
 }
 
-/* 装饰性重置。Safari 可能因此去掉列表语义；Biome 禁止给 ul 再写 role=list。 */
+/* 外部约束：Safari 可能因 list-style: none 隐去列表语义。修改风险：改动该规则可能使读屏软件无法识别列表。 */
 ul,
 ol {
   list-style: none;
 }
 
-@media (max-width: 768px) {
-  .ant-table {
-    width: 100%;
-    overflow-x: auto;
-    &-thead > tr,
-    &-tbody > tr {
-      > th,
-      > td {
-        white-space: pre;
-        > span {
-          display: block;
-        }
-      }
-    }
+main #app-main {
+  padding-block-end: var(--abp-cookie-banner-height, 0px);
+}
+
+main.ant-pro-layout-content:has(#app-main .admin-workspace) {
+  padding: 0;
+}
+
+@supports (scrollbar-gutter: stable) {
+  html:has(#app-main .admin-workspace) {
+    scrollbar-gutter: stable;
+
+    body { width: 100%; }
   }
 }
 
-/* ===== 页头密度优化 =====
- * 面包屑末层即页面标题（放大为原 heading-title 样式）。
- * 只藏 title/subtitle 文字，保留 heading-extra（如「订单规则」、收款配置、A3 新建调账）。
- * 页头宽度 < 768 时 Pro PageHeader 会加 compact，breadcrumb 与 heading 上下叠放；
- * 标题藏掉后 extra 仍单独占一行，所有带右侧操作的页面顶部都会空出一块。
- * 用 grid 把 extra 提到与面包屑同一行，不再为右侧操作单独留一行。
- * 上下仍保留页头常规留白（16px），避免标题贴住顶栏。无 extra 时整行 heading 隐藏。
- * display/padding/margin 用 !important：Pro PageContainer css-in-js 带 hash 类，普通选择器压不过。 */
+.admin-directory {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: clamp(245px, 27%, 320px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+
+  > * { min-width: 0; }
+  .directory-switch { display: none; }
+}
+
+// 外部约束：Less 在嵌套容器查询中会丢失父选择器。修改风险：将此查询移回父规则内会误改其他 ProCard。
+@container (max-width: 820px) {
+  .admin-directory {
+    > * { grid-column: 1 / -1; }
+    > [data-inactive='true'] { display: none; }
+    .directory-switch { display: inline-flex; margin-bottom: 8px; }
+    .ant-pro-card-header { flex-wrap: wrap; gap: 8px; }
+    .ant-pro-card-title { white-space: normal; overflow-wrap: anywhere; }
+  }
+}
+
+.admin-table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+  margin-block-end: 12px;
+
+  > * { max-width: 100%; }
+  &:empty { display: none; }
+}
+
 .ant-pro-page-container .ant-pro-page-container-warp-page-header.ant-page-header {
   display: grid !important;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 16px;
   padding-block: 16px !important;
+}
+.admin-workspace .ant-pro-page-container-warp-page-header:not(:has(.admin-page-title)) {
+  .ant-page-header-breadcrumb:has(li:only-child > span:empty) { display: none; }
 }
 .ant-pro-page-container
   .ant-pro-page-container-warp-page-header.ant-page-header-has-footer {
@@ -186,9 +254,6 @@ ol {
   grid-column: 1 / -1;
 }
 
-/* 末项 = 页面标题（放大为 heading 字号）。只击中末项直接子 span（.ant-breadcrumb-link）：
- * 财务页该 span 内嵌 Space 包文字+问号，问号字号/颜色由 FinanceHelpIcon 内联样式独立决定，
- * 不应被后代 span 选择器连带放大（旧写法曾为此叠一条死补偿规则，已一并移除）。 */
 .ant-pro-page-container-warp-page-header
   .ant-breadcrumb-item:last-child
   > span {
@@ -198,9 +263,31 @@ ol {
   color: var(--ant-color-text-heading, rgba(0, 0, 0, 0.88));
 }
 
-/* 末项放大成标题后与 14px 前项默认 flex 对齐会底边参差（差约 6px）；
- * 按文字基线对齐（CJK 无下降部，基线≈字形底边），末项文字/分隔符/前项视觉底边一致。
- * 财务页末项内的问号与文字仍由 Space align="end" 内部底对齐。 */
 .ant-pro-page-container-warp-page-header .ant-breadcrumb ol {
   align-items: baseline;
+}
+
+.admin-page-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+
+  .ant-btn {
+    color: var(--ant-color-text-secondary);
+    font-size: 16px;
+    min-width: 24px;
+    min-height: 24px;
+  }
+}
+
+.user-with-id {
+  display: inline-flex;
+  align-items: center;
+  max-inline-size: min(100%, 11em);
+  vertical-align: middle;
+
+  .ant-typography-copy {
+    min-inline-size: 24px;
+    min-block-size: 24px;
+  }
 }

@@ -26,24 +26,3 @@ export function describeMenuItem(
           : legacyLocaleKey,
   };
 }
-
-const pinnedTemplateKeys = ['financial-management', 'administration', 'system'];
-
-export function usesPinnedSidebar(settings?: {
-  layout?: string;
-  splitMenus?: boolean;
-}) {
-  return settings?.layout !== 'top' && !settings?.splitMenus;
-}
-
-export function splitPinnedMenuItems<
-  T extends {
-    templateKey?: string | null;
-    children?: readonly unknown[];
-  },
->(items: readonly T[]) {
-  const pinned = pinnedTemplateKeys.flatMap((key) =>
-    items.filter((item) => item.templateKey === key && item.children?.length),
-  );
-  return { pinned, regular: items.filter((item) => !pinned.includes(item)) };
-}

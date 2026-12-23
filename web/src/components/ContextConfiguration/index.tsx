@@ -1,6 +1,7 @@
 import { PageContainer } from '@ant-design/pro-components';
 import { Link, useLocation } from '@umijs/max';
 import type { ReactNode } from 'react';
+import { pageBreadcrumb } from '@/components/PageHelp';
 
 export function useConfigurationLocation() {
   const { pathname, search } = useLocation();
@@ -33,18 +34,20 @@ export function ConfigurationLink({
 export function ConfigurationPage({
   parent,
   title,
+  help,
   returnTo,
   children,
 }: {
   parent: string;
   title: string;
+  help: ReactNode;
   returnTo?: string;
   children: ReactNode;
 }) {
   return (
     <PageContainer
       title={title}
-      breadcrumb={{ items: [{ title: parent }, { title }] }}
+      breadcrumb={pageBreadcrumb(parent, title, help)}
       extra={
         returnTo ? (
           <ConfigurationLink to={returnTo}>返回{parent}</ConfigurationLink>

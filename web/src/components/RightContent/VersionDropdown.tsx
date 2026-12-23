@@ -1,6 +1,5 @@
 import { ForkOutlined } from '@ant-design/icons';
-import type { MenuProps } from 'antd';
-import { Button } from 'antd';
+import { type MenuProps, Button } from 'antd';
 import HeaderDropdown from '../HeaderDropdown';
 import useHeaderActionStyles from './style';
 

@@ -1,0 +1,84 @@
+.admin-workspace.ant-tabs {
+  min-inline-size: 0;
+
+  > .workspace-bar {
+    margin-block: 10px 0;
+    margin-inline: clamp(16px, 3.3vw, 40px);
+
+    .workspace-help {
+      color: var(--ant-color-text-secondary);
+      display: inline-flex;
+      vertical-align: middle;
+    }
+
+    .workspace-refresh {
+      color: var(--ant-color-primary);
+      font-size: 14px;
+    }
+
+    .workspace-help .ant-btn {
+      min-inline-size: 28px;
+      min-block-size: 28px;
+      font-size: 16px;
+    }
+
+    @media (max-width: 575px) {
+      margin-inline: 8px;
+
+      .workspace-close-others {
+        display: none;
+      }
+    }
+
+    .workspace-tab {
+      --workspace-action-size: 24px;
+
+      min-block-size: 34px;
+      padding-inline: 8px 4px;
+      padding-block: 4px;
+
+      &,
+      [role='tab'] {
+        transition-property: color, background-color, border-color;
+      }
+
+      &:first-child {
+        padding-inline-end: 8px;
+      }
+
+      [role='tab'][aria-selected='false'] {
+        padding-inline: calc(var(--workspace-action-size) / 2 + 1px);
+      }
+
+      &.ant-tabs-tab-active {
+        border-block-start: 2px solid currentColor;
+        border-block-start-color: var(--ant-color-primary);
+        padding-block-start: 3px;
+      }
+    }
+
+    .workspace-close,
+    .workspace-refresh {
+      min-inline-size: var(--workspace-action-size);
+      min-block-size: var(--workspace-action-size);
+      margin-inline-start: 2px;
+    }
+
+    @media (pointer: coarse) {
+      .workspace-tab {
+        --workspace-action-size: 44px;
+      }
+
+      .workspace-help .ant-btn {
+        min-inline-size: 44px;
+        min-block-size: 44px;
+      }
+    }
+  }
+
+  @media (forced-colors: active) {
+    .workspace-tab [aria-selected='true'] {
+      text-decoration: underline;
+    }
+  }
+}

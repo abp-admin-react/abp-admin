@@ -2,27 +2,124 @@ import { describe, expect, it } from 'vitest';
 import access from './access';
 
 describe('access', () => {
+  const employee = { employeeSession: { direct: true, isBuiltIn: false } };
+  const employeePolicies = {
+    'AbpIdentity.Users': true,
+    'AbpIdentity.Users.Update': true,
+    'AbpAdmin.Identity.Users.ManageAccess': true,
+  };
+  const memberPolicies = {
+    'AbpAdmin.Members': true,
+    'AbpAdmin.Members.ManageStatus': true,
+    'AbpAdmin.Members.Unlink': true,
+  };
+
+  it.each([
+    [true, false, false, true],
+    [true, true, false, false],
+    [true, false, true, false],
+    [true, true, true, false],
+    [false, true, true, false],
+  ])(
+    '员工查询 %s、联系方式 %s、安全信息 %s、编辑 %s 分别按有效授权判断',
+    (users, contact, security, update) => {
+      const grantedPolicies = {
+        'AbpIdentity.Users': users,
+        'AbpAdmin.Identity.Users.ViewContact': contact,
+        'AbpAdmin.Identity.Users.ViewSecurity': security,
+        'AbpIdentity.Users.Update': update,
+      };
+      expect(access({ grantedPolicies })).toMatchObject({
+        canManageUsers: users,
+        canViewEmployeeContact: users && contact,
+        canViewEmployeeSecurity: users && security,
+        canUpdateUsers: update,
+      });
+    },
+  );
+
+  it('员工准入管理和会员管理分别授权', () => {
+    expect(
+      access({ currentUser: employee, grantedPolicies: employeePolicies }),
+    ).toMatchObject({
+      canManageEmployeeAccess: true,
+      canViewMembers: false,
+      canChangeMemberStatus: false,
+      canUnlinkMember: false,
+    });
+    expect(
+      access({ currentUser: employee, grantedPolicies: memberPolicies }),
+    ).toMatchObject({
+      canManageEmployeeAccess: false,
+      canViewMembers: true,
+      canChangeMemberStatus: true,
+      canUnlinkMember: false,
+    });
+    expect(
+      access({
+        currentUser: employee,
+        grantedPolicies: { ...memberPolicies, ...employeePolicies },
+      }),
+    ).toMatchObject({
+      canManageEmployeeAccess: true,
+      canChangeMemberStatus: true,
+      canUnlinkMember: true,
+    });
+  });
+
+  it.each([undefined, { direct: false, isBuiltIn: true }])(
+    '非本人会话保留获准的查询，隐藏敏感操作',
+    (employeeSession) => {
+      const permissions = access({
+        currentUser: { employeeSession },
+        grantedPolicies: { ...employeePolicies, ...memberPolicies },
+      });
+      expect(permissions).toMatchObject({
+        canViewMembers: true,
+        canManageEmployeeAccess: false,
+        canChangeMemberStatus: false,
+        canUnlinkMember: false,
+      });
+    },
+  );
+
+  it('只有建档或只有管理准入的操作员不能直接开通员工', () => {
+    const permissions = access({
+      currentUser: employee,
+      grantedPolicies: {
+        'AbpIdentity.Users.Create': true,
+        'AbpAdmin.Identity.Users.ManageAccess': true,
+      },
+    });
+    expect(permissions.canCreateUsers).toBe(true);
+    expect(permissions.canManageEmployeeAccess).toBe(false);
+  });
   it.each([
     ['AbpAdmin.Collection.Payments.View', true, false, false],
     ['AbpAdmin.Collection.Collections', true, true, false],
     ['AbpAdmin.Collection.Network.Admin', true, true, true],
     ['AbpAdmin.Collection.WithdrawAdmin', false, false, true],
     ['SettingUi.ShowSettingPage', true, false, true],
-  ])('资金工作区沿用各类记录独立授权：%s', (permission, receipts, deposits, withdrawals) => {
-    const grantedPolicies = { [permission]: true };
-    expect(access({ grantedPolicies })).toMatchObject({
-      canOpenPaymentWorkspace: receipts,
-      canViewDepositRecords: deposits,
-      canOpenWithdrawalWorkspace: withdrawals,
-      canViewTrade: true,
-    });
-    expect(access({ grantedPolicies, currentTenant: { isAvailable: true } })).toMatchObject({
-      canOpenPaymentWorkspace: false,
-      canViewDepositRecords: false,
-      canOpenWithdrawalWorkspace: false,
-      canViewTrade: false,
-    });
-  });
+  ])(
+    '资金工作区沿用各类记录独立授权：%s',
+    (permission, receipts, deposits, withdrawals) => {
+      const grantedPolicies = { [permission]: true };
+      expect(access({ grantedPolicies })).toMatchObject({
+        canOpenPaymentWorkspace: receipts,
+        canViewDepositRecords: deposits,
+        canOpenWithdrawalWorkspace: withdrawals,
+        canViewTrade: true,
+      });
+      expect(
+        access({ grantedPolicies, currentTenant: { isAvailable: true } }),
+      ).toMatchObject({
+        canOpenPaymentWorkspace: false,
+        canViewDepositRecords: false,
+        canOpenWithdrawalWorkspace: false,
+        canViewTrade: false,
+      });
+    },
+  );
   it('平台只读授权允许独立页面，写入动作分别由服务端子权限控制', () => {
     const grantedPolicies = {
       'AbpTenantManagement.Tenants': true,
@@ -46,19 +143,27 @@ describe('access', () => {
       canManageTextTemplates: true,
       canUpdateTextTemplates: false,
     });
-    expect(access({
-      grantedPolicies: {
-        ...grantedPolicies,
-        'AbpTenantManagement.Tenants.Update': true,
-        'AbpAdmin.Editions.Update': true,
-        'AbpAdmin.Languages.Update': true,
-      },
-      currentTenant: { isAvailable: true },
-    })).toMatchObject({ canUpdateTenants: false, canUpdateEditions: false, canUpdateLanguages: true });
+    expect(
+      access({
+        grantedPolicies: {
+          ...grantedPolicies,
+          'AbpTenantManagement.Tenants.Update': true,
+          'AbpAdmin.Editions.Update': true,
+          'AbpAdmin.Languages.Update': true,
+        },
+        currentTenant: { isAvailable: true },
+      }),
+    ).toMatchObject({
+      canUpdateTenants: false,
+      canUpdateEditions: false,
+      canUpdateLanguages: true,
+    });
   });
 
   it('Webhook 发送记录权限独立进入页面', () => {
-    expect(access({ grantedPolicies: { 'AbpAdmin.Webhooks.SendRecords': true } })).toMatchObject({
+    expect(
+      access({ grantedPolicies: { 'AbpAdmin.Webhooks.SendRecords': true } }),
+    ).toMatchObject({
       canOpenWebhookWorkspace: true,
       canManageWebhooks: false,
       canManageWebhookSendRecords: true,
@@ -66,7 +171,9 @@ describe('access', () => {
   });
 
   it('仅调账审批可进入凭证工作区，但不加载凭证接口', () => {
-    expect(access({ grantedPolicies: { 'Finance.Adjust.Approve': true } })).toMatchObject({
+    expect(
+      access({ grantedPolicies: { 'Finance.Adjust.Approve': true } }),
+    ).toMatchObject({
       canViewFinance: true,
       canOpenFinanceVouchersWorkspace: true,
       canViewFinanceManualAdjusts: true,
@@ -200,64 +307,20 @@ describe('access', () => {
     ).toBe(false);
   });
 
-  it('should return canAdmin true when user has AbpIdentity.Users policy', () => {
-    const initialState = {
-      currentUser: {
-        userid: '1',
-        name: 'Admin User',
-        avatar: 'https://example.com/avatar.png',
-        access: 'admin' as const,
-      },
-      grantedPolicies: { 'AbpIdentity.Users': true },
-    };
-
-    const result = access(initialState);
-
-    expect(result.canAdmin).toBe(true);
+  it('查看用户列表不代表可以管理角色或授予权限', () => {
+    const result = access({ grantedPolicies: { 'AbpIdentity.Users': true } });
+    expect(result.canManageUsers).toBe(true);
+    expect(result.canManageRoles).toBe(false);
+    expect(result.canManageUserPermissions).toBe(false);
+    expect(result.canManageUserRoles).toBe(false);
   });
 
-  it('should return canAdmin false when user has non-admin access', () => {
-    const initialState = {
-      currentUser: {
-        userid: '2',
-        name: 'Regular User',
-        avatar: 'https://example.com/avatar.png',
-        access: 'user' as const,
-      },
-    };
-
-    const result = access(initialState);
-
-    expect(result.canAdmin).toBe(false);
-  });
-
-  it('should return canAdmin false when user access is undefined', () => {
-    const initialState = {
-      currentUser: {
-        userid: '3',
-        name: 'Guest User',
-        avatar: 'https://example.com/avatar.png',
-      },
-    };
-
-    const result = access(initialState);
-
-    expect(result.canAdmin).toBe(false);
-  });
-
-  it('should return canAdmin false when currentUser is undefined', () => {
-    const initialState = {
-      currentUser: undefined,
-    };
-
-    const result = access(initialState);
-
-    expect(result.canAdmin).toBeFalsy();
-  });
-
-  it('should return canAdmin false when initialState is undefined', () => {
-    const result = access(undefined);
-
-    expect(result.canAdmin).toBeFalsy();
+  it('缺少授权时不按角色名称推断页面权限', () => {
+    expect(
+      access({
+        currentUser: { userid: '1', name: 'operator', roles: ['admin'] },
+      }).canManageUsers,
+    ).toBe(false);
+    expect(access(undefined).canManageUsers).toBe(false);
   });
 });

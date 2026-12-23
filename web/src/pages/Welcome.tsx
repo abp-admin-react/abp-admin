@@ -1,25 +1,26 @@
 import {
   ApartmentOutlined,
   ArrowRightOutlined,
+  BankOutlined,
   CalendarOutlined,
+  ContactsOutlined,
   DesktopOutlined,
+  FileSearchOutlined,
   MenuOutlined,
   SettingOutlined,
   TeamOutlined,
   UserOutlined,
   UserSwitchOutlined,
 } from '@ant-design/icons';
-import {
-  type MenuDataItem,
-  PageContainer,
-  RouteContext,
-} from '@ant-design/pro-components';
+import { PageContainer } from '@ant-design/pro-components';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useAccess, useModel } from '@umijs/max';
 import { Button, Skeleton } from 'antd';
 import { createStyles } from 'antd-style';
-import { useContext } from 'react';
 import { getAuditLogErrorRate } from '@/abp/proModules';
+import { PageHelp } from '@/components/PageHelp';
+import { useMenuPaths } from '@/hooks/useMenuPaths';
+import { workbenchQueryKey } from '@/queryClient';
 import OperationsOverview from './workspace/OperationsOverview';
 
 const auditLogPath = '/administration/audit-logs';
@@ -206,28 +207,17 @@ const useStyles = createStyles(({ css, token }) => ({
   `,
 }));
 
-function collectMenuPaths(items: MenuDataItem[], paths = new Set<string>()) {
-  for (const item of items) {
-    if (item.hideInMenu) continue;
-    if (item.path) paths.add(item.path);
-    if (item.children) collectMenuPaths(item.children, paths);
-  }
-  return paths;
-}
-
 export default function WorkbenchPage() {
   const access = useAccess();
   const { initialState } = useModel('@@initialState');
-  const { menuData } = useContext(RouteContext);
+  const paths = useMenuPaths();
   const { styles, cx } = useStyles();
   const user = initialState?.currentUser;
   const tenant = initialState?.currentTenant;
-  // 沿用侧栏当前菜单树，再按页面权限筛选，避免首页额外请求菜单。
-  const paths = collectMenuPaths(menuData ?? []);
-  const shortcuts = [
+  const entries = [
     {
-      title: '用户',
-      detail: '管理登录账号',
+      title: '员工账号',
+      detail: '管理后台准入和岗位角色',
       path: '/administration/identity/users',
       Icon: TeamOutlined,
       allowed: access.canManageUsers,
@@ -245,6 +235,27 @@ export default function WorkbenchPage() {
       path: '/administration/identity/organization-units',
       Icon: ApartmentOutlined,
       allowed: access.canManageOrganizationUnits,
+    },
+    {
+      title: '租户',
+      detail: '开通租户与维护版本期限',
+      path: '/administration/saas/tenants',
+      Icon: BankOutlined,
+      allowed: access.canManageTenants,
+    },
+    {
+      title: '会员管理',
+      detail: '查询会员和关联状态',
+      path: '/administration/members',
+      Icon: ContactsOutlined,
+      allowed: access.canViewMembers,
+    },
+    {
+      title: '会计凭证',
+      detail: '查询凭证和分录',
+      path: '/finance/vouchers',
+      Icon: FileSearchOutlined,
+      allowed: access.canViewFinanceVouchers,
     },
     {
       title: '后台菜单管理',
@@ -267,11 +278,14 @@ export default function WorkbenchPage() {
       Icon: DesktopOutlined,
       allowed: access.canViewServerMonitor,
     },
-  ].filter(({ allowed, path }) => allowed && paths.has(path));
+  ];
+  const shortcuts = entries.filter(
+    (entry) => entry.allowed && paths.has(entry.path),
+  );
   const canViewAudit = access.canManageAuditLogs && paths.has(auditLogPath);
-  // 审计统计按租户和账号缓存，且仅在卡片可见时请求。
+  const queryKey = workbenchQueryKey(initialState);
   const audit = useQuery({
-    queryKey: ['workbench-audit', tenant?.id ?? 'host', user?.userid],
+    queryKey: [...queryKey, 'audit'],
     queryFn: getAuditLogErrorRate,
     enabled: canViewAudit && !!user?.userid,
     staleTime: 60_000,
@@ -283,13 +297,18 @@ export default function WorkbenchPage() {
       <div className={styles.workbench}>
         <header className={styles.intro}>
           <div>
-            <h1 className={styles.title}>工作台</h1>
+            <div className="admin-page-title">
+              <h1 className={styles.title}>工作台</h1>
+              <PageHelp>
+                查看当前工作区的常用入口和待处理事项。这里仅显示你有权访问的内容。
+              </PageHelp>
+            </div>
             <p className={styles.welcome}>
               你好，{user?.name || user?.userName || '用户'}
             </p>
             <div className={styles.context}>
               <span className={styles.workspace}>
-                {tenant?.isAvailable ? tenant.name : '平台管理'}
+                {tenant?.isAvailable ? `租户 · ${tenant.name}` : '平台工作区'}
               </span>
               <span>
                 <CalendarOutlined aria-hidden="true" />{' '}
@@ -297,125 +316,133 @@ export default function WorkbenchPage() {
               </span>
             </div>
           </div>
-          <Link
-            to="/account/center"
-            className={cx(styles.inlineLink, styles.accountLink)}
-          >
-            <UserOutlined aria-hidden="true" /> 个人中心
-            <ArrowRightOutlined aria-hidden="true" />
-          </Link>
+          {!shortcuts.length && (
+            <Link
+              to="/account/center"
+              className={cx(styles.inlineLink, styles.accountLink)}
+            >
+              <UserOutlined aria-hidden="true" /> 个人中心
+              <ArrowRightOutlined aria-hidden="true" />
+            </Link>
+          )}
         </header>
 
+        {(shortcuts.length > 0 || canViewAudit) && (
+          <div
+            className={
+              canViewAudit && shortcuts.length ? styles.columns : undefined
+            }
+          >
+            {shortcuts.length > 0 && (
+              <section
+                className={styles.panel}
+                aria-labelledby="workbench-shortcuts"
+              >
+                <div className={styles.panelHeader}>
+                  <h2 className={styles.sectionTitle} id="workbench-shortcuts">
+                    我的快捷入口
+                  </h2>
+                </div>
+                <ul className={styles.shortcutGrid}>
+                  {shortcuts.map(({ path, title, detail, Icon }) => (
+                    <li key={path}>
+                      <Link
+                        to={path}
+                        className={styles.shortcut}
+                        aria-label={title}
+                      >
+                        <span>
+                          <span className={styles.shortcutIcon}>
+                            <Icon aria-hidden="true" />
+                          </span>
+                          <span className={styles.shortcutTitle}>{title}</span>
+                          <span className={styles.secondary}>{detail}</span>
+                        </span>
+                        <ArrowRightOutlined
+                          className={styles.secondary}
+                          aria-hidden="true"
+                        />
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {canViewAudit && (
+              <section
+                className={styles.panel}
+                aria-labelledby="workbench-audit"
+              >
+                <div className={styles.panelHeader}>
+                  <h2 className={styles.sectionTitle} id="workbench-audit">
+                    审计概况
+                  </h2>
+                  <span className={styles.secondary}>最近 7 天</span>
+                </div>
+                {audit.isPending ? (
+                  <div
+                    className={styles.status}
+                    role="status"
+                    aria-label="正在加载审计统计"
+                  >
+                    <Skeleton active title={false} paragraph={{ rows: 2 }} />
+                  </div>
+                ) : audit.isError ? (
+                  <div className={styles.status}>
+                    <p className={styles.secondary} role="status">
+                      暂时无法读取审计统计
+                    </p>
+                    <Button
+                      type="link"
+                      size="small"
+                      loading={audit.isFetching}
+                      onClick={() => void audit.refetch()}
+                    >
+                      重试
+                    </Button>
+                  </div>
+                ) : audit.data.totalCount === 0 ? (
+                  <p className={cx(styles.secondary, styles.status)}>
+                    暂无审计记录
+                  </p>
+                ) : (
+                  <>
+                    <dl className={styles.metrics}>
+                      <div>
+                        <dt className={styles.secondary}>审计记录</dt>
+                        <dd>{numberFormat.format(audit.data.totalCount)}</dd>
+                      </div>
+                      <div>
+                        <dt className={styles.secondary}>错误记录</dt>
+                        <dd>{numberFormat.format(audit.data.errorCount)}</dd>
+                      </div>
+                    </dl>
+                    <div className={styles.ratio}>
+                      <span className={styles.secondary}>
+                        错误率 {numberFormat.format(audit.data.errorRate)}%
+                      </span>
+                      <div className={styles.rail} aria-hidden="true">
+                        <div
+                          className={styles.railFill}
+                          style={{ width: `${audit.data.errorRate}%` }}
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+                <Link to={auditLogPath} className={styles.inlineLink}>
+                  查看审计日志 <ArrowRightOutlined aria-hidden="true" />
+                </Link>
+              </section>
+            )}
+          </div>
+        )}
         <OperationsOverview
           access={access}
-          userId={user?.userid}
-          tenantId={tenant?.id ?? undefined}
+          paths={paths}
+          queryKey={user?.userid ? queryKey : undefined}
         />
-
-        <div className={canViewAudit ? styles.columns : undefined}>
-          <section
-            className={styles.panel}
-            aria-labelledby="workbench-shortcuts"
-          >
-            <div className={styles.panelHeader}>
-              <h2 className={styles.sectionTitle} id="workbench-shortcuts">
-                平台与运维快捷入口
-              </h2>
-            </div>
-            {shortcuts.length ? (
-              <ul className={styles.shortcutGrid}>
-                {shortcuts.map(({ path, title, detail, Icon }) => (
-                  <li key={path}>
-                    <Link
-                      to={path}
-                      className={styles.shortcut}
-                      aria-label={title}
-                    >
-                      <span>
-                        <span className={styles.shortcutIcon}>
-                          <Icon aria-hidden="true" />
-                        </span>
-                        <span className={styles.shortcutTitle}>{title}</span>
-                        <span className={styles.secondary}>{detail}</span>
-                      </span>
-                      <ArrowRightOutlined
-                        className={styles.secondary}
-                        aria-hidden="true"
-                      />
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className={styles.secondary}>从左侧菜单进入已授权的功能。</p>
-            )}
-          </section>
-
-          {canViewAudit && (
-            <section className={styles.panel} aria-labelledby="workbench-audit">
-              <div className={styles.panelHeader}>
-                <h2 className={styles.sectionTitle} id="workbench-audit">
-                  审计概况
-                </h2>
-                <span className={styles.secondary}>最近 7 天</span>
-              </div>
-              {audit.isPending ? (
-                <div
-                  className={styles.status}
-                  role="status"
-                  aria-label="正在加载审计统计"
-                >
-                  <Skeleton active title={false} paragraph={{ rows: 2 }} />
-                </div>
-              ) : audit.isError ? (
-                <div className={styles.status}>
-                  <p className={styles.secondary} role="status">
-                    暂时无法读取审计统计
-                  </p>
-                  <Button
-                    type="link"
-                    size="small"
-                    loading={audit.isFetching}
-                    onClick={() => void audit.refetch()}
-                  >
-                    重试
-                  </Button>
-                </div>
-              ) : audit.data.totalCount === 0 ? (
-                <p className={cx(styles.secondary, styles.status)}>
-                  暂无审计记录
-                </p>
-              ) : (
-                <>
-                  <dl className={styles.metrics}>
-                    <div>
-                      <dt className={styles.secondary}>审计记录</dt>
-                      <dd>{numberFormat.format(audit.data.totalCount)}</dd>
-                    </div>
-                    <div>
-                      <dt className={styles.secondary}>错误记录</dt>
-                      <dd>{numberFormat.format(audit.data.errorCount)}</dd>
-                    </div>
-                  </dl>
-                  <div className={styles.ratio}>
-                    <span className={styles.secondary}>
-                      错误率 {numberFormat.format(audit.data.errorRate)}%
-                    </span>
-                    <div className={styles.rail} aria-hidden="true">
-                      <div
-                        className={styles.railFill}
-                        style={{ width: `${audit.data.errorRate}%` }}
-                      />
-                    </div>
-                  </div>
-                </>
-              )}
-              <Link to={auditLogPath} className={styles.inlineLink}>
-                查看审计日志 <ArrowRightOutlined aria-hidden="true" />
-              </Link>
-            </section>
-          )}
-        </div>
       </div>
     </PageContainer>
   );

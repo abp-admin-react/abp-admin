@@ -1,6 +1,14 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { App, Breadcrumb, ConfigProvider } from 'antd';
+import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Mock all heavy dependencies before importing app
 const mockReplace = vi.fn();
 const mockHistory = {
   location: {
@@ -18,7 +26,7 @@ const mockSyncTenantFromSubdomain = vi.fn();
 
 vi.mock('@umijs/max', () => ({
   history: mockHistory,
-  Link: ({ children }: any) => children,
+  NavLink: ({ children }: any) => children,
 }));
 
 vi.mock('@/abp/oidc', () => ({
@@ -54,9 +62,9 @@ vi.mock('@ant-design/pro-components', () => ({
 }));
 
 vi.mock('@ant-design/icons', () => {
-  // app.tsx（LinkOutlined）与动态菜单图标映射 src/abp/menuIcons.ts 都从这里取名
   const icons = [
     'LinkOutlined',
+    'QuestionCircleOutlined',
     'SmileOutlined',
     'AppstoreOutlined',
     'ClusterOutlined',
@@ -82,7 +90,6 @@ vi.mock('@ant-design/icons', () => {
     'DatabaseOutlined',
     'UserOutlined',
     'MenuOutlined',
-    // 菜单重排新增（menuIcons.ts 注册表扩充，测试 mock 同步名单）
     'DashboardOutlined',
     'ShoppingCartOutlined',
     'WalletOutlined',
@@ -104,17 +111,10 @@ vi.mock('@ant-design/icons', () => {
   return Object.fromEntries(icons.map((name) => [name, () => null]));
 });
 
-vi.mock('./requestErrorConfig', () => ({
-  errorConfig: {},
-  // app.tsx 的 NotificationInstanceBridge 会调用；mock 必须提供，否则首个渲染用例即挂
-  setNotificationInstance: vi.fn(),
-}));
-
 vi.mock('../config/defaultSettings', () => ({
   default: { navTheme: 'light' },
 }));
 
-/** 让 OIDC 会话与 ABP 应用配置都表现为“已登录的管理员” */
 function mockAuthenticatedUser() {
   mockGetUser.mockResolvedValue({ expired: false });
   mockGetApplicationConfiguration.mockResolvedValue({
@@ -131,6 +131,31 @@ function mockAuthenticatedUser() {
     setting: { values: {} },
   });
 }
+
+it('初始化和页面请求都使用 Umi 提供的 App，重复挂载不重放通知', async () => {
+  const { innerProvider, rootContainer, request } = await import('./app');
+  const handle = request.errorConfig?.errorHandler;
+  const serverError = Object.assign(new Error('初始化加载失败'), {
+    response: { status: 500 },
+  });
+  handle?.(serverError, {});
+  const { container } = render(
+    <StrictMode>
+      <ConfigProvider prefixCls="review">
+        {rootContainer(<App>{innerProvider(<span>页面内容</span>)}</App>)}
+      </ConfigProvider>
+    </StrictMode>,
+  );
+  expect(container.querySelectorAll('.review-app')).toHaveLength(1);
+  const first = await screen.findByText('初始化加载失败');
+  expect(first.closest('.review-notification-notice')).toBeTruthy();
+  expect(screen.getAllByText('初始化加载失败')).toHaveLength(1);
+  act(() => {
+    handle?.(new Error('请求失败提示'), {});
+  });
+  const message = await screen.findByText('请求失败提示');
+  expect(message.closest('.review-message-notice')).toBeTruthy();
+});
 
 it('refreshes the runtime menu request key after role permissions change', async () => {
   const { layout } = await import('./app');
@@ -155,6 +180,41 @@ it('refreshes the runtime menu request key after role permissions change', async
     layout({ ...model, initialState: { ...state, rolePermissionRevision: 1 } })
       .menu?.params,
   ).toMatchObject({ user: '1', tenant: 'tenant-1', rolePermissionRevision: 1 });
+});
+
+it('页头保留菜单标题和说明，不重复显示工作标签的父级目录，切页不沿用上一页说明', async () => {
+  const { layout } = await import('./app');
+  const { breadcrumbRender, breadcrumbProps } = layout({
+    initialState: {},
+    loading: false,
+    error: undefined,
+    refresh: async () => {},
+    setInitialState: async () => {},
+  });
+  if (typeof breadcrumbRender !== 'function') throw new Error('没有配置面包屑');
+  const { itemRender: _, ...props } = breadcrumbProps ?? {};
+  mockHistory.location.pathname = '/administration/features';
+  const view = render(
+    <Breadcrumb {...props} items={breadcrumbRender([{ title: '平台配额' }])} />,
+  );
+  expect(screen.getByRole('navigation', { name: '页面标题' })).toBeVisible();
+  expect(screen.queryByText('平台管理')).toBeNull();
+  expect(screen.getByText('平台配额')).toHaveAttribute('aria-current', 'page');
+  expect(screen.queryByText(/文件存储配额/)).toBeNull();
+  const featureHelp = screen.getByRole('button', { name: '页面说明' });
+  fireEvent.click(featureHelp);
+  await waitFor(() =>
+    expect(featureHelp).toHaveAccessibleDescription(/文件存储配额/),
+  );
+  mockHistory.location.pathname = '/administration/audit-logs/';
+  view.rerender(<Breadcrumb {...props} items={breadcrumbRender([])} />);
+  expect(screen.getByText('接口审计日志')).toBeVisible();
+  expect(screen.queryByText(/文件存储配额/)).toBeNull();
+  const auditHelp = screen.getByRole('button', { name: '页面说明' });
+  fireEvent.click(auditHelp);
+  await waitFor(() =>
+    expect(auditHelp).toHaveAccessibleDescription(/确认业务是否生效/),
+  );
 });
 
 describe('app getInitialState', () => {
@@ -185,7 +245,6 @@ describe('app getInitialState', () => {
       email: 'test@example.com',
       userName: 'tester',
       roles: ['admin'],
-      access: 'admin',
     });
     expect(state.grantedPolicies).toEqual({ 'AbpIdentity.Users': true });
     expect(state.settingDrawerOpen).toBe(false);
@@ -194,7 +253,6 @@ describe('app getInitialState', () => {
 
   it('should redirect to login when the session is missing', async () => {
     const { getInitialState } = await import('./app');
-    // 无有效 OIDC 会话 → fetchUserInfo 返回 undefined
     mockGetUser.mockResolvedValue(null);
 
     const state = await getInitialState();
@@ -332,7 +390,6 @@ describe('app getInitialState', () => {
       email: 'test@example.com',
       userName: 'tester',
       roles: ['admin'],
-      access: 'admin',
     });
   });
 });

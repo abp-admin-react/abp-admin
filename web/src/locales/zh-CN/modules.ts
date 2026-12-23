@@ -3,6 +3,8 @@ import type english from '../en-US/modules';
 export default {
   'pages.modules.title': '模块管理',
   'pages.modules.platform': '平台管理',
+  'pages.modules.help':
+    '查看模块的启用状态和依赖关系。启停前可先预览受影响的功能。',
   'pages.modules.name.Orders': '订单',
   'pages.modules.name.Collection': '收款',
   'pages.modules.name.Chain': '链上充提',

@@ -31,7 +31,6 @@ export default {
     'Componentes pesados mais rápidos e mais fortes foram lançados.',
   'pages.404.subTitle': 'Desculpe, a página que você visitou não existe. ',
   'pages.404.buttonText': 'Voltar à página inicial',
-  // ===== Página de arquivos (pages/files, somente acréscimos) =====
   'pages.files.rootDir': 'Diretório raiz',
   'pages.files.currentLocation': 'Local atual: {name}',
   'pages.files.tree.title': 'Diretórios',

@@ -1,6 +1,8 @@
 export default {
   'pages.modules.title': 'Module management',
   'pages.modules.platform': 'Platform administration',
+  'pages.modules.help':
+    'Check module status and dependencies. Preview which features will be affected before enabling or disabling a module.',
   'pages.modules.name.Orders': 'Orders',
   'pages.modules.name.Collection': 'Payments',
   'pages.modules.name.Chain': 'On-chain deposits and withdrawals',

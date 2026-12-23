@@ -1,62 +1,39 @@
-/**
- * Cookie 同意条。
- *
- * - 同意状态 cookie 名必须与后端 CookieConsentController.ConsentCookieName
- *   （`.AbpAdmin.CookieConsent`）一致，否则服务端永远看不到同意结果。
- * - 配置来自后端接口；关闭 isEnabled 时本组件不渲染。
- */
 import { request } from '@umijs/max';
 import { Button, Space, Typography } from 'antd';
-import React, { useEffect, useState } from 'react';
+import Cookies from 'js-cookie';
+import type React from 'react';
+import { useEffect, useState } from 'react';
+import { getApplicationConfiguration } from '@/abp/config';
+import type { CookieConsentConfig } from '@/abp/types';
 
-type CookieConsentConfig = {
-  isEnabled?: boolean;
-  cookiePolicyUrl?: string;
-  privacyPolicyUrl?: string;
-  expirationDays?: number;
-};
-
-/**
- * 接受状态 cookie 名。与后端唯一事实源
- * CookieConsentController.ConsentCookieName（.AbpAdmin.CookieConsent）保持一致，
- * 改名须两端同步，否则横幅会重新弹出。
- */
 const CONSENT_COOKIE_NAME = '.AbpAdmin.CookieConsent';
-
-/** 兜底有效期（天）。正常应取后端下发的 expirationDays，此值对齐 AbpAdminCookieConsentOptions.Expiration 默认 180 天。 */
 const FALLBACK_EXPIRATION_DAYS = 180;
 
-/**
- * Cookie Consent 横幅。
- *
- * 配置来源：后端 IApplicationConfigurationContributor 通过
- * /api/abp/application-configuration 下发的 extraProperties.cookieConsent 节点
- * （isEnabled / cookiePolicyUrl / privacyPolicyUrl / expirationDays）。
- *
- * 注意：本组件挂在 rootContainer（在 umi Provider 树之外），
- * 不能使用 useModel('@@initialState')，需自行拉取配置。
- *
- * 免责说明：本组件仅提供"接受 Cookie"的提示与记录能力，
- * 不构成法律合规意见。是否满足 GDPR/ePrivacy 要求取决于
- * 实际部署方对 Cookie 的使用方式与所在法域，请自行评估。
- */
+function reserveBannerSpace(banner: HTMLDivElement | null) {
+  if (!banner) return;
+  const style = document.documentElement.style;
+  const property = '--abp-cookie-banner-height';
+  const measure = () => {
+    style.setProperty(property, `${banner.getBoundingClientRect().height}px`);
+  };
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(banner, { box: 'border-box' });
+  return () => {
+    observer.disconnect();
+    style.removeProperty(property);
+  };
+}
+
 const CookieConsent: React.FC = () => {
   const [config, setConfig] = useState<CookieConsentConfig>();
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
-    // 已接受过（cookie 仍在有效期内）则不再拉取配置
     if (document.cookie.includes(`${CONSENT_COOKIE_NAME}=`)) {
       return;
     }
-    request<{ extraProperties?: { cookieConsent?: CookieConsentConfig } }>(
-      '/api/abp/application-configuration',
-      {
-        method: 'GET',
-        params: { includeLocalizationResources: false },
-        skipErrorHandler: true,
-      },
-    )
+    getApplicationConfiguration()
       .then((res) => setConfig(res?.extraProperties?.cookieConsent))
       .catch(() => setConfig(undefined));
   }, []);
@@ -67,20 +44,20 @@ const CookieConsent: React.FC = () => {
 
   const handleAccept = async () => {
     try {
-      // 后端写入 .AbpAdmin.CookieConsent cookie（HttpOnly=false, SameSite=Lax）
       await request('/api/app/cookie-consent/accept', { method: 'POST' });
     } catch {
-      // 即使接口失败也先隐藏横幅，cookie 由前端兜底写入
-      const days = config.expirationDays ?? FALLBACK_EXPIRATION_DAYS;
-      const expires = new Date(Date.now() + days * 86400000).toUTCString();
-      // biome-ignore lint/suspicious/noDocumentCookie: 接口失败时的前端兜底同意 cookie，属刻意直写
-      document.cookie = `${CONSENT_COOKIE_NAME}=accepted; expires=${expires}; path=/; samesite=lax`;
+      Cookies.set(CONSENT_COOKIE_NAME, 'accepted', {
+        expires: config.expirationDays ?? FALLBACK_EXPIRATION_DAYS,
+        path: '/',
+        sameSite: 'lax',
+      });
     }
     setDismissed(true);
   };
 
   return (
     <div
+      ref={reserveBannerSpace}
       style={{
         position: 'fixed',
         bottom: 0,

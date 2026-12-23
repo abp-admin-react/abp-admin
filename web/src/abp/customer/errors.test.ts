@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import {
-  type CustomerLocalMessages,
   createCustomerError,
   isCustomerError,
   normalizeCustomerError,
@@ -9,24 +8,9 @@ import {
   parseAbpErrorResponse,
   parseClientFailureResult,
   parseOAuthErrorResponse,
-  publicErrorCatalog,
+  publicErrorCatalog as catalog,
 } from './errors';
-
-const catalog = publicErrorCatalog;
-const localMessages: CustomerLocalMessages = {
-  authentication: 'local-authentication',
-  forbidden: 'local-forbidden',
-  validation: 'local-validation',
-  notFound: 'local-notFound',
-  rateLimited: 'local-rateLimited',
-  conflict: 'local-conflict',
-  business: 'local-business',
-  server: 'local-server',
-  network: 'local-network',
-  timeout: 'local-timeout',
-  cancelled: 'local-cancelled',
-  outcomeUnknown: 'local-outcomeUnknown',
-};
+import { localMessages } from './testMessages';
 
 function leakKeys(error: Error): string[] {
   return ['response', 'config', 'cause', 'raw', 'token', 'details'].filter(

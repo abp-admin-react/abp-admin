@@ -30,7 +30,6 @@ export default {
     'Komponen heavy-duty yang lebih cepat dan lebih kuat telah dirilis.',
   'pages.404.subTitle': 'Maaf, halaman yang Anda kunjungi tidak ada. ',
   'pages.404.buttonText': 'Kembali ke halaman utama',
-  // ===== Halaman berkas (pages/files, hanya penambahan) =====
   'pages.files.rootDir': 'Direktori root',
   'pages.files.currentLocation': 'Lokasi saat ini: {name}',
   'pages.files.tree.title': 'Direktori',

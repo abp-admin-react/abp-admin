@@ -1,7 +1,3 @@
-/**
- * 浏览器 fetch 传输：相对 URL、同源已登记前缀、凭据与重定向锁定。
- * 不存储 token；语言/租户/CSRF 由注入 getter 提供。
- */
 import type { CustomerTransport, CustomerTransportResult } from './request';
 
 export const CUSTOMER_TRANSPORT_REJECTED = 'CustomerTransportRejectedError';
@@ -139,29 +135,15 @@ export function assertSafeCustomerUrl(url: string, origin: string): URL {
   return parsed;
 }
 
-function headerName(
+function setDefaultHeader(
   headers: Record<string, string>,
   name: string,
-): string | undefined {
-  const needle = name.toLowerCase();
-  return Object.keys(headers).find((key) => key.toLowerCase() === needle);
-}
-
-function applyInjectedHeaders(
-  headers: Record<string, string>,
-  options: BrowserTransportOptions,
+  value: string | null | undefined,
 ): void {
-  const language = options.getLanguage?.();
-  if (language && !headerName(headers, 'Accept-Language')) {
-    headers['Accept-Language'] = language;
-  }
-  const tenantId = options.getTenantId?.();
-  if (tenantId && !headerName(headers, '__tenant')) {
-    headers.__tenant = tenantId;
-  }
-  const csrf = options.getCsrfToken?.();
-  if (csrf && !headerName(headers, 'RequestVerificationToken')) {
-    headers.RequestVerificationToken = csrf;
+  if (!value) return;
+  const needle = name.toLowerCase();
+  if (!Object.keys(headers).some((key) => key.toLowerCase() === needle)) {
+    headers[name] = value;
   }
 }
 
@@ -187,18 +169,17 @@ function serializeBody(
   if (typeof Blob !== 'undefined' && body instanceof Blob) {
     return body;
   }
-  if (!headerName(headers, 'Content-Type')) {
-    headers['Content-Type'] = 'application/json';
-  }
+  setDefaultHeader(headers, 'Content-Type', 'application/json');
   return JSON.stringify(body);
 }
 
-function collectHeaders(headers: Headers): Record<string, string> {
-  const result: Record<string, string> = {};
-  headers.forEach((value, key) => {
-    result[key] = value;
-  });
-  return result;
+function parseBody(text: string): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
 }
 
 function isAbortError(error: unknown): boolean {
@@ -242,7 +223,13 @@ export function createBrowserTransport(
     }
     const parsed = assertSafeCustomerUrl(request.url, origin);
     const headers: Record<string, string> = { ...request.headers };
-    applyInjectedHeaders(headers, options);
+    setDefaultHeader(headers, 'Accept-Language', options.getLanguage?.());
+    setDefaultHeader(headers, '__tenant', options.getTenantId?.());
+    setDefaultHeader(
+      headers,
+      'RequestVerificationToken',
+      options.getCsrfToken?.(),
+    );
     const timeoutMs =
       request.timeoutMs !== undefined ? request.timeoutMs : defaultTimeoutMs;
     const controller = new AbortController();
@@ -272,35 +259,19 @@ export function createBrowserTransport(
         credentials: 'same-origin',
         redirect: 'error',
       });
-      const text = await response.text();
-      let body: unknown = text === '' ? null : text;
-      if (text) {
-        try {
-          body = JSON.parse(text);
-        } catch {
-          body = text;
-        }
-      }
+      const body = parseBody(await response.text());
       return {
         status: response.status,
         body,
-        headers: collectHeaders(response.headers),
+        headers: Object.fromEntries(response.headers),
         aborted: false,
         timeout: false,
         network: false,
         redirectFailed: false,
       };
     } catch (error) {
-      if (isAbortError(error)) {
-        if (request.signal?.aborted && !timedOut) {
-          return emptyFailure({ aborted: true });
-        }
-        if (timedOut) {
-          return emptyFailure({ timeout: true });
-        }
-        return emptyFailure({ aborted: true });
-      }
-      return emptyFailure({ network: true });
+      if (!isAbortError(error)) return emptyFailure({ network: true });
+      return emptyFailure(timedOut ? { timeout: true } : { aborted: true });
     } finally {
       if (timeoutId !== undefined) {
         clearTimeout(timeoutId);

@@ -1,10 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import React from 'react';
+import type React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as service from './service';
 
-// Mock 服务层与 SignalR 连接层
 vi.mock('./service', async () => {
   const actual = await vi.importActual<typeof import('./service')>('./service');
   return {
@@ -20,7 +19,6 @@ vi.mock('@/abp/signalr', () => ({
   onRealTimeAvailabilityChange: () => () => {},
 }));
 
-// antd Drawer 在 happy-dom 里不渲染子树（portal + motion），换成直渲染桩件
 vi.mock('antd', async () => {
   const actual = await vi.importActual<typeof import('antd')>('antd');
   return {

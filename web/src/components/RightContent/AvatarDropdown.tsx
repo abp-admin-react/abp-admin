@@ -5,9 +5,9 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { history, useModel } from '@umijs/max';
-import type { MenuProps } from 'antd';
-import { Spin } from 'antd';
-import React, { startTransition } from 'react';
+import { type MenuProps, Spin } from 'antd';
+import type React from 'react';
+import { startTransition } from 'react';
 import { logout, switchAccount } from '@/abp/oidc';
 import { stopRealTime } from '@/abp/signalr';
 import HeaderDropdown from '../HeaderDropdown';
@@ -44,7 +44,6 @@ const menuItems: MenuProps['items'] = [
 
 const loginOut = async () => {
   try {
-    // T3.2：登出先断开 SignalR 连接（跳转 IdP 登出页之前）
     await stopRealTime();
     await logout();
   } catch {
@@ -83,17 +82,10 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
     }
     if (key === 'center') {
       history.push('/account/center');
-      return;
     }
   };
 
-  if (!initialState) {
-    return <Spin size="small" />;
-  }
-
-  const { currentUser } = initialState;
-
-  if (!currentUser) {
+  if (!initialState?.currentUser) {
     return <Spin size="small" />;
   }
 

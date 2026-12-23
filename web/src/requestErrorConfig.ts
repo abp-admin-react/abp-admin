@@ -1,23 +1,6 @@
-/**
- * Umi request 全局错误与鉴权头。
- *
- * 管理端默认错误处理。skipErrorHandler 会直接向调用方抛出原始错误。
- * - 401 → 静默跳到 /user/login?retry=1，登录页停住等用户点重试，避免立刻再跳授权。
- * - 403 → 只弹一条 message（key=http-403）；有 ABP 文案用文案，否则中文兜底；
- *   绝不透出 axios 英文 "Request failed with status code 403"。
- * - 404 → 全局静默；开发环境 console.warn `[request] 404 silenced...` 便于抓错路径；
- *   页面必须用 isNotFound 自行降级（见 AGENTS.md）。
- * - 429 → 限流文案。管理端 Data 键是 PascalCase RetryAfterSeconds，
- *   客户信封是 retryAfterSeconds；两键都读，有秒数才格式化等待时间。
- * - 离线 → message「网络不可用」（i18n）；与 OfflineBanner 一致语义。
- * - 带账号快照的角色请求同时核对令牌主体和租户。401 仍走登录跳转，其余失败由编辑器显示。
- * - 请求头：Bearer + __tenant（getAbpHeaders）+
- *   RequestVerificationToken（XSRF-TOKEN cookie）+ Accept-Language（toAbpCulture）。
- */
 import type { RequestOptions } from '@@/plugin-request/request';
-import type { RequestConfig } from '@umijs/max';
-import { getIntl, getLocale, history } from '@umijs/max';
-import { message, notification } from 'antd';
+import { type RequestConfig, getIntl, getLocale, history } from '@umijs/max';
+import type { App } from 'antd';
 import { toAbpCulture } from './abp/culture';
 import { getAccessToken, getAccessTokenSnapshot } from './abp/oidc';
 import { getAbpHeaders } from './abp/tenant';
@@ -35,25 +18,30 @@ type AbpError = {
   };
 };
 
-// antd 6 未从包根导出 NotificationInstance 类型——用静态对象反推实例形态
-type NotificationLike = typeof notification;
-let notificationInstance: NotificationLike | null = null;
+type AppApi = ReturnType<typeof App.useApp>;
+type RequestFeedback = {
+  message: Pick<AppApi['message'], 'error'>;
+  notification: Pick<AppApi['notification'], 'error'>;
+};
 
-/** 运行时注入 AntdApp.useApp() 的 notification（见 app.tsx）——静态函数不吃 context 的官方出路。 */
-export function setNotificationInstance(instance: NotificationLike | null) {
-  notificationInstance = instance;
+let feedback: RequestFeedback | undefined;
+// 外部约束：Umi 的账号和头像请求早于 App 挂载。修改风险：不暂存首次错误会丢失提示，卸载后继续排队会污染新会话。
+let startupErrors: ((app: RequestFeedback) => void)[] | undefined = [];
+
+export function bindRequestFeedback(app: RequestFeedback) {
+  feedback = app;
+  for (const show of startupErrors ?? []) show(app);
+  startupErrors = undefined;
+  return () => {
+    if (feedback === app) feedback = undefined;
+  };
 }
 
-function notifyError(args: { title: string; description: string }) {
-  // antd 6：notification.message 已更名 title
-  (notificationInstance ?? notification).error({
-    title: args.title,
-    description: args.description,
-  });
+function showError(show: (app: RequestFeedback) => void) {
+  if (feedback) show(feedback);
+  else startupErrors?.push(show);
 }
 
-/** 404 判定：全局层对 404 静默（业务语义，见 errorHandler），页面层用它区分
- *  「未配置/不存在」与「读失败（403/500/网络）」——后者必须向上抛而不是被当成不存在。 */
 export function isNotFound(error: unknown): boolean {
   return (
     (error as { response?: { status?: number } } | null)?.response?.status ===
@@ -61,13 +49,12 @@ export function isNotFound(error: unknown): boolean {
   );
 }
 
-/** Thrown before dispatch when a request's captured tenant or account changed. */
 export class RequestSessionContextChangedError extends Error {
   constructor(readonly scope: 'tenant' | 'user') {
     super(
       scope === 'tenant'
-        ? '租户已切换，请重新打开角色。'
-        : '登录账号已更换或会话已失效，请重新打开角色。',
+        ? '租户已切换，请重新打开页面。'
+        : '登录账号已更换或会话已失效，请重新打开页面。',
     );
     this.name = 'RequestSessionContextChangedError';
   }
@@ -87,7 +74,7 @@ function getAntiForgeryHeaders(): Record<string, string> {
   return { RequestVerificationToken: decodeURIComponent(token) };
 }
 
-export const errorConfig: RequestConfig = {
+export const errorConfig = {
   errorConfig: {
     errorThrower: (res) => {
       const payload = res as { success?: boolean } & AbpError;
@@ -102,7 +89,16 @@ export const errorConfig: RequestConfig = {
     },
     errorHandler: (error: any, opts: any) => {
       if (opts?.signal?.aborted && error.code === 'ERR_CANCELED') return;
-      // 管理 skip 仍直接抛出 axios/ABP 原错误。客户请求库 skipErrorHandler 只映射 display=none，仍归一化为 CustomerError，两套不要混用。
+      if (
+        opts?.showRequestError &&
+        !opts.skipErrorHandler &&
+        error instanceof RequestSessionContextChangedError
+      ) {
+        const description = error.message;
+        showError(({ notification }) =>
+          notification.error({ title: '会话已变更', description }),
+        );
+      }
       if (
         opts?.skipErrorHandler ||
         error instanceof RequestSessionContextChangedError
@@ -112,8 +108,8 @@ export const errorConfig: RequestConfig = {
         history.replace(LOGIN_RETRY_PATH);
         return;
       }
-      // 角色编辑器按服务端回执区分可以重试和需要先核对的状态，错误只在编辑器内展示。
-      if (opts?.expectedUserId !== undefined) throw error;
+      if (opts?.expectedUserId !== undefined && !opts.showRequestError)
+        throw error;
       const abpError = error.response?.data?.error as AbpError['error'];
       const validationErrors = abpError?.validationErrors;
       if (
@@ -135,16 +131,14 @@ export const errorConfig: RequestConfig = {
         abpError?.message ||
         error.message;
       if (error.response?.status === 403) {
-        // 403 单提示：有 ABP 业务文案（validationErrors/details/message）就只弹它一次；
-        // 没有文案时统一给中文兜底，绝不透出 axios 英文原文（Request failed with status code 403）。
-        // 固定 key 让同一时刻多个 403（并发请求/重复点击）合并成一条，不叠弹。
-        // 页面若自己处理 403 提示，应在请求上传 skipErrorHandler，全局层不再弹。
         const forbiddenText =
           validationText ||
           abpError?.details ||
           abpError?.message ||
           '没有权限执行此操作';
-        message.error({ content: forbiddenText, key: 'http-403' });
+        showError(({ message }) =>
+          message.error({ content: forbiddenText, key: 'http-403' }),
+        );
         return;
       }
       if (error.response?.status === 429) {
@@ -159,12 +153,11 @@ export const errorConfig: RequestConfig = {
           seconds > 0
             ? `操作过于频繁，请在 ${formatRetryAfter(seconds)} 后重试`
             : '该操作已被限制，请联系管理员';
-        message.error(retryText);
+        showError(({ message }) => message.error(retryText));
         return;
       }
       if (error.response) {
-        if (error.response?.status === 404) {
-          // 资源缺失由调用页解释；开发时保留接口路径，便于检查路由是否匹配。
+        if (isNotFound(error)) {
           if (process.env.NODE_ENV === 'development') {
             console.warn(
               '[request] 404 silenced (page layer should catch):',
@@ -173,22 +166,24 @@ export const errorConfig: RequestConfig = {
           }
           return;
         }
-        notifyError({
-          title: `HTTP ${error.response.status}`,
-          description: text,
-        });
-        return;
-      }
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        message.error(
-          getIntl().formatMessage({
-            id: 'app.request.offline',
-            defaultMessage: '网络不可用',
-          }),
+        const title = `HTTP ${error.response.status}`;
+        showError(({ notification }) =>
+          notification.error({ title, description: text }),
         );
         return;
       }
-      message.error(text || '请求失败');
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        showError(({ message }) =>
+          message.error(
+            getIntl().formatMessage({
+              id: 'app.request.offline',
+              defaultMessage: '网络不可用',
+            }),
+          ),
+        );
+        return;
+      }
+      showError(({ message }) => message.error(text || '请求失败'));
     },
   },
   requestInterceptors: [
@@ -219,8 +214,6 @@ export const errorConfig: RequestConfig = {
       if (credential?.token) {
         headers.Authorization = `Bearer ${credential.token}`;
       }
-      // ABP Angular 同款做法：SPA 语言即事实源，每请求经 Accept-Language 传给后端，
-      // 后端错误消息与前端 UI 同语言（见 abp/culture.ts）。
       if (typeof document !== 'undefined') {
         headers['Accept-Language'] = toAbpCulture(getLocale());
       }
@@ -231,7 +224,6 @@ export const errorConfig: RequestConfig = {
     },
   ],
   responseInterceptors: [
-    // nginx 的 SPA 回退也可能返回 200。API/Hub 收到 HTML 时报告路由错误，空响应和文件下载仍然有效。
     async (response: any) => {
       const endpoint: string = (response?.config?.url || '').split(
         /[?#]/,
@@ -252,5 +244,31 @@ export const errorConfig: RequestConfig = {
       }
       return response;
     },
+    [
+      (response) => response,
+      async (error) => {
+        const failure = error as Error & {
+          config?: RequestOptions;
+          response?: { status: number; config?: RequestOptions };
+        };
+        const options = failure?.config ?? failure?.response?.config;
+        if (
+          failure?.response?.status === 401 &&
+          options?.expectedUserId !== undefined
+        ) {
+          const current = await getAccessTokenSnapshot();
+          if (
+            options.expectedTenantId !== undefined &&
+            (getAbpHeaders().__tenant ?? null) !== options.expectedTenantId
+          ) {
+            throw new RequestSessionContextChangedError('tenant');
+          }
+          if (current && current.userId !== options.expectedUserId) {
+            throw new RequestSessionContextChangedError('user');
+          }
+        }
+        throw error;
+      },
+    ],
   ],
-};
+} satisfies RequestConfig;

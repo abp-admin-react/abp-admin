@@ -57,6 +57,19 @@ describe('RuntimeStatus', () => {
     expect(status.getAttribute('title')).toBe(runtime.timeZoneDisplayName);
   });
 
+  it('版本号被截断时仍能查看完整的构建修订号', async () => {
+    const apiVersion = `1.0.1+${'ab12'.repeat(10)}`;
+    vi.mocked(request).mockResolvedValue({ ...runtime, apiVersion });
+    render(
+      <AntdApp>
+        <RuntimeStatus />
+      </AntdApp>,
+    );
+    expect(await screen.findByTitle(apiVersion)).toHaveTextContent(
+      `后端 ${apiVersion}`,
+    );
+  });
+
   it('接口失败时不改用浏览器时间', async () => {
     vi.mocked(request).mockRejectedValue(new Error('down'));
     render(

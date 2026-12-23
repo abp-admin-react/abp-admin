@@ -3,6 +3,8 @@ import type english from '../en-US/modules';
 export default {
   'pages.modules.title': '模組管理',
   'pages.modules.platform': '平台管理',
+  'pages.modules.help':
+    '查看模組的啟用狀態和相依關係。啟停前可先預覽受影響的功能。',
   'pages.modules.name.Orders': '訂單',
   'pages.modules.name.Collection': '收款',
   'pages.modules.name.Chain': '鏈上充提',
@@ -33,8 +35,12 @@ export default {
   'pages.modules.updateError': '無法更新模組狀態。請確認最新狀態後重試。',
   'pages.modules.blocked': '目前無法停用',
   'pages.modules.blockedBy': '請先處理仍相依於此模組的啟用項目：{modules}',
-  'pages.modules.suspension.Orders': '停止建立訂單、產生新報價和發起新支付。已發起的支付和訂單後續處理繼續。',
-  'pages.modules.suspension.Collection': '停止建立新收款和首次餘額扣款。已發起的支付可繼續查單、接收回呼和退款。',
-  'pages.modules.suspension.Chain': '停止產生新充值地址和受理新提現。既有地址入帳、已提交提現和歸集繼續處理。',
-  'pages.modules.suspension.Finance': '停止建立和提交人工帳簿調帳。已受理事項和整合過帳繼續依既有規則處理。',
+  'pages.modules.suspension.Orders':
+    '停止建立訂單、產生新報價和發起新支付。已發起的支付和訂單後續處理繼續。',
+  'pages.modules.suspension.Collection':
+    '停止建立新收款和首次餘額扣款。已發起的支付可繼續查單、接收回呼和退款。',
+  'pages.modules.suspension.Chain':
+    '停止產生新充值地址和受理新提現。既有地址入帳、已提交提現和歸集繼續處理。',
+  'pages.modules.suspension.Finance':
+    '停止建立和提交人工帳簿調帳。已受理事項和整合過帳繼續依既有規則處理。',
 } satisfies Record<keyof typeof english, string>;
