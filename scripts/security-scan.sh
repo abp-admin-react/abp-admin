@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# 依赖与镜像漏洞门禁（2026-10-18 安全审计面 H 落地）。
-# 三条检查各自独立，任一条命中阈值即以非零码退出，可直接放进 CI。
-#
-# 为什么三条都要：本轮实测它们互不覆盖——
-#   1) dotnet restore 的 NuGetAudit 告警即使全开也会漏报（同一张依赖图报 0 Warning），
-#      所以 .NET 侧必须走 `dotnet list --vulnerable`；
-#   2) NuGet 公告看不见 OS/镜像层的 OpenSSL、curl、libexpat；
-#   3) trivy 看得见镜像里的 NuGet 包，但看不见没进镜像的测试项目依赖。
 set -uo pipefail
 
 SEV="${SEV:-CRITICAL,HIGH}"
@@ -46,7 +38,6 @@ if [ -z "$IMG" ]; then
 elif ! command -v trivy >/dev/null 2>&1; then
   echo "跳过：未安装 trivy（或不在 PATH）"
 else
-  # 国内网络下默认源 ghcr.io / mirror.gcr.io 不可达，走 public.ecr.aws
   export TRIVY_DB_REPOSITORY="${TRIVY_DB_REPOSITORY:-public.ecr.aws/aquasecurity/trivy-db:2}"
   if trivy image --severity "$SEV" --ignore-unfixed --exit-code 1 --quiet "$IMG"; then
     echo "OK：$IMG 无 ${SEV} 级（有修复版本的）通告"
@@ -56,7 +47,6 @@ else
   fi
 fi
 
-# 基座 freshness 提醒：tag 是浮动的，digest 才不变。构建后应能对上号。
 echo "### 提醒：基础镜像按 digest 钉版，刷新请 pull 新 digest 后复扫"
 grep -rhoE "FROM [A-Za-z0-9._/:@-]+@sha256:[0-9a-f]{12}" backend web --include=Dockerfile* 2>/dev/null | sort -u | sed 's/^/  pinned: /'
 

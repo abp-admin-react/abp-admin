@@ -1,13 +1,11 @@
-# Must-run before handing off backend changes: closure gate + real docker build of both backend images.
-# Usage: powershell -File scripts/docker-build-check.ps1   (requires Docker)
 $ErrorActionPreference = 'Stop'
-& (Join-Path $PSScriptRoot 'check-docker-restore.ps1')
+$targets = & (Join-Path $PSScriptRoot 'check-docker-restore.ps1') -PassThru
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Push-Location (Join-Path $PSScriptRoot '..\backend')
 try {
-  docker build -f framework-app/AbpAdmin.HttpApi.Host/Dockerfile -t abp-admin-host .
-  if ($LASTEXITCODE) { throw 'docker build host failed' }
-  docker build -f framework-app/AbpAdmin.DbMigrator/Dockerfile -t abp-admin-migrator .
-  if ($LASTEXITCODE) { throw 'docker build migrator failed' }
+  foreach ($target in $targets) {
+    docker build -f $target.Dockerfile -t $target.Image .
+    if ($LASTEXITCODE) { throw "docker build failed for $($target.Image)" }
+  }
 } finally { Pop-Location }
-Write-Host 'OK: both backend images built.'
+Write-Host "OK: built $($targets.Count) backend images."

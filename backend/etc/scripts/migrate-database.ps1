@@ -13,7 +13,6 @@ $jobs += Start-Job -Name "DbMigrator" -ScriptBlock {
 }
 
 Wait-Job $jobs | Out-Null
-# Native tools can write warnings to stderr; keep them visible without failing completed jobs.
 $jobs | Receive-Job -ErrorAction Continue
 
 $failed = $jobs | Where-Object { $_.State -eq 'Failed' }

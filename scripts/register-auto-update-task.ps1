@@ -1,7 +1,6 @@
-﻿# 一次性注册脚本：把 AbpAdmin 基础镜像每周自动更新挂到 Windows 计划任务。
-# 由主流程以 UAC 提权调用；删除任务：schtasks /Delete /TN AbpAdminStackAutoUpdate /F
+﻿$updateScript = Join-Path $PSScriptRoot 'auto-update-stack.ps1'
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-    -Argument '-NoProfile -ExecutionPolicy Bypass -File E:\code\abp_admin\scripts\auto-update-stack.ps1'
+    -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $updateScript)
 $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 07:00
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries
 Register-ScheduledTask -TaskName 'AbpAdminStackAutoUpdate' `

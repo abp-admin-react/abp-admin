@@ -1,8 +1,7 @@
 param([switch]$NewDatabase)
 
 $ErrorActionPreference = "Stop"
-$scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$solutionRoot = Join-Path $scriptRoot "../../"
+$solutionRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 
 Write-Host "Building the solution..."
 Set-Location $solutionRoot
@@ -17,8 +16,8 @@ $jobs = @()
 
 $jobs += Start-Job -Name "InstallLibs" -ScriptBlock {
     $ErrorActionPreference = "Stop"
-    Set-Location (Join-Path $using:scriptRoot "../../")
-    abp install-libs
+    Set-Location $using:solutionRoot
+    dotnet tool exec Volo.Abp.Studio.Cli@4.0.0 install-libs -wd framework-app/AbpAdmin.HttpApi.Host
 
     if ($LASTEXITCODE -ne 0) {
         throw "abp install-libs exited with code $LASTEXITCODE"
@@ -31,7 +30,7 @@ $jobs += Start-Job -Name "DbMigrator" -ScriptBlock {
     if ($using:initializeNewDatabase) {
         $env:Modules__InitializationMode = "New"
     }
-    Set-Location (Join-Path $using:scriptRoot "../../framework-app/AbpAdmin.DbMigrator")
+    Set-Location (Join-Path $using:solutionRoot 'framework-app/AbpAdmin.DbMigrator')
     dotnet run
 
     if ($LASTEXITCODE -ne 0) {
@@ -39,22 +38,14 @@ $jobs += Start-Job -Name "DbMigrator" -ScriptBlock {
     }
 }
 
-
 Wait-Job $jobs | Out-Null
-# Native tools can write warnings to stderr; keep them visible without failing completed jobs.
 $jobs | Receive-Job -ErrorAction Continue
 
-$failed = $jobs | Where-Object { $_.State -eq 'Failed' }
-$hasError = $failed.Count -gt 0
-
-if ($hasError) {
-    foreach ($job in $failed) {
-        [Console]::Error.WriteLine("Job '$($job.Name)' FAILED")
-    }
-
-    Remove-Job $jobs | Out-Null
-    exit -1
+$failed = @($jobs | Where-Object { $_.State -eq 'Failed' })
+foreach ($job in $failed) {
+    [Console]::Error.WriteLine("Job '$($job.Name)' FAILED")
 }
 
-Remove-Job $jobs | Out-Null
+Remove-Job $jobs
+if ($failed.Count) { exit -1 }
 exit 0

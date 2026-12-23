@@ -1,13 +1,13 @@
-# Gate: every Dockerfile restore layer must COPY the full ProjectReference closure of its entry csproj.
-# Missing csproj => dotnet restore skips it => publish --no-restore fails (NETSDK1004).
-# Usage (repo root or anywhere): pwsh scripts/check-docker-restore.ps1
+param([switch]$PassThru)
+
 $ErrorActionPreference = 'Stop'
 $backend = (Resolve-Path (Join-Path $PSScriptRoot '..\backend')).Path
 
-$targets = @(
-  @{ Dockerfile = 'framework-app/AbpAdmin.HttpApi.Host/Dockerfile'; Entry = 'framework-app/AbpAdmin.HttpApi.Host/AbpAdmin.HttpApi.Host.csproj' },
-  @{ Dockerfile = 'framework-app/AbpAdmin.DbMigrator/Dockerfile';   Entry = 'framework-app/AbpAdmin.DbMigrator/AbpAdmin.DbMigrator.csproj' }
-)
+$projects = [ordered]@{
+  'AbpAdmin.HttpApi.Host' = 'abp-admin-host'
+  'AbpAdmin.DbMigrator' = 'abp-admin-migrator'
+  'AbpAdmin.Member.Host' = 'abp-admin-member'
+}
 
 function Get-Rel([string]$full) { $full.Substring($backend.Length).TrimStart('\', '/').Replace('\', '/') }
 
@@ -29,17 +29,20 @@ function Get-Closure([string]$entryRel) {
 }
 
 $failed = $false
-foreach ($t in $targets) {
-  $closure = Get-Closure $t.Entry
+$targets = foreach ($project in $projects.Keys) {
+  $dockerfile = "framework-app/$project/Dockerfile"
+  $closure = Get-Closure "framework-app/$project/$project.csproj"
   $copied = New-Object 'System.Collections.Generic.HashSet[string]'
-  Get-Content -Encoding UTF8 (Join-Path $backend $t.Dockerfile) | ForEach-Object {
+  Get-Content -Encoding UTF8 (Join-Path $backend $dockerfile) | ForEach-Object {
     if ($_ -match '^\s*COPY\s+(\S+\.csproj)\s') { [void]$copied.Add($Matches[1]) }
   }
   $missing = $closure | Where-Object { -not $copied.Contains($_) }
   $extra = $copied | Where-Object { -not $closure.Contains($_) }
-  if ($missing) { $failed = $true; $missing | ForEach-Object { Write-Host "[FAIL] $($t.Dockerfile) restore COPY missing: $_" } }
-  if ($extra) { $extra | ForEach-Object { Write-Host "[warn] $($t.Dockerfile) COPY not in closure: $_" } }
-  Write-Host "$($t.Dockerfile): closure=$($closure.Count) copied=$($copied.Count)"
+  if ($missing) { $failed = $true; $missing | ForEach-Object { Write-Host "[FAIL] $dockerfile restore COPY missing: $_" } }
+  if ($extra) { $extra | ForEach-Object { Write-Host "[warn] $dockerfile COPY not in closure: $_" } }
+  Write-Host "${dockerfile}: closure=$($closure.Count) copied=$($copied.Count)"
+  [pscustomobject]@{ Dockerfile = $dockerfile; Image = $projects[$project] }
 }
 if ($failed) { exit 1 }
 Write-Host 'OK: restore COPY lists cover the ProjectReference closure.'
+if ($PassThru) { $targets }

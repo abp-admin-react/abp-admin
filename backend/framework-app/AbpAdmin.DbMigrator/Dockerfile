@@ -1,15 +1,7 @@
-# DbMigrator 镜像：一次性迁移/种子进程（compose 里先于 Host 跑，跑完退出）。
-# 构建上下文必须是 backend/（同 framework-app/AbpAdmin.HttpApi.Host/Dockerfile 的约定；
-# 手工构建：cd backend && docker build -f framework-app/AbpAdmin.DbMigrator/Dockerfile -t abp-admin-migrator . ）。
-
-# restore 层复制公共 NuGet 配置和迁移器项目的全部传递引用。
-# 修改 ProjectReference 后运行 scripts/check-docker-restore.ps1 同步清单，供 publish --no-restore 使用。
-# 基础镜像浮动 tag；底座新鲜度由 scripts/auto-update-stack.ps1 保证（显式 pull + digest
-# 快照对比，有变化才构建），机制见 HttpApi.Host/Dockerfile 顶部。
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 
-COPY NuGet.Config common.props Directory.Packages.props ./
+COPY NuGet.Config common.props Directory.Build.props Directory.Packages.props ./
 COPY framework-app/AbpAdmin.Domain.Shared/AbpAdmin.Domain.Shared.csproj framework-app/AbpAdmin.Domain.Shared/
 COPY framework-app/AbpAdmin.Domain/AbpAdmin.Domain.csproj framework-app/AbpAdmin.Domain/
 COPY framework/AbpAdmin.DynamicQueryable/AbpAdmin.DynamicQueryable.csproj framework/AbpAdmin.DynamicQueryable/
@@ -26,29 +18,18 @@ COPY modules/platform/AbpAdmin.TokenGateway/AbpAdmin.TokenGateway.csproj modules
 COPY framework-app/AbpAdmin.DbMigrator/AbpAdmin.DbMigrator.csproj framework-app/AbpAdmin.DbMigrator/
 RUN dotnet restore framework-app/AbpAdmin.DbMigrator/AbpAdmin.DbMigrator.csproj
 
+COPY .editorconfig ./
 COPY framework/ framework/
 COPY framework-app/ framework-app/
 COPY modules/ modules/
 RUN dotnet publish framework-app/AbpAdmin.DbMigrator/AbpAdmin.DbMigrator.csproj \
     -c Release -o /app/publish --no-restore
 
-# ---- 运行时 ----
-# 浮动 tag 策略见顶部与 HttpApi.Host/Dockerfile 说明。
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
 WORKDIR /app
 COPY --from=build /app/publish .
 
-# 种子的配置真源：迁移器 Program.cs 按 ContentRootPath/../AbpAdmin.HttpApi.Host 分层读取
-# （OpenIddict:Applications 客户端清单单一来源是 Configuration/OpenIddict.json，加载序见其 Program.cs）。容器里没有那个兄弟目录，这里把源文件摆到它要找的绝对路径上；
-# 数据库连接串等敏感项不进镜像，由 compose 的环境变量（最高优先级）注入。
-# appsettings.Development.json 同步带上：本地体验栈的 migrator 以 DOTNET_ENVIRONMENT=
-# Development 运行，靠它种入开发专属客户端/回调（AbpAdmin_TestCli、demo 子域名）；
-# 生产部署的迁移器不设该环境变量，这份文件在镜像里也不会被加载。
 
-# Host Configuration/*.json = SelfUrl/Cors/OpenIddict/AuthServer 基线（Program.cs 先读 appsettings.json、再读本目录覆盖）。
-# Real Database.json/Security.json are kept out of the build context by backend/.dockerignore
-# (**/Configuration/*.json globs); only the non-secret baselines below are COPYed explicitly.
-# Without these files AbpAdmin_App:ClientId is empty and the seed block is skipped entirely.
 COPY framework-app/AbpAdmin.HttpApi.Host/Configuration/App.json /AbpAdmin.HttpApi.Host/Configuration/App.json
 COPY framework-app/AbpAdmin.HttpApi.Host/Configuration/Cache.json /AbpAdmin.HttpApi.Host/Configuration/Cache.json
 COPY framework-app/AbpAdmin.HttpApi.Host/Configuration/Cors.json /AbpAdmin.HttpApi.Host/Configuration/Cors.json
@@ -58,8 +39,6 @@ COPY framework-app/AbpAdmin.HttpApi.Host/Configuration/Quartz.json /AbpAdmin.Htt
 COPY framework-app/AbpAdmin.HttpApi.Host/appsettings.json /AbpAdmin.HttpApi.Host/appsettings.json
 COPY framework-app/AbpAdmin.HttpApi.Host/appsettings.Development.json /AbpAdmin.HttpApi.Host/appsettings.Development.json
 
-# Serilog 文件 sink 写相对路径 Logs/logs.txt；非 root（$APP_UID）建不了目录——预建并归属
-# 运行用户，否则文件日志静默丢失（迁移是一次性进程，控制台日志才是主通道，兜底而已）。
 RUN mkdir -p /app/Logs && chown $APP_UID /app/Logs
 
 USER $APP_UID
