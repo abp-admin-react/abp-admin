@@ -17,12 +17,7 @@ using Volo.Abp.Domain.Repositories;
 
 namespace AbpAdmin.Files;
 
-/// <summary>
-/// 文件缩略图读取与「文件列表 + 缩略图 URL」。
-/// 授权复用 EasyAbp 模块自身（已核实模块的 GetAsync/GetListAsync 内部都走
-/// AuthorizationService.CheckAsync 与 FileOperationAuthorizationHandler），
-/// 不在本服务重新实现权限判断。
-/// </summary>
+/// <summary>缩略图沿用原文件的访问权限。</summary>
 [Authorize]
 public class FileThumbnailAppService : AbpAdminAppService, IFileThumbnailAppService
 {
@@ -42,7 +37,6 @@ public class FileThumbnailAppService : AbpAdminAppService, IFileThumbnailAppServ
 
     public virtual async Task<GetFileListWithThumbnailsOutput> QueryAsync(FileGridInput input)
     {
-        // 文件模块按容器、目录和所有者授权；查询范围须与授权资源完全一致。
         await AuthorizationService.CheckAsync(
             new FileGetListOperationInfoModel(input.ParentId, input.FileContainerName, input.OwnerUserId),
             new OperationAuthorizationRequirement { Name = FileManagementPermissions.File.Default });
@@ -63,7 +57,6 @@ public class FileThumbnailAppService : AbpAdminAppService, IFileThumbnailAppServ
 
     public virtual async Task<IRemoteStreamContent> GetAsync(Guid id)
     {
-        // 模块授权：无权读文件信息时这里直接抛 403/404
         var file = await _fileAppService.GetAsync(id);
 
         var thumbnail = await _thumbnailRepository.FindAsync(x => x.FileId == id);
@@ -72,8 +65,6 @@ public class FileThumbnailAppService : AbpAdminAppService, IFileThumbnailAppServ
             throw new EntityNotFoundException(typeof(FileThumbnail), id);
         }
 
-        // 直接把 blob 流交给 RemoteStreamContent（与 FileShareAppService.DownloadByTokenAsync 的流式范式一致），
-        // 不整包读成 byte[] 再包 MemoryStream——多一次拷贝且照抄到大文件路径会出事
         var extension = Path.GetExtension(thumbnail.BlobName);
         var stream = await _thumbnailContainer.GetAsync(thumbnail.BlobName);
 
@@ -85,7 +76,6 @@ public class FileThumbnailAppService : AbpAdminAppService, IFileThumbnailAppServ
 
     public virtual async Task<GetFileListWithThumbnailsOutput> GetListWithThumbnailsAsync(GetFileListInput input)
     {
-        // 透传模块列表（授权在模块内部生效），再补本页 Done 状态的缩略图 URL
         var result = await _fileAppService.GetListAsync(input);
         return await WithThumbnailsAsync(result);
     }

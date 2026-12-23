@@ -41,10 +41,7 @@ public class TextTemplateDto
     public bool IsSandboxed { get; set; }
 }
 
-/// <summary>
-/// 文化名校验：与实体 TextTemplateContent 的 128 位 Name 约束对齐，
-/// CultureName 拒绝任意字符串（会直插列并进缓存 key）。
-/// </summary>
+/// <summary>按模板名称和文化更新内容，仅接受合法文化名。</summary>
 public class UpdateTextTemplateDto
 {
     /// <summary>模板名（与模板定义对齐，最大 128）。</summary>

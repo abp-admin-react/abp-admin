@@ -1,10 +1,17 @@
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using AbpAdmin.AuditLogs;
+using AbpAdmin.Grids;
+using NSubstitute;
 using Shouldly;
 using Volo.Abp;
 using Volo.Abp.Application.Dtos;
+using Volo.Abp.BackgroundWorkers;
 using Volo.Abp.Caching;
+using Volo.Abp.Data;
+using Volo.Abp.DistributedLocking;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Localization;
 using Volo.Abp.Modularity;
@@ -14,14 +21,6 @@ using Xunit;
 
 namespace AbpAdmin.ScheduledJobs;
 
-/* 定时作业集成测试。
- * 覆盖验收标准里的服务端条目：
- * - 提交 "0 3 * * *"（Unix 5 段）与 "0 0 3 * * *"（日和周都是 *）返回 InvalidCronExpression
- * - 提交 "0 0 3 * * ?" 通过，PreviewCronAsync 返回接下来 5 天的凌晨 3 点
- * - 增删改/启停后调度器被同步调用（录制型替身断言）
- * - 停用作业不能手动触发
- * - 租户隔离：租户上下文看不到 host 的作业
- */
 public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -59,7 +58,7 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
         return new CreateScheduledJobDto
         {
             Name = name,
-            JobType = "AbpAdmin.ScheduledJobExecutionCleanup",
+            JobType = AuditLogCleanupJobHandler.JobTypeName,
             CronExpression = cron,
             IsEnabled = false,
             Description = "测试作业"
@@ -80,8 +79,48 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
         var job = await _jobRepository.GetAsync(result.Id);
         job.CronExpression.ShouldBe("0 0 3 * * ?");
 
-        // 默认停用，不应注册进调度器
         _scheduler.Contains("Schedule", result.Id).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task QueryAsync_Searches_The_Localized_Default_Name_Without_Renaming_Custom_Jobs()
+    {
+        await CleanupAsync();
+        var input = CreateInput("custom");
+        var custom = await _appService.CreateAsync(input);
+        custom.DisplayName.ShouldBe("custom");
+        input.Name = input.JobType;
+        var builtIn = await _appService.CreateAsync(input);
+        var title = (await _appService.GetJobTypesAsync()).Items.Single(t => t.JobType == input.JobType).DisplayName;
+        builtIn.Name.ShouldBe(input.JobType);
+        builtIn.DisplayName.ShouldBe(title);
+        title.ShouldNotBe(builtIn.Name);
+        var page = await _appService.QueryAsync(new GridQueryInput { Keyword = title });
+        page.Items.Single().Id.ShouldBe(builtIn.Id);
+    }
+
+    [Fact]
+    public async Task QueryAsync_Searches_Chinese_Remarks_Before_Paging_Within_The_Current_Tenant()
+    {
+        await CleanupAsync();
+        var input = CreateInput("audit");
+        input.Description = "核对用户余额和流水";
+        var expected = await _appService.CreateAsync(input);
+        var other = CreateInput("other");
+        other.Description = null;
+        other.Payload = """{"key":"用户余额"}""";
+        await _appService.CreateAsync(other);
+
+        var query = new GridQueryInput { Keyword = "用户余额", MaxResultCount = 1 };
+        var result = await _appService.QueryAsync(query);
+        result.TotalCount.ShouldBe(1);
+        result.Items.Single().Id.ShouldBe(expected.Id);
+        result.Items.Single().Description.ShouldBe(input.Description);
+
+        using (_currentTenant.Change(Guid.NewGuid()))
+        {
+            (await _appService.QueryAsync(query)).TotalCount.ShouldBe(0);
+        }
     }
 
     [Fact]
@@ -89,7 +128,6 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
     {
         await CleanupAsync();
 
-        // Unix 5 段：Quartz 报无效
         var exception = await Should.ThrowAsync<BusinessException>(
             _appService.CreateAsync(CreateInput("bad-cron-job", "0 3 * * *")));
 
@@ -101,7 +139,6 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
     {
         await CleanupAsync();
 
-        // 日和周都用 *：Quartz 不允许（必须有且仅有一个是 ?）
         var exception = await Should.ThrowAsync<BusinessException>(
             _appService.CreateAsync(CreateInput("bad-cron-job-2", "0 0 3 * * *")));
 
@@ -204,9 +241,6 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
     [Fact]
     public async Task TriggerAsync_Should_Write_Trigger_Key_In_Host_Context()
     {
-        // 回归：分布式缓存键按当前租户加 t:{id} 前缀。租户管理员触发时若带租户上下文写入，
-        // 调度器（host 上下文）读的是无前缀键、永远读不到——完成推送对租户侧静默失效。
-        // 契约：写入必须在 CurrentTenant.Change(null) 下，使 host 侧读取命中同一把键。
         await CleanupAsync();
 
         var tenantId = Guid.NewGuid();
@@ -243,14 +277,12 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
 
         foreach (var fireTime in result.NextFireTimes)
         {
-            // cron 的默认时区是服务器本地时区（Quartz 3.15.0 行为），3 点指本地凌晨 3 点
             var local = fireTime.ToLocalTime();
             local.Hour.ShouldBe(3);
             local.Minute.ShouldBe(0);
             local.Second.ShouldBe(0);
         }
 
-        // 相邻两次应恰好间隔 1 天
         for (var i = 1; i < result.NextFireTimes.Length; i++)
         {
             (result.NextFireTimes[i] - result.NextFireTimes[i - 1]).ShouldBe(TimeSpan.FromDays(1));
@@ -264,29 +296,23 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
 
         result.IsValid.ShouldBeFalse();
         result.ErrorMessage.ShouldNotBeNullOrWhiteSpace();
-        // 错误消息是本地化文案，不是错误码本身
         result.ErrorMessage.ShouldNotBe("AbpAdmin:InvalidCronExpression");
     }
 
     [Fact]
     public async Task PreviewCronAsync_Should_Return_Invalid_Not_500_For_Malformed_Expression()
     {
-        // Quartz 对 "bad cron !!" 抛的不是 ParseException（500 路径），
-        // 预览必须整体兜底、按非法表达式返回而不是炸 500
         var result = await _appService.PreviewCronAsync("bad cron !!");
 
         result.IsValid.ShouldBeFalse();
         result.NextFireTimes.ShouldBeEmpty();
         result.ErrorMessage.ShouldNotBeNullOrWhiteSpace();
-        // {Expression} 占位符由参数填充，不能渲染成字面量
         result.ErrorMessage.ShouldNotContain("{Expression}");
     }
 
     [Fact]
     public async Task PreviewCronAsync_Should_Return_Invalid_Not_500_For_Out_Of_Range_Value()
     {
-        // "0 0 25 * * ?"（小时 25）解析或推算阶段抛异常（500 路径），
-        // 必须按非法表达式返回
         var result = await _appService.PreviewCronAsync("0 0 25 * * ?");
 
         result.IsValid.ShouldBeFalse();
@@ -297,7 +323,6 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
     [Fact]
     public async Task CreateAsync_Should_Reject_Out_Of_Range_Cron_As_Business_Error()
     {
-        // 与预览同一根因：越界 cron 在创建链路上必须是 400 业务异常，不能 500
         var exception = await Should.ThrowAsync<BusinessException>(async () =>
         {
             await _appService.CreateAsync(CreateInput("越界值回归", "0 0 25 * * ?"));
@@ -309,7 +334,6 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
     [Fact]
     public async Task PreviewCronAsync_Should_Return_Chinese_Error_Under_ZhHans()
     {
-        // 验收：提交非法 cron 时 error.message 是中文（提示 Quartz 需要 7 段）不是 code
         using (CultureHelper.Use("zh-Hans"))
         {
             var result = await _appService.PreviewCronAsync("0 3 * * *");
@@ -332,7 +356,6 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
         jobTypes.ShouldContain("AbpAdmin.GdprRequestCleanup");
         jobTypes.ShouldContain("AbpAdmin.ScheduledJobExecutionCleanup");
         jobTypes.ShouldContain("AbpAdmin.ThumbnailBackfill");
-        // 广播断链看门狗（handler 在 Application 层）：作业类型下拉必须能看到它才能启用
         jobTypes.ShouldContain("AbpAdmin.BroadcastNotificationWatchdog");
         result.Items.ShouldAllBe(x => !string.IsNullOrWhiteSpace(x.DisplayName));
     }
@@ -417,7 +440,6 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
             if (tenant) list.Items.ShouldNotContain(x => HostOnlyScheduledJobTypes.All.Contains(x.JobType));
             else list.Items.Count(x => HostOnlyScheduledJobTypes.All.Contains(x.JobType)).ShouldBe(HostOnlyScheduledJobTypes.All.Count);
 
-            // Filtering and pagination must use the same scope as TotalCount.
             var filtered = await _appService.GetListAsync(new GetScheduledJobsInput
             {
                 JobType = ScheduledJobConsts.BroadcastNotificationWatchdogJobType, MaxResultCount = 10
@@ -435,82 +457,90 @@ public abstract class ScheduledJobAppServiceTests<TStartupModule> : AbpAdminAppl
     }
 
     [Fact]
-    public async Task Tenant_Should_Be_Rejected_On_All_Four_Entry_Points_For_Host_Only_Job_Type()
+    public async Task Tenant_Seed_And_Type_Options_Should_Only_Offer_Tenant_Work()
     {
-        // 回归锚：Host 专属 JobType（广播看门狗，
-        // 会关租户过滤器跨租户巡检）在租户上下文的 Create/Update/SetEnabled/Trigger 一律拒绝；
-        // 普通 JobType 不受影响（上面其余用例已覆盖普通类型的租户侧可用性）。
+        using (_currentTenant.Change(Guid.NewGuid()))
+        {
+            var seed = GetRequiredService<ScheduledJobDataSeedContributor>();
+            var context = new DataSeedContext(_currentTenant.Id);
+            await seed.SeedAsync(context);
+            await seed.SeedAsync(context);
+
+            var row = (await _jobRepository.GetListAsync()).Single();
+            row.JobType.ShouldBe(AuditLogCleanupJobHandler.JobTypeName);
+            row.IsEnabled.ShouldBeFalse();
+            var types = (await _appService.GetJobTypesAsync()).Items.Select(t => t.JobType).ToArray();
+            types.ShouldContain(AuditLogCleanupJobHandler.JobTypeName);
+            types.ShouldContain(ScheduledJobConsts.HttpProbeJobType);
+            types.ShouldNotContain(type => HostOnlyScheduledJobTypes.All.Contains(type));
+        }
+    }
+
+    [Fact]
+    public async Task Queued_Platform_Work_In_A_Tenant_Should_Unregister_Without_Executing_Or_Modifying_The_Row()
+    {
+        var job = new ScheduledJob(Guid.NewGuid(), Guid.NewGuid(), "legacy-enabled",
+            "AbpAdmin.ScheduledJobExecutionCleanup", "0 0 2 * * ?", isEnabled: true);
+        using (_currentTenant.Change(job.TenantId))
+        {
+            await WithUnitOfWorkAsync(() => _jobRepository.InsertAsync(job));
+        }
+
+        var workers = Substitute.For<IDynamicBackgroundWorkerManager>();
+        var scheduler = new ScheduledJobScheduler(workers, Substitute.For<IAbpDistributedLock>());
+        await scheduler.RunOnceAsync(job.Id, GetRequiredService<IServiceProvider>(), CancellationToken.None);
+
+        await workers.Received(1).RemoveAsync(
+            ScheduledJobScheduler.WorkerNamePrefix + job.Id.ToString("N"), CancellationToken.None);
+        using (_currentTenant.Change(job.TenantId))
+        {
+            var stored = await _jobRepository.GetAsync(job.Id);
+            stored.IsEnabled.ShouldBeTrue();
+            stored.LastRunTime.ShouldBeNull();
+            (await _executionRepository.GetCountAsync()).ShouldBe(0);
+        }
+    }
+
+    [Theory]
+    [InlineData(ScheduledJobConsts.BroadcastNotificationWatchdogJobType)]
+    [InlineData("AbpAdmin.LanguageSync")]
+    [InlineData("AbpAdmin.AuditLogExportCleanup")]
+    [InlineData("AbpAdmin.GdprRequestCleanup")]
+    [InlineData("AbpAdmin.ScheduledJobExecutionCleanup")]
+    [InlineData("AbpAdmin.ThumbnailBackfill")]
+    public async Task Tenant_Cannot_Create_Change_Delete_Enable_Or_Trigger_Platform_Jobs(string type)
+    {
         await CleanupAsync();
         var tenantId = Guid.NewGuid();
 
         using (_currentTenant.Change(tenantId))
         {
-            // 1) Create：租户自建 watchdog 作业 → 拒绝
-            var create = await Should.ThrowAsync<BusinessException>(() => _appService.CreateAsync(
-                new CreateScheduledJobDto
-                {
-                    Name = "tenant-watchdog",
-                    JobType = ScheduledJobConsts.BroadcastNotificationWatchdogJobType,
-                    CronExpression = "0 */15 * * * ?",
-                    IsEnabled = false,
-                    Description = "租户侧自建看门狗"
-                }));
+            var input = CreateInput("platform-job");
+            input.JobType = type;
+            var create = await Should.ThrowAsync<BusinessException>(() => _appService.CreateAsync(input));
             create.Code.ShouldBe(AbpAdminDomainErrorCodes.HostSideOnly);
 
-            // 2/3/4) Update/SetEnabled/Trigger：对绕过 AppService 落在租户的既有 watchdog 行同样拒绝
-            //（防白名单或 JobType 漂移后存量行失守）
-            var seededWatchdogId = Guid.Empty;
-            await WithUnitOfWorkAsync(async () =>
-            {
-                var job = new ScheduledJob(
-                    Guid.NewGuid(), tenantId, "seeded-watchdog",
-                    ScheduledJobConsts.BroadcastNotificationWatchdogJobType,
-                    "0 */15 * * * ?", "绕过 AppService 落的行", false);
-                await _jobRepository.InsertAsync(job, autoSave: true);
-                seededWatchdogId = job.Id;
-            });
+            var legacy = new ScheduledJob(Guid.NewGuid(), tenantId, "legacy", type,
+                "0 */15 * * * ?", "旧租户配置", isEnabled: true);
+            await WithUnitOfWorkAsync(() => _jobRepository.InsertAsync(legacy));
 
-            // UpdateScheduledJobDto 不含 JobType（不可改），守卫按库里行的 JobType 判定
-            var update = await Should.ThrowAsync<BusinessException>(() => _appService.UpdateAsync(seededWatchdogId,
-                new UpdateScheduledJobDto
+            var rows = await _appService.QueryAsync(new GridQueryInput { Keyword = "旧租户配置" });
+            rows.TotalCount.ShouldBe(0);
+            var update = await Should.ThrowAsync<BusinessException>(() =>
+                _appService.UpdateAsync(legacy.Id, new UpdateScheduledJobDto
                 {
-                    Name = "seeded-watchdog",
-                    CronExpression = "0 */10 * * * ?",
-                    Description = "改 cron"
+                    Name = "legacy",
+                    CronExpression = "0 */10 * * * ?"
                 }));
             update.Code.ShouldBe(AbpAdminDomainErrorCodes.HostSideOnly);
-
-            var enable = await Should.ThrowAsync<BusinessException>(
-                () => _appService.SetEnabledAsync(seededWatchdogId, true));
+            var enable = await Should.ThrowAsync<BusinessException>(() => _appService.SetEnabledAsync(legacy.Id, true));
             enable.Code.ShouldBe(AbpAdminDomainErrorCodes.HostSideOnly);
-
-            // 4) Trigger：禁用检查先于 Host-only 守卫（禁用行会先撞 ScheduledJobDisabled），
-            //    故用一行启用状态的 watchdog 行验证守卫本身
-            var enabledWatchdogId = Guid.Empty;
-            await WithUnitOfWorkAsync(async () =>
-            {
-                var job = new ScheduledJob(
-                    Guid.NewGuid(), tenantId, "seeded-watchdog-enabled",
-                    ScheduledJobConsts.BroadcastNotificationWatchdogJobType,
-                    "0 */15 * * * ?", "启用状态的看门狗", true);
-                await _jobRepository.InsertAsync(job, autoSave: true);
-                enabledWatchdogId = job.Id;
-            });
-
-            var trigger = await Should.ThrowAsync<BusinessException>(
-                () => _appService.TriggerAsync(enabledWatchdogId));
+            var trigger = await Should.ThrowAsync<BusinessException>(() => _appService.TriggerAsync(legacy.Id));
             trigger.Code.ShouldBe(AbpAdminDomainErrorCodes.HostSideOnly);
-
-            // 普通作业在租户侧照常可用（守卫只拦白名单）
-            var normal = await _appService.CreateAsync(new CreateScheduledJobDto
-            {
-                Name = "tenant-normal-job",
-                JobType = "AbpAdmin.ScheduledJobExecutionCleanup",
-                CronExpression = "0 0 3 * * ?",
-                IsEnabled = false,
-                Description = "普通类型"
-            });
-            normal.Id.ShouldNotBe(Guid.Empty);
+            var delete = await Should.ThrowAsync<BusinessException>(() => _appService.DeleteAsync(legacy.Id));
+            delete.Code.ShouldBe(AbpAdminDomainErrorCodes.HostSideOnly);
+            _scheduler.Calls.ShouldBeEmpty();
+            (await _jobRepository.GetAsync(legacy.Id)).IsEnabled.ShouldBeTrue();
         }
     }
 }

@@ -2,9 +2,6 @@ using System;
 
 namespace AbpAdmin.Gdpr;
 
-/// <summary>
-/// GDPR 下载 token 缓存项。token 即凭据，60 分钟过期。
-/// </summary>
 [Serializable]
 public class GdprDownloadTokenCacheItem
 {

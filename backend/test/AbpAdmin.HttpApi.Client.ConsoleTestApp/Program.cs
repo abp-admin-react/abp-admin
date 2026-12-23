@@ -8,7 +8,7 @@ namespace AbpAdmin.HttpApi.Client.ConsoleTestApp;
 
 class Program
 {
-    static async Task Main(string[] args)
+    static async Task Main()
     {
         using (var application = await AbpApplicationFactory.CreateAsync<AbpAdminConsoleApiClientModule>(options =>
         {

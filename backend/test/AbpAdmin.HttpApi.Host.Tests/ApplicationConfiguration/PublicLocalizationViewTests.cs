@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 using Shouldly;
 using Volo.Abp.AspNetCore.Mvc.ApplicationConfigurations;
 using Volo.Abp.Localization;
-using Xunit;
 
 namespace AbpAdmin.ApplicationConfiguration;
 

@@ -1,24 +1,15 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Security.Claims;
 using System.Threading.Tasks;
-using EasyAbp.NotificationService.Notifications;
 using Shouldly;
-using Volo.Abp.Data;
-using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Identity;
 using Volo.Abp.Modularity;
 using Volo.Abp.Security.Claims;
-using Volo.Abp.Users;
 using Xunit;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// "我的通知"测试：
-/// 只返回自己的站内信；未读数 3 → 全部已读 0 → 再发 1 → 1。
-/// </summary>
 public abstract class MyNotificationAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -26,7 +17,6 @@ public abstract class MyNotificationAppServiceTests<TStartupModule> : AbpAdminAp
 
     private readonly IMyNotificationAppService _myNotificationAppService;
     private readonly INotificationDispatcher _dispatcher;
-    private readonly INotificationRepository _notificationRepository;
     private readonly ICurrentPrincipalAccessor _currentPrincipalAccessor;
     private readonly IdentityUserManager _userManager;
 
@@ -34,7 +24,6 @@ public abstract class MyNotificationAppServiceTests<TStartupModule> : AbpAdminAp
     {
         _myNotificationAppService = GetRequiredService<IMyNotificationAppService>();
         _dispatcher = GetRequiredService<INotificationDispatcher>();
-        _notificationRepository = GetRequiredService<INotificationRepository>();
         _currentPrincipalAccessor = GetRequiredService<ICurrentPrincipalAccessor>();
         _userManager = GetRequiredService<IdentityUserManager>();
     }
@@ -64,7 +53,6 @@ public abstract class MyNotificationAppServiceTests<TStartupModule> : AbpAdminAp
     [Fact]
     public async Task GetList_Should_Return_Only_Own_InApp_Notifications()
     {
-        // 另一个用户
         var otherUser = new IdentityUser(Guid.NewGuid(), "t35-other-" + Guid.NewGuid().ToString("N")[..6], "t35-other@abp.io");
         (await _userManager.CreateAsync(otherUser, "Test@123456")).Succeeded.ShouldBeTrue();
 
@@ -72,7 +60,6 @@ public abstract class MyNotificationAppServiceTests<TStartupModule> : AbpAdminAp
         var titleB = "ut-other-" + Guid.NewGuid().ToString("N")[..8];
         await SendInAppAsync(AdminUserId, titleA);
         await SendInAppAsync(otherUser.Id, titleB);
-        // 给 admin 发一条短信渠道的通知——不应出现在"我的通知"里
         await WithUnitOfWorkAsync(async () =>
         {
             await _dispatcher.SendSmsAsync(new SendSmsNotificationInput
@@ -87,7 +74,7 @@ public abstract class MyNotificationAppServiceTests<TStartupModule> : AbpAdminAp
 
         result.Items.ShouldContain(x => x.Title == titleA);
         result.Items.ShouldNotContain(x => x.Title == titleB);
-        result.Items.ShouldAllBe(x => x.Title != null); // 短信记录的 Title 为 null 不会进来
+        result.Items.ShouldAllBe(x => x.Title != null);
         result.Items.ShouldNotContain(x => x.Title == null);
     }
 
@@ -134,8 +121,6 @@ public abstract class MyNotificationAppServiceTests<TStartupModule> : AbpAdminAp
             unread = await WithUnitOfWorkAsync(async () => await _myNotificationAppService.GetUnreadCountAsync());
             unread.Count.ShouldBe(0);
 
-            // Windows 上 DateTime.Now 分辨率约 15ms——等过一个 tick 边界，
-            // 保证新通知 CreationTime 的 Ticks 严格大于已读时间戳
             await Task.Delay(100);
             await SendInAppAsync(user.Id, "ut-c4-" + marker);
 

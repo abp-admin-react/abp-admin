@@ -14,11 +14,6 @@ using Xunit;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// INotificationDispatcher 门面测试：
-/// 三个发送方法各自创建对应渠道的 Notification 记录；广播写批次记录并入队作业。
-/// 发送本身由每通知一个的发送作业完成（测试环境 IsJobExecutionEnabled=false，手动执行）。
-/// </summary>
 public abstract class NotificationDispatcherTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -61,7 +56,7 @@ public abstract class NotificationDispatcherTests<TStartupModule> : AbpAdminAppl
                 .OrderByDescending(n => n.CreationTime)
                 .First();
             notification.NotificationMethod.ShouldBe(InAppNotificationConsts.NotificationMethod);
-            notification.Success.ShouldBeNull(); // 尚未发送（发送作业未执行）
+            notification.Success.ShouldBeNull();
 
             var info = await _notificationInfoRepository.GetAsync(notification.NotificationInfoId);
             info.GetInAppTitle().ShouldBe(title);
@@ -154,7 +149,6 @@ public abstract class NotificationDispatcherTests<TStartupModule> : AbpAdminAppl
     [Fact]
     public async Task SendInAppAsync_In_Tenant_Context_Should_Stamp_TenantId()
     {
-        // 租户内真实用户：先在该租户种一个用户（定向发送按租户内存在性过滤目标）
         var tenantId = Guid.NewGuid();
         var title = "ut-tenant-" + Guid.NewGuid().ToString("N")[..8];
         var tenantUserId = Guid.NewGuid();
@@ -192,7 +186,6 @@ public abstract class NotificationDispatcherTests<TStartupModule> : AbpAdminAppl
             });
         }
 
-        // host 上下文不应看到该租户的记录
         await WithUnitOfWorkAsync(async () =>
         {
             var infos = await _notificationInfoRepository.GetListAsync();
@@ -203,9 +196,6 @@ public abstract class NotificationDispatcherTests<TStartupModule> : AbpAdminAppl
     [Fact]
     public async Task SendInAppAsync_Should_Reject_Foreign_Tenant_UserIds()
     {
-        // sectest b07 回归锁：定向发送只认「当前租户内存在」的用户——租户外 Id
-        // （host 用户对租户上下文不可见）不得建行/投递，全部无效与空列表同错误码，
-        // 不泄露跨租户用户是否存在。
         var tenantId = Guid.NewGuid();
         using (GetRequiredService<ICurrentTenant>().Change(tenantId))
         {
@@ -214,7 +204,7 @@ public abstract class NotificationDispatcherTests<TStartupModule> : AbpAdminAppl
                 {
                     await _dispatcher.SendInAppAsync(new SendInAppNotificationInput
                     {
-                        UserIds = new List<Guid> { AdminUserId }, // host 用户，租户上下文不可见
+                        UserIds = new List<Guid> { AdminUserId },
                         Title = "ut-foreign",
                         Body = "跨租户探测"
                     });
@@ -232,7 +222,6 @@ public abstract class NotificationDispatcherTests<TStartupModule> : AbpAdminAppl
     [Fact]
     public async Task SendInAppAsync_Should_Throw_BusinessException_When_UserIds_Empty()
     {
-        // 空 UserIds 是业务校验错误（400），不是映射 500 的 ArgumentException
         var exception = await Should.ThrowAsync<Volo.Abp.BusinessException>(() =>
             WithUnitOfWorkAsync(async () =>
             {
@@ -271,7 +260,7 @@ public abstract class NotificationDispatcherTests<TStartupModule> : AbpAdminAppl
                 await _dispatcher.BroadcastAsync(new BroadcastNotificationInput
                 {
                     TargetType = NotificationBroadcastTargetTypes.Role,
-                    TargetId = null, // Role 必须带 TargetId
+                    TargetId = null,
                     NotificationMethods = new List<string> { InAppNotificationConsts.NotificationMethod },
                     Title = "t",
                     Body = "b"

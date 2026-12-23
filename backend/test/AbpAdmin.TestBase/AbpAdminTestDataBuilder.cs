@@ -16,8 +16,6 @@ public class AbpAdminTestDataSeedContributor : IDataSeedContributor, ITransientD
 
     public Task SeedAsync(DataSeedContext context)
     {
-        /* Seed additional test data... */
-
         using (_currentTenant.Change(context?.TenantId))
         {
             return Task.CompletedTask;

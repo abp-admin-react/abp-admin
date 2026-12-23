@@ -6,11 +6,7 @@ using Volo.Abp.AspNetCore.Mvc;
 
 namespace AbpAdmin.Controllers;
 
-/// <summary>
-/// GDPR 账户删除控制器。
-/// 应用服务只负责业务逻辑，HTTP 动词由此 Controller 钉死为 DELETE，
-/// 避免 ABP 动态 API 对 DELETE 请求 body 绑定的问题。
-/// </summary>
+/// <summary>通过 DELETE 请求体确认密码并删除本人账户。</summary>
 [Route("api/app/gdpr-request")]
 [Authorize]
 public class GdprAccountController : AbpController

@@ -9,9 +9,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// 站内信发送作业，照模块的 SmsNotificationSendingJob 写。
-/// </summary>
 public class InAppNotificationSendingJob : IAsyncBackgroundJob<InAppNotificationSendingJobArgs>, ITransientDependency
 {
     private readonly InAppNotificationManager _inAppNotificationManager;

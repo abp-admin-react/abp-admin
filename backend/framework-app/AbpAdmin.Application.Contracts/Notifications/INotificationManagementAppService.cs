@@ -8,13 +8,7 @@ using Volo.Abp.Application.Services;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// 管理侧通知服务。全部端点要 EasyAbp.NotificationService.Notification.Manage。
-/// 不用模块的 INotificationAppService 做列表，因为它的筛选表达不了"默认排除重试记录"
-/// （RetryForNotificationId == null）且给不出每行的重试次数/最终状态（3.9.0 反编译核实其
-/// NotificationGetListInput 的 RetryForNotificationId 只能等值过滤）。
-/// 模块自己的只读端点仍然暴露（/api/notification-service/notification），Manage 约束不变。
-/// </summary>
+/// <summary>管理全部通知和发送记录，要求通知管理权限。</summary>
 public interface INotificationManagementAppService : IApplicationService
 {
     Task<PagedResultDto<NotificationListItemDto>> QueryAsync(bool includeRetries, GridQueryInput input);
@@ -24,11 +18,14 @@ public interface INotificationManagementAppService : IApplicationService
     /// <summary>详情 + 完整尝试链（原记录 + 所有重试记录，按时间升序）。</summary>
     Task<NotificationDetailDto> GetAsync(Guid id);
 
-    /// <summary>手动重试：新建一条 RetryForNotificationId 指向原记录的通知，走模块的发送管线。</summary>
+    /// <summary>仅当整条发送链都失败时才允许重试，重试记录统一指向原通知。</summary>
     Task RetryAsync(Guid id);
 
     /// <summary>发公告（fan-out 后台作业分批），返回批次 id。</summary>
     Task<Guid> BroadcastAsync(BroadcastNotificationInput input);
+
+    /// <summary>仅估算当前租户的目标账号数，不写入通知或创建广播批次。</summary>
+    Task<NotificationAudienceDto> PreviewAudienceAsync(NotificationAudienceInput input);
 
     /// <summary>手动发送给指定用户（逐渠道调 INotificationDispatcher）。</summary>
     Task SendToUsersAsync(SendToUsersNotificationInput input);
@@ -56,12 +53,7 @@ public class SendToUsersNotificationInput
 
     public Dictionary<string, object>? SmsProperties { get; set; }
 
-    /// <summary>
-    /// 目标租户（ABP 官网 CurrentTenant.Change 口径）。
-    /// 宿主上下文发往租户用户时必须显式传入：服务端会 Change 进该租户再过滤/投递。
-    /// 省略则沿用 ambient CurrentTenant（租户操作者本侧发送；宿主省略且 UserIds 属租户 → EmptyUserIds）。
-    /// 租户操作者不得填入与当前租户不同的 Id。
-    /// </summary>
+    /// <summary>目标租户。宿主向租户用户投递时必须指定，省略时沿用当前租户。租户用户不能跨租户投递。</summary>
     public Guid? TenantId { get; set; }
 }
 
@@ -80,8 +72,7 @@ public class GetNotificationListInput : PagedAndSortedResultRequestDto
 
     public DateTime? CreationTimeEnd { get; set; }
 
-    /// <summary>是否包含重试记录（RetryForNotificationId != null 的行）。默认 false——
-    /// 列表默认只显示原始通知，避免重试记录把列表刷满（规格第 12 步）。</summary>
+    /// <summary>是否同时列出重试记录，默认只列原始通知。</summary>
     public bool IncludeRetries { get; set; }
 }
 
@@ -107,6 +98,9 @@ public class NotificationListItemDto
 
     public DateTime CreationTime { get; set; }
 
+    /// <summary>重试行所属的原通知 ID。列表只在原通知行提供重试入口。</summary>
+    public Guid? RetryForNotificationId { get; set; }
+
     /// <summary>该原始通知的重试次数。</summary>
     public int RetryCount { get; set; }
 
@@ -117,8 +111,6 @@ public class NotificationListItemDto
 [Serializable]
 public class NotificationDetailDto : NotificationListItemDto
 {
-    public Guid? RetryForNotificationId { get; set; }
-
     /// <summary>NotificationInfo 的 ExtraProperties（标题/正文等都在里面——模块没有结构化正文列）。</summary>
     public Dictionary<string, object?>? NotificationInfoProperties { get; set; }
 
@@ -166,4 +158,23 @@ public class NotificationBroadcastDto
     public DateTime CreationTime { get; set; }
 
     public DateTime? CompletionTime { get; set; }
+}
+
+public class NotificationAudienceInput
+{
+    [Required]
+    public string TargetType { get; set; } = string.Empty;
+
+    public Guid? TargetId { get; set; }
+
+    public List<Guid>? UserIds { get; set; }
+}
+
+public class NotificationAudienceDto
+{
+    public Guid? TenantId { get; set; }
+
+    public string? TenantName { get; set; }
+
+    public int Count { get; set; }
 }

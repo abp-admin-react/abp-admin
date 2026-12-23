@@ -1,11 +1,8 @@
-using System;
-using AbpAdmin.OperationLogs;
 using Shouldly;
 using Xunit;
 
 namespace AbpAdmin.OperationLogs;
 
-/* 复现浏览器实测 bug：匿名快照 old 有值（{{old.code}} 能渲染），但 _diff 输出旧值 (空)。 */
 public class OperationLogDifferDiagnosisTests
 {
     private class Snapshot

@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Volo.Abp;
+using Volo.Abp.Data;
 using Volo.Abp.Domain.Entities;
 using Volo.Abp.ExceptionHandling;
 using Volo.Abp.Validation;
@@ -28,8 +29,18 @@ public sealed class ClientErrorFaultController : ControllerBase
     public const string StringFailurePath = "/api/client-error-test/string-failure";
     public const string RegisteredPath = "/api/client-error-test/registered";
     public const string ValidationPath = "/api/client-error-test/validation";
+    public const string ConcurrencyPath = "/api/client-error-test/concurrency";
     public const string MissingEntityPath = "/api/client-error-test/missing-entity";
+    public const string AuthorizationPath = "/api/client-error-test/authorization";
     public const string Marker = "INTERNAL_ONLY_MARKER";
+
+    [HttpGet(AuthorizationPath)]
+    public IActionResult Denied(bool authenticated)
+    {
+        if (authenticated)
+            HttpContext.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity("employee"));
+        throw new Volo.Abp.Authorization.AbpAuthorizationException(Marker, "Volo.Authorization:010001");
+    }
 
     [HttpGet(BoomPath)]
     public IActionResult Boom()
@@ -37,15 +48,15 @@ public sealed class ClientErrorFaultController : ControllerBase
         throw new InvalidOperationException($"{Marker} SELECT * FROM secrets");
     }
 
-    /// <summary>
-    /// A01：已登记内部码必须投影为公开码和当前语言文案，异常 Data 不得原样下发。
-    /// </summary>
     [HttpGet(RegisteredPath)]
     public IActionResult Registered()
     {
         throw new BusinessException(ClientErrorCodes.NotFound)
             .WithData(Marker, "SELECT * FROM secrets");
     }
+
+    [HttpGet(ConcurrencyPath)]
+    public IActionResult Concurrency() => throw new AbpDbConcurrencyException(Marker);
 
     [HttpGet(ValidationPath)]
     public IActionResult Validation()

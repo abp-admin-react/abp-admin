@@ -6,11 +6,6 @@ using Xunit;
 
 namespace AbpAdmin.Samples;
 
-/* This is just an example test class.
- * Normally, you don't test code of the modules you are using
- * (like IdentityUserManager here).
- * Only test your own domain services.
- */
 public abstract class SampleDomainTests<TStartupModule> : AbpAdminDomainTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -28,19 +23,16 @@ public abstract class SampleDomainTests<TStartupModule> : AbpAdminDomainTestBase
     {
         IdentityUser adminUser;
 
-        /* Need to manually start Unit Of Work because
-         * FirstOrDefaultAsync should be executed while db connection / context is available.
-         */
         await WithUnitOfWorkAsync(async () =>
         {
             adminUser = await _identityUserRepository
-                .FindByNormalizedUserNameAsync("ADMIN");
+                .FindByNormalizedUserNameAsync("SUPERADMIN");
 
             await _identityUserManager.SetEmailAsync(adminUser, "newemail@abp.io");
             await _identityUserRepository.UpdateAsync(adminUser);
         });
 
-        adminUser = await _identityUserRepository.FindByNormalizedUserNameAsync("ADMIN");
+        adminUser = await _identityUserRepository.FindByNormalizedUserNameAsync("SUPERADMIN");
         adminUser.Email.ShouldBe("newemail@abp.io");
     }
 }

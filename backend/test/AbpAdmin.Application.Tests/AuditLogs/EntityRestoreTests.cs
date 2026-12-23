@@ -14,17 +14,6 @@ using Xunit;
 
 namespace AbpAdmin.AuditLogs;
 
-/* 实体变更一键回滚（RestoreEntityChangeAsync）集成测试。
- *
- * 数据策略与 AuditLogStatisticsTests 一致：审计侧手工插入 AuditLog/EntityChange（属性值按
- * EntityHistoryHelper 的真实形态以 JSON 序列化落库），业务侧用真实 IdentityUser——
- * 回滚的真实效果（属性被写回）必须落在真实仓储上验证，不能只用审计侧假数据自证。
- * 用户名带唯一标记，测试库在 collection 内共享。
- *
- * 注意：EntityChange.Id 在其构造器内部由 IGuidGenerator 生成（入参只有 AuditLogId），
- * 调用 RestoreEntityChangeAsync 必须用 CreateEntityChangeForUserAsync 返回对象的 Id，
- * 不能用审计日志的 Id。
- */
 public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -44,9 +33,6 @@ public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TSta
     [Fact]
     public async Task Restore_Should_Write_Original_Values_Back()
     {
-        // Arrange：真实用户先被"改坏"（Name/Surname/IsExternal 变更），审计里存着改前的 JSON 值。
-        // 属性选择有讲究：IdentityUser 只有 Name/Surname/IsExternal 是公开 setter，
-        // 这三个恰好覆盖 string 与 bool 两种 JSON 反序列化路径。
         var user = await CreateTestUserAsync();
         const string originalName = "AliceRestore";
         const string changedName = "BobBroken";
@@ -71,7 +57,6 @@ public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TSta
             await _userRepository.UpdateAsync(tracked);
         });
 
-        // Act
         var result = await _auditLogAppService.RestoreEntityChangeAsync(new RestoreEntityChangeInput
         {
             EntityChangeId = change.Id,
@@ -79,7 +64,6 @@ public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TSta
             EntityTypeFullName = "Volo.Abp.Identity.IdentityUser"
         });
 
-        // Assert：值写回，跳过列表为空
         result.RestoredProperties.ShouldBe(new[] { "Name", "Surname", "IsExternal" }, ignoreOrder: true);
         result.SkippedProperties.ShouldBeEmpty();
 
@@ -102,7 +86,6 @@ public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TSta
             new Dictionary<string, (object? original, object current)>
             {
                 ["Name"] = ("AliceSkip", "BobSkip"),
-                // 影子属性/已删除属性：实体上解析不到，应跳过而非整体失败
                 ["GhostProperty"] = ("x", "y"),
             });
 
@@ -167,7 +150,6 @@ public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TSta
                 ["Name"] = ("a", "b")
             });
 
-        // 用别人的实体 Id（同一类型）来认领这条变更 → 拒绝（按错误码区分拒绝路径）
         var exception = await Should.ThrowAsync<UserFriendlyException>(() =>
             _auditLogAppService.RestoreEntityChangeAsync(new RestoreEntityChangeInput
             {
@@ -181,7 +163,6 @@ public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TSta
     [Fact]
     public async Task Restore_Should_Reject_Entity_Type_Outside_Whitelist()
     {
-        // 白名单外实体（AddAllEntities 审计里有记录也不允许回滚）：用一段不存在于白名单的实体类型名
         var exception = await Should.ThrowAsync<UserFriendlyException>(() =>
             _auditLogAppService.RestoreEntityChangeAsync(new RestoreEntityChangeInput
             {
@@ -195,7 +176,6 @@ public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TSta
     [Fact]
     public async Task Restore_Should_Not_Write_Redacted_Values_Into_Sensitive_Properties()
     {
-        // SecurityStamp 在脱敏黑名单内：即使审计记录里存着掩码，回滚也必须跳过而不是写回
         var user = await CreateTestUserAsync();
         const string currentStamp = "stamp-after-change";
 
@@ -221,7 +201,6 @@ public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TSta
             EntityTypeFullName = "Volo.Abp.Identity.IdentityUser"
         });
 
-        // SecurityStamp 被跳过并说明；Name 正常还原
         result.RestoredProperties.ShouldBe(new[] { "Name" });
         var skipped = result.SkippedProperties.ShouldHaveSingleItem();
         skipped.PropertyName.ShouldBe("SecurityStamp");
@@ -236,7 +215,6 @@ public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TSta
     [Fact]
     public async Task Restore_Then_Restore_Again_Should_Roll_Forward()
     {
-        // 前滚闭环：回滚生成新的 Updated 变更，对其再回滚可把值改回"被改坏"的状态
         var user = await CreateTestUserAsync();
 
         var change = await CreateEntityChangeForUserAsync(
@@ -260,7 +238,6 @@ public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TSta
             EntityTypeFullName = "Volo.Abp.Identity.IdentityUser"
         });
 
-        // 回滚本身是受审计变更：从审计库取出该实体最新一条 Updated 记录再回滚（前滚）
         var history = await _auditLogAppService.GetEntityChangeHistoryAsync(new GetEntityChangeHistoryInput
         {
             EntityTypeFullName = "Volo.Abp.Identity.IdentityUser",
@@ -326,11 +303,6 @@ public abstract class EntityRestoreTests<TStartupModule> : AuditLogTestBase<TSta
         return user;
     }
 
-    /// <summary>
-    /// 插入一条审计日志并返回其中的实体变更记录（Id 在 EntityChange 构造器内生成）。
-    /// 属性值按 ABP EntityHistoryHelper 的落库形态（JsonSerializer.Serialize）写入，
-    /// 保证反序列化路径与生产一致。
-    /// </summary>
     private async Task<EntityChange> CreateEntityChangeForUserAsync(
         IdentityUser user,
         EntityChangeType changeType,

@@ -20,10 +20,6 @@ public class RuntimeInfoAppService : AbpAdminAppService, IRuntimeInfoAppService
             TimeZoneInfo.Local));
     }
 
-    /// <summary>
-    /// 优先用正在运行的 AbpAdmin 宿主程序集（发布出去的就是它）。
-    /// 测试宿主的入口程序集不是产品，回落到本程序集，版本仍来自 common.props。
-    /// </summary>
     private static Assembly ResolveProductAssembly()
     {
         var entry = Assembly.GetEntryAssembly();

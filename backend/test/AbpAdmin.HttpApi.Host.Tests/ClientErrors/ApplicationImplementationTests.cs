@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using AbpAdmin.ClientErrors;
 using AbpAdmin.Domain.ClientErrors;
 using Shouldly;
 using Volo.Abp;

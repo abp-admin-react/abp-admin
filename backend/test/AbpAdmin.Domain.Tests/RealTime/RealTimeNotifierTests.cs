@@ -6,13 +6,6 @@ using Xunit;
 
 namespace AbpAdmin.RealTime;
 
-/* IRealTimeNotifier 门面测试（无 SignalR 的宿主形态，即 DbMigrator / 单测的形状）。
- * 验收点：
- * - 没引 SignalR 时 IRealTimeNotifier 解析到 NullRealTimeNotifier（兜底存在，业务代码可注入）
- * - Null 实现的三个方法静默完成、绝不抛出（推送不能影响主流程）
- * SignalR 实现（SignalRRealTimeNotifier 替换 Null）的注册核对在
- * test/AbpAdmin.HttpApi.Host.Tests/SignalR/SignalRServiceRegistrationTests.cs。
- */
 public abstract class RealTimeNotifierTests<TStartupModule> : AbpAdminDomainTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {

@@ -5,11 +5,6 @@ using Volo.Abp.Sms;
 
 namespace AbpAdmin.Sms;
 
-/// <summary>
-/// SmsMessage.Properties 的容错读取。
-/// 属性值经分布式事件 JSON 序列化一圈后会变成 JsonElement 而不是 string，
-/// 直接 `as string` 会静默拿到 null（EasyAbp 的 TencentCloudSmsSender 就有这个坑），这里统一处理。
-/// </summary>
 internal static class SmsMessagePropertyReader
 {
     public static string? GetString(SmsMessage message, string key)
@@ -39,7 +34,6 @@ internal static class SmsMessagePropertyReader
         switch (value)
         {
             case string s:
-                // JSON 字符串形式（"["a","b"]"）
                 return JsonSerializer.Deserialize<string[]>(s);
             case IEnumerable<string> list:
                 return list.ToArray();

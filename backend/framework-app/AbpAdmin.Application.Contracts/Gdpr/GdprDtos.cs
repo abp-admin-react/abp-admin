@@ -57,6 +57,6 @@ public class DeleteAccountInput
     /// 当前登录密码，用于二次确认。
     /// </summary>
     [Required]
-    [DisableAuditing] // 防止明文密码被序列化进 AbpAuditLogAction.Parameters（审计全开的项目里会永久留存）
+    [DisableAuditing]
     public string Password { get; set; } = default!;
 }

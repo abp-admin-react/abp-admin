@@ -35,10 +35,6 @@ public class EfCoreSettingUiMaskingTests : SettingUiMaskingTests<EfCoreSettingUi
 {
 }
 
-/// <summary>
-/// 脱敏测试专用启动模块：EFCore 测试模块 + IOperationLogWriter 录制替身
-/// （操作日志断言需要；真实 writer 的行为由 EfCoreOperationLogWriterTests 自己测）。
-/// </summary>
 [DependsOn(typeof(AbpAdminEntityFrameworkCoreTestModule), typeof(AbpAdminSettingUiMaskingTestModule))]
 public class EfCoreSettingUiMaskingTestModule : AbpModule
 {

@@ -13,10 +13,6 @@ using Xunit;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// SettingUi 加密设置项脱敏测试（信息泄露风险点的验收）：
-/// GET /api/setting-ui 不下发加密项明文；提交空值不清空已保存的密钥。
-/// </summary>
 public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -34,8 +30,6 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
     [Fact]
     public void SettingUiAppService_Should_Be_Replaced_By_Masked_Implementation()
     {
-        // ABP 应用服务经 Castle 动态代理（本例是 IApplicationService 接口代理），
-        // 解开代理拿目标对象再判断类型
         var target = _settingUiAppService is Castle.DynamicProxy.IProxyTargetAccessor accessor
             ? accessor.DynProxyGetTarget()
             : _settingUiAppService;
@@ -59,7 +53,6 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
 
             var allInfos = groups.SelectMany(g => g.SettingInfos).ToList();
 
-            // 加密项：值为 null（脱敏）且控件类型为密码框，不是明文
             var secret = allInfos.First(x => x.Name == AbpAdminSettings.Sms.AliyunAccessKeySecret);
             secret.Value.ShouldBeNull();
             secret.Properties["Type"].ShouldBe("password");
@@ -67,7 +60,6 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
             smtpPassword.Value.ShouldBeNull();
             smtpPassword.Properties["Type"].ShouldBe("password");
 
-            // 非加密项：正常下发明文
             var akid = allInfos.First(x => x.Name == AbpAdminSettings.Sms.AliyunAccessKeyId);
             akid.Value.ShouldBe("plain-akid");
         }
@@ -90,7 +82,6 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
 
         try
         {
-            // 模拟 SettingUi 保存：整组提交时加密项带的是空值（前端不回显），不应覆盖已保存的密钥
             await WithUnitOfWorkAsync(async () =>
                 await _settingUiAppService.SetSettingValuesAsync(new Dictionary<string, string>
                 {
@@ -101,7 +92,6 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
                 await _settingProvider.GetOrNullAsync(AbpAdminSettings.Sms.TencentCloudSecretKey));
             value.ShouldBe("existing-secret");
 
-            // 非空值正常更新
             await WithUnitOfWorkAsync(async () =>
                 await _settingUiAppService.SetSettingValuesAsync(new Dictionary<string, string>
                 {
@@ -122,8 +112,6 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
     [Fact]
     public async Task Explicit_Reset_Should_Clear_Encrypted_Setting()
     {
-        // 副作用形态：ResetSettingValuesAsync 走 SetAsync(name, null)，
-        // 被"空值不覆盖"守卫拦下 → 加密项永远无法重置清空。现在显式重置绕过守卫。
         await WithUnitOfWorkAsync(async () =>
             await _settingManager.SetGlobalAsync(AbpAdminSettings.Sms.TencentCloudSecretKey, "to-be-reset"));
 
@@ -144,17 +132,9 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
         }
     }
 
-    /// <summary>
-    /// 操作日志纪律（模块五收口）：Set/Reset 各写一条语义日志，
-    /// 只记设置名——密钥值与空值项的键名都不得出现（审计参数已被 IgnoredTypes 关掉，
-    /// 这条日志是"谁改了什么"的唯一轨迹，泄露值等于审计脱敏白做）。
-    /// 日志经 UoW OnCompleted 在提交后写（requiresNew 日志 UoW 与业务事务分离，
-    /// 提交后才落笔——不与业务写同事务）——WithUnitOfWorkAsync 的 CompleteAsync 会同步触发断言路径。
-    /// </summary>
     [Fact]
     public async Task Set_And_Reset_Should_Write_Operation_Log_With_Names_Only()
     {
-        // 经接口解析再 cast 回录制器（专用模块里显式注册的映射，见 RecordingOperationLogWriter 注释）
         var recorder = GetRequiredService<AbpAdmin.OperationLogs.IOperationLogWriter>()
             .ShouldBeAssignableTo<RecordingOperationLogWriter>()!;
         recorder.Entries.Clear();
@@ -164,7 +144,6 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
             await _settingUiAppService.SetSettingValuesAsync(new Dictionary<string, string>
             {
                 ["Setting_AbpAdmin_Account_PreventEmailEnumeration"] = "true",
-                // 空值项（加密项不回显）不应出现在日志的 Extra 里
                 ["Setting_AbpAdmin_Sms_Aliyun_AccessKeySecret"] = ""
             });
         });
@@ -180,7 +159,6 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
         var setEntry = recorder.Entries[0];
         setEntry.SubType.ShouldBe("保存设置值");
         setEntry.Success.ShouldBeTrue();
-        // Extra 记的是还原后的设置名（Abp.X.Y），不是表单键（Setting_Abp_X_Y）
         setEntry.Extra!.ShouldContain("AbpAdmin.Account.PreventEmailEnumeration");
         setEntry.Extra!.ShouldNotContain("Setting_");
         setEntry.Extra!.ShouldNotContain("AbpAdmin.Sms.Aliyun.AccessKeySecret");
@@ -190,7 +168,6 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
         resetEntry.Success.ShouldBeTrue();
         resetEntry.Extra!.ShouldContain(AbpAdminSettings.Sms.TencentCloudSecretKey);
 
-        // 密钥值永不落库：任何字段都不得含真实提交值
         foreach (var entry in recorder.Entries)
         {
             entry.Extra!.ShouldNotContain("new-secret");
@@ -201,10 +178,6 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
     [Fact]
     public async Task Host_Reset_Should_Clear_Tenant_Null_Key_Row()
     {
-        // host 侧管理页（EasyAbp 保存路由）把保存写到 T 层且 ProviderKey 为空——
-        // ResetSettingValuesAsync 的 host 分支必须同步清掉这一层，否则"重置为默认值"
-        // 后读链（TenantSettingValueProvider 对 host 读 null key 行）仍命中旧值。
-        // 修复前本用例红：T(null) 行残留，读回 "stale" 而不是定义默认值。
         await WithUnitOfWorkAsync(async () =>
             await _settingManager.SetAsync(
                 AbpAdminSettings.System.SiteTitle, "stale",
@@ -218,7 +191,7 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
 
             var value = await WithUnitOfWorkAsync(async () =>
                 await _settingProvider.GetOrNullAsync(AbpAdminSettings.System.SiteTitle));
-            value.ShouldBe("AbpAdmin"); // 回落 System 域定义默认值
+            value.ShouldBe("AbpAdmin");
         }
         finally
         {
@@ -232,8 +205,6 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
     [Fact]
     public async Task Tenant_Reset_Should_Not_Wipe_Global_Layer()
     {
-        // 租户管理员的"重置为默认值"只清自己能写到的层（U + 本租户 T），
-        // 不得抹掉 host 写入的 G 层默认——这是 host/tenant 重置范围的隔离钉。
         await WithUnitOfWorkAsync(async () =>
             await _settingManager.SetGlobalAsync(AbpAdminSettings.System.SiteTitle, "global-value"));
 
@@ -249,7 +220,7 @@ public abstract class SettingUiMaskingTests<TStartupModule> : AbpAdminApplicatio
 
             var value = await WithUnitOfWorkAsync(async () =>
                 await _settingProvider.GetOrNullAsync(AbpAdminSettings.System.SiteTitle));
-            value.ShouldBe("global-value"); // G 层完好，读链回落命中它
+            value.ShouldBe("global-value");
         }
         finally
         {

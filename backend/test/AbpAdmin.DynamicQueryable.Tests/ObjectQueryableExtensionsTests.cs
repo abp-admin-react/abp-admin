@@ -7,10 +7,6 @@ using Xunit;
 
 namespace AbpAdmin.DynamicQueryable.Tests;
 
-/// <summary>
-/// 动态查询表达式构建的纯单测（LINQ to Objects 执行，验证语义而非 SQL 翻译；
-/// SQL 侧的正确性由使用方的集成测试承担——EF 的表达式翻译是同一表达式树）。
-/// </summary>
 public class ObjectQueryableExtensionsTests
 {
     private sealed record Person(
@@ -31,7 +27,6 @@ public class ObjectQueryableExtensionsTests
         new("dave", 22, true, null, PersonKind.Admin, Guid.Empty),
     };
 
-    /// <summary>模拟调用方的可筛字段白名单（常规用例全字段放开；白名单拒绝语义由专测用窄白名单钉住）。</summary>
     private static readonly string[] SearchableFields =
     {
         "UserName", "Age", "IsActive", "LastLoginAt", "Kind", "TenantId",
@@ -64,7 +59,6 @@ public class ObjectQueryableExtensionsTests
     {
         Apply(C("Age", DynamicComparison.GreaterThan, "30")).Select(p => p.UserName).ShouldBe(new[] { "carol" });
         Apply(C("Age", DynamicComparison.LessThanOrEqual, "22")).Count().ShouldBe(2);
-        // 可空类型：HasValue 为假的不参与比较；alice 的登录时间恰等于边界值，不在 GreaterThan 结果内
         Apply(C("LastLoginAt", DynamicComparison.GreaterThan, "2026-01-01T00:00:00"))
             .Select(p => p.UserName)
             .ShouldBe(new[] { "carol" });
@@ -93,12 +87,10 @@ public class ObjectQueryableExtensionsTests
     [Fact]
     public void Logic_Combines_Accumulated_Branches()
     {
-        // AND：所有条件相与
         Apply(
             C("Age", DynamicComparison.Equal, "22"),
             C("IsActive", DynamicComparison.Equal, "true")).ShouldHaveSingleItem().UserName.ShouldBe("dave");
 
-        // OR：第二个条件声明 Or，与第一个相或
         Apply(
             C("UserName", DynamicComparison.Equal, "alice"),
             C("UserName", DynamicComparison.Equal, "bob", DynamicLogic.Or))
@@ -108,18 +100,32 @@ public class ObjectQueryableExtensionsTests
     [Fact]
     public void Or_Then_And_Binds_To_Accumulated_Body()
     {
-        // 累计语义：(Age=22) ∨ (UserName=alice)，再 ∧ (IsActive=true)
-        // => ({bob,dave} ∪ {alice}) ∩ {alice,carol,dave} = {alice, dave}；
-        // 若实现被误改成相邻两两结合 ((22∧alice)∨true) 则全员入选
         var result = Apply(
             C("Age", DynamicComparison.Equal, "22"),
             C("UserName", DynamicComparison.Equal, "alice", DynamicLogic.Or),
             C("IsActive", DynamicComparison.Equal, "true", DynamicLogic.And));
         result.Select(p => p.UserName).ShouldBe(new[] { "alice", "dave" });
 
-        // 首条件的 Logic.Or 无效果（没有前值可结合）
         var firstOr = Apply(C("UserName", DynamicComparison.Equal, "alice", DynamicLogic.Or));
         firstOr.ShouldHaveSingleItem().UserName.ShouldBe("alice");
+    }
+
+    [Fact]
+    public void Field_guard_applies_to_negative_and_null_comparisons_but_preserves_public_matches()
+    {
+        var people = People.AsQueryable();
+        var guarded = people.DynamicQuery(
+            [
+                C("UserName", DynamicComparison.Equal, "bob"),
+                C("Age", DynamicComparison.NotEqual, "30", DynamicLogic.Or)
+            ],
+            SearchableFields,
+            field => field == "Age" ? row => row.Kind == PersonKind.Admin : null);
+        guarded.Select(p => p.UserName).ShouldBe(new[] { "bob", "dave" });
+
+        people.DynamicQuery([C("LastLoginAt", DynamicComparison.Null)], SearchableFields,
+                field => field == "LastLoginAt" ? row => row.IsActive : null)
+            .ShouldHaveSingleItem().UserName.ShouldBe("dave");
     }
 
     [Fact]
@@ -131,7 +137,6 @@ public class ObjectQueryableExtensionsTests
     [Fact]
     public void Unknown_Field_Throws()
     {
-        // 字段必须真实存在：fail-closed，不可能借字段名注入
         Should.Throw<ArgumentException>(() =>
             Apply(C("NotExists", DynamicComparison.Equal, "1")).ToList());
     }
@@ -139,8 +144,6 @@ public class ObjectQueryableExtensionsTests
     [Fact]
     public void Field_Outside_Whitelist_Throws_Even_If_Property_Exists()
     {
-        // 安全契约内聚：TenantId 是真实存在的属性（PropertyOrField 可解析），
-        // 但不在调用方白名单内即拒绝——防"借任意真实属性/导航链做筛选"的信息暴露面
         var exception = Should.Throw<ArgumentException>(() =>
             People.AsQueryable().DynamicQuery(
                 new[] { C("TenantId", DynamicComparison.Equal, Guid.Empty.ToString()) },
@@ -152,8 +155,6 @@ public class ObjectQueryableExtensionsTests
     [Fact]
     public void Whitelist_Match_Is_Case_Sensitive_Ordinal()
     {
-        // 契约钉住：白名单按 Ordinal 精确匹配（与调用方 fieldMap 字典同语义）。
-        // 若未来"顺手"换成 IgnoreCase，等于静默放大每个调用方的白名单——必须红
         Should.Throw<ArgumentException>(() =>
             People.AsQueryable().DynamicQuery(
                 new[] { C("username", DynamicComparison.Equal, "alice") },
@@ -163,8 +164,6 @@ public class ObjectQueryableExtensionsTests
     [Fact]
     public void Null_Field_Throws_Argument_Not_NullReference()
     {
-        // 契约钉住：Field=null 走白名单 Contains(null) 抛 ArgumentException（fail-closed），
-        // 而不是落到表达式构建阶段变成别的异常形态（AppService 侧 400 映射依赖这个类型）
         Should.Throw<ArgumentException>(() =>
             People.AsQueryable().DynamicQuery(
                 new[] { C(null!, DynamicComparison.Equal, "alice") },

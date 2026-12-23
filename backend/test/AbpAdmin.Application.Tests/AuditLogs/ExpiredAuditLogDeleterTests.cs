@@ -12,14 +12,6 @@ using Xunit;
 
 namespace AbpAdmin.AuditLogs;
 
-/* 审计日志对标：过期清理测试（03-batch2-pro-parity.md 验收标准：
- * 「ExpiredAuditLogDeleterTests.cs 覆盖两层开关」）。
- * 已把 ExpiredAuditLogDeleterWorker 迁移为 AuditLogCleanupJobHandler，
- * 这里测 handler 本体：
- * - host 总开关开 + 保留 1 天：3 天前的日志被删，当天的保留；
- * - host 总开关关：即使天数设置存在，一条都不删。
- * 设置在共享测试库里全局生效，每个用例 finally 恢复默认并删除插入的行，避免污染其他用例。
- */
 public abstract class ExpiredAuditLogDeleterTests<TStartupModule> : AuditLogTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -61,7 +53,6 @@ public abstract class ExpiredAuditLogDeleterTests<TStartupModule> : AuditLogTest
     [Fact]
     public async Task Should_Delete_Expired_Logs_When_Host_Switch_Enabled()
     {
-        // Arrange - host 总开关开，保留天数设为 1
         await _settingManager.SetGlobalAsync(AbpAdminSettings.Audit.ExpiredItemDeletionEnabled, "true");
         await _settingManager.SetGlobalAsync(AbpAdminSettings.Audit.ExpiredItemDeletionPeriodDays, "1");
 
@@ -71,7 +62,6 @@ public abstract class ExpiredAuditLogDeleterTests<TStartupModule> : AuditLogTest
 
         try
         {
-            // Act - 手动触发 host 级清理作业（TenantId 为 null = host 级语义）
             await GetCleanupHandler().ExecuteAsync(new ScheduledJobContext
             {
                 ScheduledJobId = Guid.NewGuid(),
@@ -79,7 +69,6 @@ public abstract class ExpiredAuditLogDeleterTests<TStartupModule> : AuditLogTest
                 JobType = AuditLogCleanupJobHandler.JobTypeName
             });
 
-            // Assert - 3 天前的被删，当天的保留
             (await LogExistsAsync(expiredLog.Id)).ShouldBeFalse();
             (await LogExistsAsync(recentLog.Id)).ShouldBeTrue();
         }
@@ -94,7 +83,6 @@ public abstract class ExpiredAuditLogDeleterTests<TStartupModule> : AuditLogTest
     [Fact]
     public async Task Should_Not_Delete_When_Host_Switch_Disabled()
     {
-        // Arrange - host 侧总开关关闭，天数设置存在也不生效
         await _settingManager.SetGlobalAsync(AbpAdminSettings.Audit.ExpiredItemDeletionEnabled, "false");
         await _settingManager.SetGlobalAsync(AbpAdminSettings.Audit.ExpiredItemDeletionPeriodDays, "1");
 
@@ -103,7 +91,6 @@ public abstract class ExpiredAuditLogDeleterTests<TStartupModule> : AuditLogTest
 
         try
         {
-            // Act
             await GetCleanupHandler().ExecuteAsync(new ScheduledJobContext
             {
                 ScheduledJobId = Guid.NewGuid(),
@@ -111,7 +98,6 @@ public abstract class ExpiredAuditLogDeleterTests<TStartupModule> : AuditLogTest
                 JobType = AuditLogCleanupJobHandler.JobTypeName
             });
 
-            // Assert - 一条都不删
             (await LogExistsAsync(expiredLog.Id)).ShouldBeTrue();
         }
         finally

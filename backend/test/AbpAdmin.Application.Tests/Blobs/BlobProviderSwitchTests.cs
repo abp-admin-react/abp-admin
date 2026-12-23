@@ -1,6 +1,4 @@
-using System.Text;
 using System.Threading.Tasks;
-using AbpAdmin.Blobs;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Volo.Abp.BlobStoring;
@@ -9,9 +7,6 @@ using Xunit;
 
 namespace AbpAdmin.Blobs;
 
-/* 验证 BLOB 存储多 provider 改造。
- * 默认（未配置 Blob 节）回落 Database provider，存取应成功。
- */
 public abstract class BlobProviderSwitchTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -44,7 +39,6 @@ public abstract class BlobProviderSwitchTests<TStartupModule> : AbpAdminApplicat
     {
         var options = GetRequiredService<IOptions<AbpAdminBlobStorageOptions>>().Value;
 
-        // 测试环境未配置 Blob 节，应回落到默认 Database
         options.Provider.ShouldBe("Database");
     }
 }

@@ -1,18 +1,13 @@
 using System.Linq;
 using System.Threading.Tasks;
-using AbpAdmin.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using Shouldly;
-using Volo.Abp.Modularity;
 using Xunit;
 
 namespace AbpAdmin.EntityFrameworkCore.Domains;
 
-/* 存量库打戳的迁移 ID 漂移钉死：打戳器把「Initial 迁移 ID」硬编码为常量记账，
- * 若 Migrations/ 下的 Initial 被重命名/重建而常量没跟，存量库会重新撞 42P07——
- * 打戳器要防的原始故障原样回归，且只影响存量库、全新库与单测全绿（最阴险的漂移方向）。
- * 此测试从迁移程序集读取真实迁移清单，把常量钉在事实上。
- */
 public class EfCoreLegacySchemaBaselinerDriftTests : AbpAdminApplicationTestBase<AbpAdminEntityFrameworkCoreTestModule>
 {
     [Fact]
@@ -22,7 +17,37 @@ public class EfCoreLegacySchemaBaselinerDriftTests : AbpAdminApplicationTestBase
         var migrations = dbContext.Database.GetMigrations();
 
         migrations.ShouldNotBeEmpty();
-        // 字符串序最小者 = 时间戳最早的迁移 = Initial（EF 迁移 ID 以时间戳开头，按序应用）
         migrations.Min().ShouldBe(EfCoreLegacySchemaBaseliner.FrameworkInitialMigrationId);
+    }
+
+    [Fact]
+    public async Task Baseline_Quotes_Identifiers_And_Stamps_The_Current_Schema_Once()
+    {
+        await using var connection = new NpgsqlConnection(AbpAdminTestPg.ContainerConnectionString);
+        await connection.OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await using var setup = new NpgsqlCommand("""
+            CREATE TEMP TABLE "Legacy""Users" (id int);
+            SET LOCAL search_path TO pg_temp;
+            """, connection);
+        await setup.ExecuteNonQueryAsync();
+
+        Task StampAsync(string version) => EfCoreLegacySchemaBaseliner.StampIfNeededAsync(
+            connection, NullLogger.Instance, "Module\"History", "PK_Module\"History", "Initial", version, "Legacy\"Users");
+
+        await StampAsync("1.0");
+        await StampAsync("2.0");
+
+        await using var query = new NpgsqlCommand("""
+            SELECT h."MigrationId", h."ProductVersion", c.conname
+            FROM "Module""History" h
+            JOIN pg_constraint c ON c.conrelid = h.tableoid AND c.contype = 'p'
+            """, connection);
+        await using var rows = await query.ExecuteReaderAsync();
+        (await rows.ReadAsync()).ShouldBeTrue();
+        rows.GetString(0).ShouldBe("Initial");
+        rows.GetString(1).ShouldBe("1.0");
+        rows.GetString(2).ShouldBe("PK_Module\"History");
+        (await rows.ReadAsync()).ShouldBeFalse();
     }
 }

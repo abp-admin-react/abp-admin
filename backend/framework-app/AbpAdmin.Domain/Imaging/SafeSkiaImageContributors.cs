@@ -10,22 +10,15 @@ using Volo.Abp.Imaging;
 
 namespace AbpAdmin.Imaging;
 
-/// <summary>
-/// 安全版 SkiaSharp 缩放/压缩贡献者：语义与 ABP 10.6.1 的 SkiaSharpImageResizerContributor /
-/// SkiaSharpImageCompressorContributor 一致（mime 门控、六种缩放模式、压缩不变小则 Canceled、
-/// 同一份 SkiaSharpResizerOptions/SkiaSharpCompressOptions 配置），但解码走
-/// <c>SKData.Create(byte[])</c>——字节先拷进原生内存，全程不创建 SKManagedStream。
-/// 由 ImagingConfigurator 以 Replace 注册替换 ABP 原 contributor。
-///
-/// 为什么必须替换：ABP 原实现用 <c>SKCodec.Create(Stream)</c>/<c>SKBitmap.Decode(Stream)</c>。
-/// SkiaSharp 的 Stream 重载对内部 SKManagedStream 的所有权/生命周期不可控——decode 会接管并
-/// 关闭传入的托管流（mono/SkiaSharp#2263，维护者确认为设计行为，改进项仍在 backlog），ABP 的
-/// finally 又 Dispose 同一批 MemoryStream，残余 wrapper 被 finalizer 回收时经读代理回调已关闭的
-/// 流 → finalizer 线程 ObjectDisposedException → 直接打崩整个进程（无人捕获）。Windows 的
-/// GC 时序碰不到，Linux CI 全量测试稳定触发；生产容器（Linux）头像上传同样暴露在此风险下。
-/// 官方 issue #2263 中社区验证的 workaround 即「SKData.Create(stream) 包一层再解码」——本实现
-/// 采用同一方案并彻底走字节拷贝，全程不创建 SKManagedStream。
-/// </summary>
+file static class SkiaImageFormats
+{
+    public static bool SupportsMimeType(string? mimeType) =>
+        mimeType is MimeTypes.Image.Jpeg or MimeTypes.Image.Png or MimeTypes.Image.Webp;
+
+    public static bool CanEncode(SKEncodedImageFormat format) =>
+        format is SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Png or SKEncodedImageFormat.Webp;
+}
+
 public class SafeSkiaSharpImageResizerContributor : IImageResizerContributor, ITransientDependency
 {
     protected SkiaSharpResizerOptions Options { get; }
@@ -43,7 +36,6 @@ public class SafeSkiaSharpImageResizerContributor : IImageResizerContributor, IT
             return new ImageResizeResult<byte[]>(bytes, ImageProcessState.Unsupported);
         }
 
-        // 与 ABP 原实现同构：byte[] 重载经 MemoryStream 走流版本（我们的流版本本身安全）
         using var memoryStream = new MemoryStream(bytes);
         var result = await TryResizeAsync(memoryStream, resizeArgs, mimeType, cancellationToken);
 
@@ -66,7 +58,6 @@ public class SafeSkiaSharpImageResizerContributor : IImageResizerContributor, IT
             return new ImageResizeResult<Stream>(stream, ImageProcessState.Unsupported);
         }
 
-        // 拷进原生内存后解码：codec/bitmap 的整个生命周期只引用 SKData，无任何托管流代理
         using var data = await LoadSkDataAsync(stream, cancellationToken);
         using var codec = SKCodec.Create(data);
         if (codec is null || !CanEncodeFormat(codec.EncodedFormat))
@@ -98,7 +89,6 @@ public class SafeSkiaSharpImageResizerContributor : IImageResizerContributor, IT
         }
     }
 
-    /// <summary>把流完整读入原生 SKData（调用方 using 负责 Dispose）。保持 ABP 语义：可 Seek 的流复位原 Position。</summary>
     internal static async Task<SKData> LoadSkDataAsync(Stream stream, CancellationToken cancellationToken)
     {
         var position = stream.CanSeek ? stream.Position : 0;
@@ -107,8 +97,6 @@ public class SafeSkiaSharpImageResizerContributor : IImageResizerContributor, IT
             using var buffer = new MemoryStream();
             await stream.CopyToAsync(buffer, cancellationToken);
             buffer.Position = 0;
-            // SKData.Create(Stream) 把内容拷进原生内存后即与托管流断开——不产生引用
-            // 托管流的 SKManagedStream 孤儿（ABP 原 contributor 的崩溃根源）
             return SKData.Create(buffer);
         }
         finally
@@ -120,29 +108,10 @@ public class SafeSkiaSharpImageResizerContributor : IImageResizerContributor, IT
         }
     }
 
-    protected virtual bool CanResize(string? mimeType)
-    {
-        return mimeType switch
-        {
-            MimeTypes.Image.Jpeg => true,
-            MimeTypes.Image.Png => true,
-            MimeTypes.Image.Webp => true,
-            _ => false,
-        };
-    }
+    protected virtual bool CanResize(string? mimeType) => SkiaImageFormats.SupportsMimeType(mimeType);
 
-    protected virtual bool CanEncodeFormat(SKEncodedImageFormat format)
-    {
-        return format switch
-        {
-            SKEncodedImageFormat.Jpeg => true,
-            SKEncodedImageFormat.Png => true,
-            SKEncodedImageFormat.Webp => true,
-            _ => false,
-        };
-    }
+    protected virtual bool CanEncodeFormat(SKEncodedImageFormat format) => SkiaImageFormats.CanEncode(format);
 
-    /// <summary>六种缩放模式的目标框计算与绘制——逐模式镜像 ABP 原实现（Stretch/Max/Min/Crop/Pad/BoxPad）。</summary>
     protected virtual SKBitmap ApplyResize(SKBitmap source, ImageResizeArgs resizeArgs)
     {
         var targetWidth = (int)resizeArgs.Width;
@@ -162,39 +131,49 @@ public class SafeSkiaSharpImageResizerContributor : IImageResizerContributor, IT
             targetHeight = Math.Max(1, (int)Math.Round((double)source.Height * targetWidth / source.Width));
         }
 
-        var mode = resizeArgs.Mode == ImageResizeMode.Default ? ImageResizeMode.Stretch : resizeArgs.Mode;
-
-        switch (mode)
+        SKBitmap ResizeProportionally(bool cover)
         {
+            var widthScale = (double)targetWidth / source.Width;
+            var heightScale = (double)targetHeight / source.Height;
+            var scale = cover ? Math.Max(widthScale, heightScale) : Math.Min(widthScale, heightScale);
+            var size = new SKImageInfo(
+                Math.Max(1, (int)Math.Round(source.Width * scale)),
+                Math.Max(1, (int)Math.Round(source.Height * scale)));
+            return source.Resize(size, Options.SKSamplingOptions);
+        }
+
+        SKBitmap Pad(SKBitmap image)
+        {
+            var bitmap = new SKBitmap(targetWidth, targetHeight);
+            try
+            {
+                using var canvas = new SKCanvas(bitmap);
+                canvas.Clear(SKColors.Transparent);
+                canvas.DrawBitmap(image, new SKPoint((targetWidth - image.Width) / 2, (targetHeight - image.Height) / 2));
+                return bitmap;
+            }
+            catch
+            {
+                bitmap.Dispose();
+                throw;
+            }
+        }
+
+        switch (resizeArgs.Mode)
+        {
+            case ImageResizeMode.Default:
             case ImageResizeMode.None:
             case ImageResizeMode.Stretch:
                 return source.Resize(new SKImageInfo(targetWidth, targetHeight), Options.SKSamplingOptions);
 
             case ImageResizeMode.Max:
-            {
-                var scale = Math.Min((double)targetWidth / source.Width, (double)targetHeight / source.Height);
-                return source.Resize(
-                    new SKImageInfo(Math.Max(1, (int)Math.Round(source.Width * scale)), Math.Max(1, (int)Math.Round(source.Height * scale))),
-                    Options.SKSamplingOptions);
-            }
-
+                return ResizeProportionally(cover: false);
             case ImageResizeMode.Min:
-            {
-                var scale = Math.Max((double)targetWidth / source.Width, (double)targetHeight / source.Height);
-                return source.Resize(
-                    new SKImageInfo(Math.Max(1, (int)Math.Round(source.Width * scale)), Math.Max(1, (int)Math.Round(source.Height * scale))),
-                    Options.SKSamplingOptions);
-            }
+                return ResizeProportionally(cover: true);
 
             case ImageResizeMode.Crop:
             {
-                var scale = Math.Max((double)targetWidth / source.Width, (double)targetHeight / source.Height);
-                using var intermediate = source.Resize(
-                    new SKImageInfo(
-                        Math.Max(1, (int)Math.Round(source.Width * scale)),
-                        Math.Max(1, (int)Math.Round(source.Height * scale))),
-                    Options.SKSamplingOptions);
-
+                using var intermediate = ResizeProportionally(cover: true);
                 var bitmap = new SKBitmap(targetWidth, targetHeight);
                 try
                 {
@@ -214,65 +193,14 @@ public class SafeSkiaSharpImageResizerContributor : IImageResizerContributor, IT
                 }
             }
 
-            case ImageResizeMode.Pad:
-            {
-                var scale = Math.Min((double)targetWidth / source.Width, (double)targetHeight / source.Height);
-                using var intermediate = source.Resize(
-                    new SKImageInfo(
-                        Math.Max(1, (int)Math.Round(source.Width * scale)),
-                        Math.Max(1, (int)Math.Round(source.Height * scale))),
-                    Options.SKSamplingOptions);
-
-                var bitmap = new SKBitmap(targetWidth, targetHeight);
-                try
-                {
-                    using var canvas = new SKCanvas(bitmap);
-                    canvas.Clear(SKColors.Transparent);
-                    canvas.DrawBitmap(intermediate, new SKPoint((targetWidth - intermediate.Width) / 2, (targetHeight - intermediate.Height) / 2));
-                    return bitmap;
-                }
-                catch
-                {
-                    bitmap.Dispose();
-                    throw;
-                }
-            }
+            case ImageResizeMode.BoxPad when source.Width <= targetWidth && source.Height <= targetHeight:
+                return Pad(source);
 
             case ImageResizeMode.BoxPad:
+            case ImageResizeMode.Pad:
             {
-                SKBitmap? scaled = null;
-                try
-                {
-                    var working = source;
-                    if (source.Width > targetWidth || source.Height > targetHeight)
-                    {
-                        var scale = Math.Min((double)targetWidth / source.Width, (double)targetHeight / source.Height);
-                        scaled = source.Resize(
-                            new SKImageInfo(
-                                Math.Max(1, (int)Math.Round(source.Width * scale)),
-                                Math.Max(1, (int)Math.Round(source.Height * scale))),
-                            Options.SKSamplingOptions);
-                        working = scaled;
-                    }
-
-                    var bitmap = new SKBitmap(targetWidth, targetHeight);
-                    try
-                    {
-                        using var canvas = new SKCanvas(bitmap);
-                        canvas.Clear(SKColors.Transparent);
-                        canvas.DrawBitmap(working, new SKPoint((targetWidth - working.Width) / 2, (targetHeight - working.Height) / 2));
-                        return bitmap;
-                    }
-                    catch
-                    {
-                        bitmap.Dispose();
-                        throw;
-                    }
-                }
-                finally
-                {
-                    scaled?.Dispose();
-                }
+                using var scaled = ResizeProportionally(cover: false);
+                return Pad(scaled);
             }
 
             default:
@@ -281,10 +209,6 @@ public class SafeSkiaSharpImageResizerContributor : IImageResizerContributor, IT
     }
 }
 
-/// <summary>
-/// 安全版 SkiaSharp 压缩贡献者（与 <see cref="SafeSkiaSharpImageResizerContributor"/> 同理由替换
-/// ABP 原实现；语义镜像：重编码后不变小则返回 Canceled 且原样返回输入流）。
-/// </summary>
 public class SafeSkiaSharpImageCompressorContributor : IImageCompressorContributor, ITransientDependency
 {
     protected SkiaSharpCompressOptions Options { get; }
@@ -362,25 +286,7 @@ public class SafeSkiaSharpImageCompressorContributor : IImageCompressorContribut
         return new ImageCompressResult<byte[]>(newBytes, result.State);
     }
 
-    protected virtual bool CanCompress(string? mimeType)
-    {
-        return mimeType switch
-        {
-            MimeTypes.Image.Jpeg => true,
-            MimeTypes.Image.Png => true,
-            MimeTypes.Image.Webp => true,
-            _ => false,
-        };
-    }
+    protected virtual bool CanCompress(string? mimeType) => SkiaImageFormats.SupportsMimeType(mimeType);
 
-    protected virtual bool CanEncodeFormat(SKEncodedImageFormat format)
-    {
-        return format switch
-        {
-            SKEncodedImageFormat.Jpeg => true,
-            SKEncodedImageFormat.Png => true,
-            SKEncodedImageFormat.Webp => true,
-            _ => false,
-        };
-    }
+    protected virtual bool CanEncodeFormat(SKEncodedImageFormat format) => SkiaImageFormats.CanEncode(format);
 }

@@ -2,13 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Threading.Tasks;
-using AbpAdmin;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Npgsql;
 using Volo.Abp.AspNetCore.ExceptionHandling;
 
 namespace AbpAdmin.ClientErrors;
@@ -40,7 +37,7 @@ internal static class ClientErrorPipelineHost
                            + (AbpAdminTestPg.LastContainerStartError is { } error
                                ? " Container start failed: " + error
                                : string.Empty));
-        var connString = await EnsureIsolatedSchemaAsync(baseConn, "abp_admin_clienterror");
+        var connString = await HostUnderTest.CreateSchemaConnectionAsync(baseConn, $"abp_admin_clienterror_{environment.ToLowerInvariant()}");
 
         var builder = await HostUnderTest.CreateBuilderAsync(
             new Dictionary<string, string?>
@@ -53,7 +50,6 @@ internal static class ClientErrorPipelineHost
                 ["StringEncryption:DefaultPassPhrase"] = environment == "Production"
                     ? "ClientErrorPipeline-StringEncryption-Test"
                     : null,
-                // 夹具只验证错误投影。本机/Production 叠加若打开 Redis，会在 TestServer 里拨号失败。
                 ["Redis:IsEnabled"] = "false",
                 ["SignalR:UseRedisBackplane"] = "false",
             },
@@ -77,19 +73,5 @@ internal static class ClientErrorPipelineHost
         await app.InitializeApplicationAsync();
         await app.StartAsync();
         return (app, app.GetTestClient());
-    }
-
-    private static async Task<string> EnsureIsolatedSchemaAsync(string connectionString, string schemaName)
-    {
-        var bare = connectionString.Contains("SearchPath=", StringComparison.OrdinalIgnoreCase)
-            ? connectionString[..connectionString.IndexOf("SearchPath=", StringComparison.OrdinalIgnoreCase)].TrimEnd(';')
-            : connectionString;
-
-        await using var conn = new NpgsqlConnection(bare);
-        await conn.OpenAsync();
-        await using var cmd = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS {schemaName}", conn);
-        await cmd.ExecuteNonQueryAsync();
-
-        return bare.EndsWith(';') ? bare + $"SearchPath={schemaName}" : bare + $";SearchPath={schemaName}";
     }
 }

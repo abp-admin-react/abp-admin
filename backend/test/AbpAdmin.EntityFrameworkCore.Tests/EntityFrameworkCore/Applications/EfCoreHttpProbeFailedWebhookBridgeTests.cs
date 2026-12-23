@@ -1,6 +1,5 @@
 using System;
 using System.Threading.Tasks;
-using AbpAdmin;
 using AbpAdmin.Monitoring;
 using AbpAdmin.Webhooks;
 using Shouldly;
@@ -11,11 +10,6 @@ using Xunit;
 
 namespace AbpAdmin.EntityFrameworkCore.Applications;
 
-/* 探活失败 → Webhook 桥接（HttpProbeFailedWebhookEventHandler，Webhooks 模块首个业务事件源）。
- * 断言点：订阅了 AbpAdmin.HttpProbe.Failed 的活跃订阅在事件发布后产生 SendRecord（payload 带探活
- * 上下文）；暂停订阅不产生。测试基座不执行后台作业，SendRecord 停在 pending 属预期。
- * 生产方（HttpProbeJobHandler）用 onUnitOfWorkComplete:false 立即分发；此处经 UoW 内发布的
- * 姿势顺带锚定"常规缓冲发布→提交后投递"这条同事件的另一条通路。 */
 [Collection(AbpAdminTestConsts.CollectionDefinitionName)]
 public class EfCoreHttpProbeFailedWebhookBridgeTests : AbpAdminApplicationTestBase<WebhooksTestsModule>
 {

@@ -224,14 +224,11 @@ public abstract class FileShareAndQuotaTests<TStartupModule> : AbpAdminApplicati
             MaxDownloads = 1
         });
 
-        // 直接删掉底层 blob，模拟 provider 故障/对象丢失
         var blobName = await WithUnitOfWorkAsync(async () =>
             (await fileRepository.GetAsync(created.FileInfo.Id)).BlobName);
         blobName.ShouldNotBeNullOrWhiteSpace();
         await blobContainer.DeleteAsync(blobName!);
 
-        // 显式非事务 UoW（与生产 GET 请求一致）：扣次数与回滚都会即时落库，
-        // 回滚逻辑缺失时 DownloadCount 会留 1，用例失败
         var unitOfWorkManager = GetRequiredService<IUnitOfWorkManager>();
         using (var uow = unitOfWorkManager.Begin(requiresNew: true, isTransactional: false))
         {
@@ -245,7 +242,6 @@ public abstract class FileShareAndQuotaTests<TStartupModule> : AbpAdminApplicati
             (await shareRepository.GetAsync(share.Id)).DownloadCount);
         countAfterFailure.ShouldBe(0);
 
-        // blob 恢复后，MaxDownloads=1 的链接仍然可用（没有被那次失败作废）
         await blobContainer.SaveAsync(blobName!, new MemoryStream(content), overrideExisting: true);
         var downloaded = await shareAppService.DownloadByTokenAsync(share.Token);
         downloaded.FileName.ShouldBe("missing-blob.txt");
@@ -254,7 +250,6 @@ public abstract class FileShareAndQuotaTests<TStartupModule> : AbpAdminApplicati
             (await shareRepository.GetAsync(share.Id)).DownloadCount);
         countAfterSuccess.ShouldBe(1);
 
-        // 用尽后不可再下
         await Should.ThrowAsync<BusinessException>(() =>
             shareAppService.DownloadByTokenAsync(share.Token));
     }

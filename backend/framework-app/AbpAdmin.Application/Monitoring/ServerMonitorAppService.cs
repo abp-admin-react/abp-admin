@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,12 +11,7 @@ using Microsoft.Extensions.Logging;
 
 namespace AbpAdmin.Monitoring;
 
-/// <summary>
-/// 服务监控（对标 RuoYi「服务监控」+「连接池监视」的进程侧部分）。
-/// 只读、无实体、无表：全部数据来自 System.Diagnostics / GC / DriveInfo，
-/// 不引入指标采集依赖。系统级信息仅 Host 可见（租户不应看到宿主基础设施）。
-/// CPU 采样会占用请求约 300ms，属有意为之（单次差分最短窗口）。
-/// </summary>
+/// <summary>查询服务器与当前进程的运行状态。</summary>
 [Authorize(AbpAdminPermissions.ServerMonitor.Default)]
 public class ServerMonitorAppService : AbpAdminAppService, IServerMonitorAppService
 {
@@ -42,7 +36,6 @@ public class ServerMonitorAppService : AbpAdminAppService, IServerMonitorAppServ
             PrivateMemoryBytes = process.PrivateMemorySize64,
             GcHeapSizeBytes = gcInfo.HeapSizeBytes,
             GcTotalMemoryLimitBytes = gcInfo.TotalAvailableMemoryBytes,
-            // IsServerGC 不在 GCMemoryInfo 上（那是 GCSettings 的属性）
             IsServerGc = System.Runtime.GCSettings.IsServerGC,
             Gen0Collections = GC.CollectionCount(0),
             Gen1Collections = GC.CollectionCount(1),
@@ -67,12 +60,6 @@ public class ServerMonitorAppService : AbpAdminAppService, IServerMonitorAppServ
         return dto;
     }
 
-    /// <summary>
-    /// 用 TotalProcessorTime 差分估算进程 CPU 占用：
-    /// 占用% = ΔCPU时间 / (窗口时长 × 逻辑核心数) × 100，按全部核心归一（与任务管理器口径一致）。
-    /// 采样窗口约 300ms（单次差分最短窗口），用 Task.Delay 异步等待而不是 Thread.Sleep
-    /// 同步钉死请求线程。采样失败（如 Linux 容器的 PlatformNotSupportedException）记 Warning 后返回 null。
-    /// </summary>
     protected static async Task<double?> SampleProcessCpuUsageAsync(
         Process process, int processorCount, ILogger logger)
     {

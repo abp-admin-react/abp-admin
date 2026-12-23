@@ -14,23 +14,16 @@ using Volo.Abp.Application.Services;
 using Volo.Abp.Domain.Repositories;
 using AbpAdmin.OperationLogs;
 using Volo.Abp.Uow;
+using Volo.Abp.Identity;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// 管理侧通知服务。全部端点要 Notification.Manage——
-/// 管理员看全量发送记录本来就该是高权限操作（模块自己的只读端点同样要求 Manage）。
-/// </summary>
+/// <summary>管理全部通知及发送记录，要求通知管理权限。</summary>
 [Authorize(NotificationServicePermissions.Notification.Manage)]
 public class NotificationManagementAppService : ApplicationService, INotificationManagementAppService
 {
-    /// <summary>默认排序：创建时间倒序。</summary>
     protected const string DefaultSorting = nameof(NotificationListItemDto.CreationTime) + " DESC";
 
-    /// <summary>
-    /// 排序白名单：Sorting 是 Dynamic LINQ（不拼 SQL、注入风险低），但任意属性名会直通到
-    /// OrderBy 且非法值直接报错——白名单外一律回落默认排序。
-    /// </summary>
     protected static readonly string[] AllowedSortingColumns =
     {
         nameof(NotificationListItemDto.CreationTime),
@@ -42,28 +35,33 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
     private readonly INotificationInfoRepository _notificationInfoRepository;
     private readonly IRepository<NotificationBroadcast, Guid> _broadcastRepository;
     private readonly INotificationDispatcher _notificationDispatcher;
+    private readonly INotificationRetryLock _retryLock;
+    private readonly IRepository<IdentityUser, Guid> _users;
 
     public NotificationManagementAppService(
         INotificationRepository notificationRepository,
         INotificationInfoRepository notificationInfoRepository,
         IRepository<NotificationBroadcast, Guid> broadcastRepository,
-        INotificationDispatcher notificationDispatcher)
+        INotificationDispatcher notificationDispatcher,
+        INotificationRetryLock retryLock,
+        IRepository<IdentityUser, Guid> users)
     {
         _notificationRepository = notificationRepository;
         _notificationInfoRepository = notificationInfoRepository;
         _broadcastRepository = broadcastRepository;
         _notificationDispatcher = notificationDispatcher;
+        _retryLock = retryLock;
+        _users = users;
     }
 
     public virtual async Task<PagedResultDto<NotificationListItemDto>> QueryAsync(bool includeRetries, GridQueryInput input)
     {
         var all = await _notificationRepository.GetQueryableAsync();
-        // 先投影最终发送状态和重试次数，列头查询与实际显示采用同一次尝试。
         var rows = from n in all
                    where includeRetries || n.RetryForNotificationId == null
                    select new NotificationListItemDto
                    {
-                       Id = n.Id, UserId = n.UserId, UserName = n.UserName, NotificationInfoId = n.NotificationInfoId,
+                       Id = n.Id, RetryForNotificationId = n.RetryForNotificationId, UserId = n.UserId, UserName = n.UserName, NotificationInfoId = n.NotificationInfoId,
                        NotificationMethod = n.NotificationMethod, Success = n.Success, CompletionTime = n.CompletionTime,
                        FailureReason = n.FailureReason, CreationTime = n.CreationTime, RetryCount = all.Count(r => r.RetryForNotificationId == n.Id),
                        FinalSuccess = all.Any(r => r.RetryForNotificationId == n.Id) ? all.Where(r => r.RetryForNotificationId == n.Id).OrderByDescending(r => r.CreationTime).ThenByDescending(r => r.Id)
@@ -92,7 +90,6 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
             .WhereIf(!input.UserName.IsNullOrWhiteSpace(), n => n.UserName.Contains(input.UserName!))
             .WhereIf(input.CreationTimeStart.HasValue, n => n.CreationTime >= input.CreationTimeStart)
             .WhereIf(input.CreationTimeEnd.HasValue, n => n.CreationTime <= input.CreationTimeEnd)
-            // 默认排除重试记录，避免重试把列表刷满（规格第 12 步）
             .WhereIf(!input.IncludeRetries, n => n.RetryForNotificationId == null);
 
         var totalCount = await AsyncExecuter.CountAsync(queryable);
@@ -103,7 +100,6 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
 
         var pageIds = items.Select(x => x.Id).ToList();
 
-        // 每行重试次数 + 最终状态（最后一次尝试的 Success）。两条查询后在内存合并。
         var retries = pageIds.Count == 0
             ? new List<Notification>()
             : await AsyncExecuter.ToListAsync(
@@ -123,12 +119,11 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
         var notification = await _notificationRepository.GetAsync(id);
         var info = await _notificationInfoRepository.GetAsync(notification.NotificationInfoId);
 
-        // 尝试链：本记录若是重试，找到链根（模块的重试链只有一层——重试记录的重试仍指向原始记录）
         var rootId = notification.RetryForNotificationId ?? notification.Id;
         var chain = await AsyncExecuter.ToListAsync(
             (await _notificationRepository.GetQueryableAsync())
                 .Where(n => n.Id == rootId || n.RetryForNotificationId == rootId)
-                .OrderBy(n => n.CreationTime));
+                .OrderBy(n => n.RetryForNotificationId != null).ThenBy(n => n.CreationTime).ThenBy(n => n.Id));
 
         var retryGroups = chain.Where(n => n.RetryForNotificationId != null)
             .GroupBy(n => n.RetryForNotificationId!.Value)
@@ -136,7 +131,6 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
 
         var detail = new NotificationDetailDto
         {
-            RetryForNotificationId = notification.RetryForNotificationId,
             NotificationInfoProperties = info.ExtraProperties.ToDictionary(x => x.Key, x => x.Value),
             Attempts = chain.Select(n => new NotificationAttemptDto
             {
@@ -151,27 +145,28 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
         return detail;
     }
 
+    /// <summary>仅当原通知及全部重试都明确失败时允许重试，可传入原通知或重试记录 ID。</summary>
     public virtual async Task RetryAsync(Guid id)
     {
-        var original = await _notificationRepository.GetAsync(id);
+        using var transaction = UnitOfWorkManager.Current?.Options.IsTransactional == true
+            ? null
+            : UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
 
-        if (original.Success != false)
-        {
+        var requested = await _notificationRepository.GetAsync(id);
+        var rootId = requested.RetryForNotificationId ?? requested.Id;
+        await _retryLock.AcquireAsync(rootId);
+
+        var all = await _notificationRepository.GetQueryableAsync();
+        var root = await AsyncExecuter.FirstOrDefaultAsync(all.Where(n => n.Id == rootId
+            && n.RetryForNotificationId == null && n.Success == false
+            && !all.Any(r => r.RetryForNotificationId == rootId && (r.Success == null || r.Success == true))));
+        if (root == null)
             throw new BusinessException(AbpAdminDomainErrorCodes.Notifications.OnlyFailedNotificationCanRetry);
-        }
 
-        // Insert 触发的实体创建事件会让对应渠道的 NotificationCreationEventHandlerBase
-        // 在 UoW 提交后入队发送作业——重试与首发走同一条发送管线。
-        await _notificationRepository.InsertAsync(CreateRetryNotification(original), true);
+        await _notificationRepository.InsertAsync(CreateRetryNotification(root), true);
+        if (transaction != null) await transaction.CompleteAsync();
     }
 
-    /// <summary>
-    /// 模块的重试模型：新建一条记录指向原记录，而不是原地改状态（RetryForNotificationId）。
-    /// 若本条已是重试记录，新重试仍指向链根（链只有一层，便于"最终状态/重试次数"统计）。
-    /// 模块没有提供创建重试记录的公开 API（3.9.0 反编译核实：该属性只有 protected setter，
-    /// 无任何方法/构造函数可写），所以用一次反射。反射收拢在下面这个工厂里并钉住契约：
-    /// 模块升级重命名属性时这里是显式异常（现有重试集成测试会先红），不是静默的运行时 NRE。
-    /// </summary>
     protected virtual Notification CreateRetryNotification(Notification original)
     {
         var retry = new Notification(
@@ -190,8 +185,29 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
                 "请检查 NotificationManagementAppService.CreateRetryNotification 的反射契约。");
         }
 
-        retryProperty.SetValue(retry, original.RetryForNotificationId ?? original.Id);
+        retryProperty.SetValue(retry, original.Id);
         return retry;
+    }
+
+    /// <summary>估算目标账号数，互相冲突的筛选条件不能解释为全部账号。</summary>
+    public virtual async Task<NotificationAudienceDto> PreviewAudienceAsync(NotificationAudienceInput input)
+    {
+        var users = await _users.GetQueryableAsync();
+        var audience = input.TargetType switch
+        {
+            "Users" when input.TargetId == null && input.UserIds is { Count: > 0 } =>
+                users.Where(user => input.UserIds.Contains(user.Id)),
+            _ when input.UserIds == null => users.ApplyBroadcastTarget(input.TargetType, input.TargetId),
+            _ => throw new BusinessException(AbpAdminDomainErrorCodes.Notifications.InvalidBroadcastTarget)
+                .WithData("TargetType", input.TargetType)
+        };
+
+        return new NotificationAudienceDto
+        {
+            TenantId = CurrentTenant.Id,
+            TenantName = CurrentTenant.Name,
+            Count = await AsyncExecuter.CountAsync(audience)
+        };
     }
 
     public virtual Task<Guid> BroadcastAsync(BroadcastNotificationInput input)
@@ -199,13 +215,11 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
         return _notificationDispatcher.BroadcastAsync(input);
     }
 
+    /// <summary>向指定用户发送通知。宿主可指定目标租户。</summary>
     [OperationLog("通知管理", "发送通知", Success = "向用户 {{user(input.userIds)}} 发送了通知「{{input.title}}」")]
     public virtual async Task SendToUsersAsync(SendToUsersNotificationInput input)
     {
-        // ABP 官网 Multi-Tenancy：宿主替租户操作须 CurrentTenant.Change(tenantId)，
-        // 不得在宿主上下文硬塞租户 UserId（过滤器看不到 → EmptyUserIds）。
-        // Change 在外、新 UoW 在内（与 BroadcastNotificationJob / 00-overview 6.5 同序）：
-        // 请求 ambient UoW 若已在宿主打开，中途 Change 后仍可能踩到旧 DbContext 过滤快照。
+        NotificationDispatcher.ValidateMethods(input.NotificationMethods);
         var switched = MustSwitchTenantScope(input.TenantId);
         if (!switched)
         {
@@ -258,10 +272,6 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
         }
     }
 
-    /// <summary>
-    /// 是否需要宿主 Change 进目标租户。省略 / 已在目标租户 → false；
-    /// 租户指定其他 TenantId → 拒绝；宿主指定 TenantId → true。
-    /// </summary>
     protected virtual bool MustSwitchTenantScope(Guid? tenantId)
     {
         if (!tenantId.HasValue || CurrentTenant.Id == tenantId)
@@ -298,9 +308,6 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
         };
     }
 
-    /// <summary>
-    /// 校验 Dynamic LINQ 排序串（"列名 [ASC|DESC]"）：列名不在白名单或方向非法时回落默认排序。
-    /// </summary>
     protected virtual string NormalizeSorting(string sorting)
     {
         var parts = sorting.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -326,6 +333,7 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
     private static void CopyTo(Notification n, NotificationListItemDto dto, Dictionary<Guid, List<Notification>> retryGroups)
     {
         dto.Id = n.Id;
+        dto.RetryForNotificationId = n.RetryForNotificationId;
         dto.UserId = n.UserId;
         dto.UserName = n.UserName;
         dto.NotificationInfoId = n.NotificationInfoId;
@@ -338,7 +346,7 @@ public class NotificationManagementAppService : ApplicationService, INotificatio
         if (retryGroups.TryGetValue(n.Id, out var retryList) && retryList.Count > 0)
         {
             dto.RetryCount = retryList.Count;
-            dto.FinalSuccess = retryList.MaxBy(r => r.CreationTime)!.Success;
+            dto.FinalSuccess = retryList.MaxBy(r => (r.CreationTime, r.Id))!.Success;
         }
         else
         {

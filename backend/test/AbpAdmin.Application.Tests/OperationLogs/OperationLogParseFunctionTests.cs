@@ -2,19 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using AbpAdmin.OperationLogs;
 using Shouldly;
 using Volo.Abp.Guids;
 using Volo.Abp.Identity;
 using Volo.Abp.Modularity;
-using Volo.Abp.Uow;
 using Xunit;
 
 namespace AbpAdmin.OperationLogs;
 
-/* 解析函数契约测试：ID→名称 翻译、未找到兜底、集合入参、非 ID 值原样渲染。
- * ruoyi 对标：mzt-biz-log 的 AdminUserParseFunction 等解析函数族。
- */
 public abstract class OperationLogParseFunctionTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -64,7 +59,6 @@ public abstract class OperationLogParseFunctionTests<TStartupModule> : AbpAdminA
             await _userRepository.InsertAsync(new IdentityUser(user2, "parse-fn-b", "parse-fn-b@test.local"));
         });
 
-        // Guid 字符串（如 OpenIddict subject）与原生 Guid 混合
         var resolved = await _userFunction.ResolveAsync(new List<object>
         {
             user1,
@@ -78,7 +72,6 @@ public abstract class OperationLogParseFunctionTests<TStartupModule> : AbpAdminA
     [Fact]
     public async Task Non_Id_Value_Renders_As_Is_Instead_Of_Dropping()
     {
-        // 模板把普通字符串喂给函数时不能静默变空：原样渲染保留信息
         (await _userFunction.ResolveAsync("admin-not-a-guid")).ShouldBe("admin-not-a-guid");
         (await _userFunction.ResolveAsync(null)).ShouldBeNull();
     }
@@ -86,7 +79,6 @@ public abstract class OperationLogParseFunctionTests<TStartupModule> : AbpAdminA
     [Fact]
     public async Task Cache_Hit_Should_Return_Stale_Name_Within_Ttl()
     {
-        // 缓存契约：实体改名后，TTL 窗口内解析结果允许滞后（换取不打穿数据库）
         var userId = _guidGenerator.Create();
         await WithUnitOfWorkAsync(() =>
             _userRepository.InsertAsync(new IdentityUser(userId, "parse-fn-old", "parse-fn-old@test.local")));
@@ -106,7 +98,6 @@ public abstract class OperationLogParseFunctionTests<TStartupModule> : AbpAdminA
     [Fact]
     public async Task Unknown_Fallback_Should_Be_Stable_Across_Calls()
     {
-        // 负结果缓存：第二次解析同一未知 Id 不再打库，结果与第一次一致
         var missing = _guidGenerator.Create();
         var first = await _userFunction.ResolveAsync(missing);
         var second = await _userFunction.ResolveAsync(missing);
@@ -115,8 +106,8 @@ public abstract class OperationLogParseFunctionTests<TStartupModule> : AbpAdminA
     }
 
     [Theory]
-    [InlineData(20, false)] // 恰好 20 项：不误加省略号（off-by-one 回归）
-    [InlineData(21, true)]  // 21 项：第 21 项被截断，加省略号
+    [InlineData(20, false)]
+    [InlineData(21, true)]
     public async Task Collection_Cap_Should_Append_Ellipsis_Only_When_Truncated(int count, bool expectEllipsis)
     {
         var ids = Enumerable.Range(0, count)
@@ -128,11 +119,9 @@ public abstract class OperationLogParseFunctionTests<TStartupModule> : AbpAdminA
 
         resolved.ShouldNotBeNull();
         resolved.EndsWith("…").ShouldBe(expectEllipsis);
-        // 未被截断时：全部 20 项都在；截断时：前 20 项 + 省略号
         resolved.Count(x => x == ',').ShouldBe(expectEllipsis ? 20 : 19);
     }
 
-    /// <summary>基类防线：FindNameAsync 抛异常时 ResolveAsync 返回 null（引擎侧另有第二道防线）。</summary>
     private sealed class ThrowingParseFunction : OperationLogParseFunctionBase
     {
         public override string Name => "throwing";
@@ -149,7 +138,6 @@ public abstract class OperationLogParseFunctionTests<TStartupModule> : AbpAdminA
     [Fact]
     public async Task Base_Class_Should_Swallow_FindName_Exceptions()
     {
-        // 手工构造（私有测试替身不进 DI）：缓存取测试基座真实实现
         var function = new ThrowingParseFunction(
             GetRequiredService<Volo.Abp.Caching.IDistributedCache<OperationLogNameCacheItem>>());
         (await function.ResolveAsync(Guid.NewGuid())).ShouldBeNull();

@@ -1,7 +1,6 @@
 using AbpAdmin.Grids;
 using System;
 using System.IO;
-using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Imaging;
 using EasyAbp.FileManagement.Files;
@@ -15,16 +14,6 @@ using Xunit;
 
 namespace AbpAdmin.Files;
 
-/* 文件缩略图集成测试。
- * 覆盖验收标准：
- * - 上传图片 → 映射行 Pending（事件入队），手动执行作业 → Done + blob 存在 + 宽高受限；
- * - 上传 .txt → 记录为 Unsupported，作业不抛异常（不会进入 ABP 重试循环）；
- * - 手动把行改回 Pending，回填管理器重新入队，作业再跑恢复 Done；
- * - 列表端点下发 thumbnailUrl，GetAsync 返回缩略图内容。
- *
- * 测试环境 AbpBackgroundJobOptions.IsJobExecutionEnabled = false，
- * 作业一律手动解析执行（幂等性也因此可重复验证）。
- */
 public abstract class FileThumbnailAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -50,7 +39,6 @@ public abstract class FileThumbnailAppServiceTests<TStartupModule> : AbpAdminApp
     {
         var fileId = await UploadAsync(TestImages.CreatePng(800, 600), "photo.png", "image/png");
 
-        // 上传请求只建行 + 入队，不同步生成（State 仍是 Pending）
         var thumbnail = await GetThumbnailAsync(fileId);
         thumbnail.State.ShouldBe(FileThumbnailStateEnum.Pending);
 
@@ -62,18 +50,15 @@ public abstract class FileThumbnailAppServiceTests<TStartupModule> : AbpAdminApp
         thumbnail.Width.ShouldBeLessThanOrEqualTo(256);
         thumbnail.Height.ShouldBeLessThanOrEqualTo(256);
 
-        // blob 存在且是可解码图片，尺寸与记录一致
         var blobBytes = await _thumbnailContainer.GetAllBytesAsync(thumbnail.BlobName!);
         SkiaImageHeaderReader.TryReadInfo(new MemoryStream(blobBytes), out var width, out var height, out _)
             .ShouldBeTrue();
         width.ShouldBe(thumbnail.Width);
         height.ShouldBe(thumbnail.Height);
 
-        // 幂等：再执行一次仍是 Done
         await ExecuteJobAsync(fileId, "photo.png");
         (await GetThumbnailAsync(fileId)).State.ShouldBe(FileThumbnailStateEnum.Done);
 
-        // 列表端点下发 thumbnailUrl
         var list = await _fileThumbnailAppService.GetListWithThumbnailsAsync(new GetFileListInput
         {
             FileContainerName = ContainerName
@@ -93,7 +78,6 @@ public abstract class FileThumbnailAppServiceTests<TStartupModule> : AbpAdminApp
         grid.Items.ShouldContain(file => file.Id == fileId && file.FileName == "photo.png");
         grid.ThumbnailUrls[fileId].ShouldBe(list.ThumbnailUrls[fileId]);
 
-        // GetAsync 返回缩略图内容
         var content = await _fileThumbnailAppService.GetAsync(fileId);
         content.ShouldNotBeNull();
         using var stream = content.GetStream();
@@ -105,13 +89,11 @@ public abstract class FileThumbnailAppServiceTests<TStartupModule> : AbpAdminApp
     {
         var fileId = await UploadAsync("hello, not an image"u8.ToArray(), "note.txt", "text/plain");
 
-        // 作业正常返回（不抛异常 → ABP 后台作业不会重试）
         await ExecuteJobAsync(fileId, "note.txt");
 
         var thumbnail = await GetThumbnailAsync(fileId);
         thumbnail.State.ShouldBe(FileThumbnailStateEnum.Unsupported);
 
-        // AbpBackgroundJobs 表里该作业没有 TryCount > 1 的记录
         await WithUnitOfWorkAsync(async () =>
         {
             var jobs = await _backgroundJobRepository.GetListAsync(
@@ -129,7 +111,6 @@ public abstract class FileThumbnailAppServiceTests<TStartupModule> : AbpAdminApp
 
         var backfillManager = GetRequiredService<FileThumbnailBackfillManager>();
 
-        // 1) 手动把行改回 Pending → 回填重新入队 → 作业再跑恢复 Done
         await WithUnitOfWorkAsync(async () =>
         {
             var row = await _thumbnailRepository.GetAsync(x => x.FileId == fileId);
@@ -142,7 +123,6 @@ public abstract class FileThumbnailAppServiceTests<TStartupModule> : AbpAdminApp
         await ExecuteJobAsync(fileId, "backfill.png");
         (await GetThumbnailAsync(fileId)).State.ShouldBe(FileThumbnailStateEnum.Done);
 
-        // 2) 没有映射行的图片文件 → 回填建行 + 入队
         var missingFileId = await UploadAsync(TestImages.CreatePng(200, 200), "missing.png", "image/png");
         await WithUnitOfWorkAsync(async () =>
         {

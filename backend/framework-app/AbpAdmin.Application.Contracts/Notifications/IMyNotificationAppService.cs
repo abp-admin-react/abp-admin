@@ -5,20 +5,14 @@ using Volo.Abp.Application.Services;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// 用户侧的"我的通知"。
-/// 不能用模块的 INotificationAppService：它的 GetListPolicyName 是 Manage，
-/// 而 Manage 意味着能看所有人的通知（3.9.0 反编译核实）。
-/// 本服务只标 [Authorize]（任意已登录用户），查询强制 CurrentUser.GetId()，
-/// 输入 DTO 刻意没有 UserId 字段——从根上消除"忘了过滤"和"参数被篡改"两种风险。
-/// </summary>
+/// <summary>当前登录用户的个人通知，无需全局通知管理权限。</summary>
 public interface IMyNotificationAppService : IApplicationService
 {
     Task<PagedResultDto<MyNotificationDto>> GetListAsync(GetMyNotificationsInput input);
 
     Task<UnreadCountDto> GetUnreadCountAsync();
 
-    /// <summary>全部标记已读（时间戳方案：记录"上次全部已读时间"，不支持单条已读——规格第 7 步的取舍）。</summary>
+    /// <summary>将当前时间及之前的通知全部标记为已读，不支持逐条标记。</summary>
     Task MarkAllAsReadAsync();
 }
 

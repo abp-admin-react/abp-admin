@@ -5,28 +5,20 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.ScheduledJobs;
 
-/// <summary>
-/// 定时作业配置（表 AppScheduledJobs）。一条记录对应 Quartz 里的一个动态 worker。
-/// 系统级配置，不实现 IHasDataScope。
-/// </summary>
 public class ScheduledJob : FullAuditedAggregateRoot<Guid>, IMultiTenant
 {
     public virtual Guid? TenantId { get; protected set; }
 
-    /// <summary>唯一名称，(TenantId, Name) 唯一索引。</summary>
     public virtual string Name { get; protected set; } = default!;
 
-    /// <summary>作业类型标识，对应某个 IScheduledJobHandler.JobType。</summary>
     public virtual string JobType { get; protected set; } = default!;
 
-    /// <summary>Quartz cron 表达式（7 段，含秒）。</summary>
     public virtual string CronExpression { get; protected set; } = default!;
 
     public virtual bool IsEnabled { get; protected set; }
 
     public virtual string? Description { get; set; }
 
-    /// <summary>传给 handler 的参数，JSON 字符串。为 null 时 handler 用默认值。</summary>
     public virtual string? Payload { get; set; }
 
     public virtual DateTime? LastRunTime { get; protected set; }
@@ -35,7 +27,6 @@ public class ScheduledJob : FullAuditedAggregateRoot<Guid>, IMultiTenant
 
     public virtual string? LastRunMessage { get; protected set; }
 
-    /// <summary>由 Quartz trigger 回写，不由业务代码计算。</summary>
     public virtual DateTime? NextRunTime { get; protected set; }
 
     protected ScheduledJob()
@@ -80,7 +71,6 @@ public class ScheduledJob : FullAuditedAggregateRoot<Guid>, IMultiTenant
         IsEnabled = false;
     }
 
-    /// <summary>回写最近一次执行结果。message 超长截断（列限长见 ScheduledJobConsts）。</summary>
     public virtual void RecordExecution(DateTime runTime, bool success, string? message)
     {
         LastRunTime = runTime;
@@ -88,7 +78,6 @@ public class ScheduledJob : FullAuditedAggregateRoot<Guid>, IMultiTenant
         LastRunMessage = message?.Truncate(ScheduledJobConsts.MaxMessageLength);
     }
 
-    /// <summary>只写这一个派生字段。并发修改以用户的编辑为准。</summary>
     public virtual void SetNextRunTime(DateTime? nextRunTime)
     {
         NextRunTime = nextRunTime;

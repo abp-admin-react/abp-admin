@@ -3,10 +3,6 @@ using System.Reflection;
 
 namespace AbpAdmin.Monitoring;
 
-/// <summary>
-/// 把程序集版本和操作系统时区收成 <see cref="RuntimeInfoDto"/>。
-/// 用机器本地时钟，不是 ABP Clock（全站 Kind=Utc）。顶栏要标的是「这台主机现在几点、哪个时区」。
-/// </summary>
 public static class RuntimeInfoFactory
 {
     public static RuntimeInfoDto Create(Assembly assembly, DateTimeOffset instant, TimeZoneInfo zone)

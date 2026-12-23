@@ -25,7 +25,6 @@ public class PairedEmailLoginUpdateTests : AbpAdminEntityFrameworkCoreTestBase
     protected override void AfterAddApplication(IServiceCollection services)
     {
         base.AfterAddApplication(services);
-        // The shared EF test module forces every unit of work to be nontransactional.
         services.Replace(ServiceDescriptor.Singleton<IUnitOfWorkManager>(provider =>
             provider.GetRequiredService<UnitOfWorkManager>()));
     }
@@ -90,7 +89,6 @@ public class PairedEmailLoginUpdateTests : AbpAdminEntityFrameworkCoreTestBase
 
         var options = new AbpUnitOfWorkOptions { IsTransactional = false };
         var failure = await Should.ThrowAsync<DbUpdateException>(() =>
-            // PostgreSQL rejects NUL in the name column after Identity persists the earlier property changes.
             WithUnitOfWorkAsync(options, () => SaveAsync("invalid\0name")));
         failure.InnerException.ShouldBeOfType<PostgresException>().SqlState.ShouldBe(PostgresErrorCodes.CharacterNotInRepertoire);
 
@@ -139,7 +137,6 @@ public class PairedEmailLoginUpdateTests : AbpAdminEntityFrameworkCoreTestBase
                 IsActive = true
             });
 
-            // Recreate a persisted login alias accepted before new email-shaped logins had to match their mailbox.
             var db = await GetRequiredService<IDbContextProvider<AbpAdminDbContext>>().GetDbContextAsync();
             await db.Users.Where(user => user.Id == created.Id).ExecuteUpdateAsync(update => update
                 .SetProperty(user => user.UserName, legacyLogin)

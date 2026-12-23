@@ -1,12 +1,8 @@
-using System.Collections.Generic;
-using AbpAdmin;
 using Shouldly;
 using Xunit;
 
 namespace AbpAdmin.OperationLogs;
 
-/* SortingWhitelist 单测：合法形态放行、注入载荷与畸形串全部拒绝。
- * 覆盖真实注入样本（分号拼接 DROP、Dynamic LINQ 构造表达式）。 */
 public class SortingWhitelistTests
 {
     private static readonly string[] Fields = ["ExecutionTime", "Duration", "Type"];
@@ -25,14 +21,14 @@ public class SortingWhitelistTests
     }
 
     [Theory]
-    [InlineData("ExecutionTime desc; DROP TABLE AbpUsers")]   // SQL 注入拼接
-    [InlineData("new Func(() => 1)")]                          // Dynamic LINQ 表达式注入
-    [InlineData("ExecutionTime;Duration")]                     // 分号分隔（非本接口语法）
-    [InlineData("Password")]                                   // 白名单外字段
-    [InlineData("ExecutionTime descending")]                   // 非法方向词
-    [InlineData("ExecutionTime desc,,Type")]                  // 空段
-    [InlineData("ExecutionTime desc,")]                        // 尾随逗号
-    [InlineData(" ExecutionTime desc;--")]                     // 注释尾注
+    [InlineData("ExecutionTime desc; DROP TABLE AbpUsers")]
+    [InlineData("new Func(() => 1)")]
+    [InlineData("ExecutionTime;Duration")]
+    [InlineData("Password")]
+    [InlineData("ExecutionTime descending")]
+    [InlineData("ExecutionTime desc,,Type")]
+    [InlineData("ExecutionTime desc,")]
+    [InlineData(" ExecutionTime desc;--")]
     public void Should_Reject_Invalid_Sorting(string sorting)
     {
         SortingWhitelist.IsValid(sorting, Fields).ShouldBeFalse();

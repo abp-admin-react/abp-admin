@@ -8,10 +8,6 @@ using Xunit.Abstractions;
 
 namespace AbpAdmin.Storage.Tests.Storage;
 
-/// <summary>
-/// 真实 Elasticsearch 集成测试(Ping → 写入文档 → 断言响应 → 清理)。
-/// 环境变量 ABPADMIN_TEST_ES_URL 未配置时用例显示为 Skipped(见 RequiresEnvFactAttribute)。
-/// </summary>
 [Trait("Requires", "Elasticsearch")]
 public class ElasticsearchClientIntegrationTests
 {
@@ -46,7 +42,6 @@ public class ElasticsearchClientIntegrationTests
         }
         finally
         {
-            // 清理测试索引,反复运行不残留;清理失败不影响测试结果
             try
             {
                 await client.Indices.DeleteAsync(

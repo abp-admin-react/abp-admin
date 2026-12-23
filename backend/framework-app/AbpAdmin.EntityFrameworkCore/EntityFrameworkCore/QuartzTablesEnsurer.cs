@@ -5,24 +5,8 @@ using Npgsql;
 
 namespace AbpAdmin.EntityFrameworkCore;
 
-/// <summary>
-/// Quartz 持久化表（qrtz_*，TablePrefix "QRTZ_" 在 PG 侧折叠为小写）的幂等建表。
-/// 为什么不走 EF 迁移：EF 迁移面向 AbpAdminDbContext 的模型快照，qrtz_* 表不属于
-/// 任何 DbContext 模型（Quartz 自管 schema），塞进模型迁移会在模型漂移时被误删改；
-/// 幂等 DDL 挂在 <see cref="EntityFrameworkCoreAbpAdminDbSchemaMigrator"/> 第 ④ 步，
-/// DbMigrator 与宿主自迁移（Database:AutoMigrateOnStartup）两条路径都会经过。
-/// DDL 与 Quartz 官方 tables_postgres.sql 同构，全部 IF NOT EXISTS——重复执行零副作用，
-/// Quartz 的 performSchemaValidation 直接放行。版本锚点：本 DDL 镜像自 ABP 10.6.1
-/// （写入时的 AbpVersion，现为 10.7.0）传递引用的 Quartz 3.x 系列的
-/// tables_postgres.sql——升级 ABP/Quartz 后若 store schema 有变，需对照上游脚本复核本文件；
-/// 真库锚由 AbpAdmin.EntityFrameworkCore.Tests 的 QuartzTablesEnsurerTests 钉住
-/// （幂等 ×2 + 11 表 information_schema 断言，无凭证自动跳过）。
-/// QRTZ DDL 不随 EF 迁移（本地开发默认内存 store 察觉不到），
-/// Production 姿势（UsePersistentStore=true）对全新库必崩，本类补上该缺口。
-/// </summary>
 internal static class QuartzTablesEnsurer
 {
-    /// <summary>表间有外键依赖，建表顺序不可随意调整；索引在全部表就位后建。</summary>
     internal const string Ddl = """
         CREATE TABLE IF NOT EXISTS qrtz_job_details
         (
@@ -190,7 +174,6 @@ internal static class QuartzTablesEnsurer
         CREATE INDEX IF NOT EXISTS idx_qrtz_ft_tg ON qrtz_fired_triggers (sched_name, trigger_group);
         """;
 
-    /// <summary>幂等建表（连接由调用方管理，缺省时打开）。</summary>
     public static async Task EnsureCreatedAsync(NpgsqlConnection connection, ILogger logger)
     {
         if (connection.State != ConnectionState.Open)

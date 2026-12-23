@@ -13,10 +13,6 @@ using Xunit;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// 分批创建、游标续跑（批次级幂等）、站内信发送作业标记成功。
-/// 测试环境 IsJobExecutionEnabled=false，作业手动执行。
-/// </summary>
 public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -89,12 +85,11 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
         var broadcast = await RunUntilCompleteAsync(broadcastId);
 
         broadcast.State.ShouldBe(NotificationBroadcastStates.Completed);
-        broadcast.TotalCount.ShouldBeGreaterThanOrEqualTo(2); // user1 + user2 起底（另有种子 admin/ut.principal 行，故用下限断言）
+        broadcast.TotalCount.ShouldBeGreaterThanOrEqualTo(2);
         broadcast.SentCount.ShouldBe(broadcast.TotalCount);
 
         await WithUnitOfWorkAsync(async () =>
         {
-            // 本次广播的通知应覆盖当前 AbpUsers 里的每一个用户
             var allUserIds = (await _userRepository.GetListAsync()).Select(u => u.Id).ToList();
             var infoIds = await GetNotificationInfoIdsByTitleAsync(marker);
             var sentUserIds = (await _notificationRepository.GetListAsync(
@@ -107,8 +102,6 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
     [Fact]
     public async Task Resumed_Job_Should_Skip_Already_Processed_Users()
     {
-        // 模拟"上一批已处理到 cursor"：把游标推到当前最小用户 Id，
-        // 重跑（重试）时该用户不应再收到通知——LastProcessedUserId 续跑逻辑。
         await CreateUserAsync("t35-b3-");
         var marker = "ut-rs-" + Guid.NewGuid().ToString("N")[..8];
 
@@ -121,8 +114,6 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
                 Body = "广播正文"
             }));
 
-        // 游标取当前最小用户 Id（十六进制序，与作业的比较规则一致）——
-        // 这样跳过集合与续跑集合都确定非空，不依赖 Guid 生成的排序偶然性
         var allUserIds = (await WithUnitOfWorkAsync(async () =>
                 (await _userRepository.GetListAsync()).Select(u => u.Id).ToList()))
             .OrderBy(id => id.ToString("D"), StringComparer.OrdinalIgnoreCase)
@@ -145,7 +136,6 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
 
         await WithUnitOfWorkAsync(async () =>
         {
-            // 本广播创建的记录应只属于"游标之后"的用户
             var allInfos = await GetNotificationInfoIdsByTitleAsync(marker);
             var notificationsOfThisBroadcast = await _notificationRepository.GetListAsync(
                 n => allInfos.Contains(n.NotificationInfoId));
@@ -155,11 +145,29 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
         });
     }
 
+    [Theory]
+    [InlineData("Unsupported", "InApp")]
+    [InlineData("Role", "InApp")]
+    [InlineData("All", "InApp,WeirdChannel")]
+    [InlineData("All", "InApp,InApp")]
+    public async Task Invalid_stored_audience_or_channel_must_fail_before_any_delivery(string target, string methods)
+    {
+        await CreateUserAsync("delivery-guard-");
+        var batch = new NotificationBroadcast(Guid.NewGuid(), null, target, null, methods,
+            $"invalid-batch-{Guid.NewGuid():N}", "正文", null, null, 1);
+        await WithUnitOfWorkAsync(() => _broadcastRepository.InsertAsync(batch, true));
+        await RunJobOnceAsync(batch.Id);
+
+        var saved = await _broadcastRepository.GetAsync(batch.Id);
+        saved.State.ShouldBe(NotificationBroadcastStates.Failed);
+        saved.SentCount.ShouldBe(0);
+        saved.LastProcessedUserId.ShouldBeNull();
+        await WithUnitOfWorkAsync(async () => (await GetNotificationInfoIdsByTitleAsync(batch.Title)).ShouldBeEmpty());
+    }
+
     [Fact]
     public async Task Deterministic_Channel_Error_Should_Fail_Broadcast_With_Terminal_State()
     {
-        // 非法渠道是确定性错误（重试无意义）：作业应置 Failed 终态而不是
-        // 让批次在 ABP 作业重试耗尽后永久停在 Running
         await CreateUserAsync("t35-det-");
         Guid broadcastId = Guid.Empty;
 
@@ -180,7 +188,7 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
             broadcastId = broadcast.Id;
         });
 
-        await RunJobOnceAsync(broadcastId); // 不应抛出
+        await RunJobOnceAsync(broadcastId);
 
         var broadcastEntity = await WithUnitOfWorkAsync(async () => await _broadcastRepository.GetAsync(broadcastId));
         broadcastEntity.State.ShouldBe(NotificationBroadcastStates.Failed);
@@ -190,8 +198,6 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
     [Fact]
     public async Task Watchdog_Should_Reenqueue_Stuck_Running_Broadcast_Only()
     {
-        // 断链看门狗：Running 且 LastModificationTime 超过阈值（1 小时）的广播被重新入队
-        // （按持久化游标续跑，幂等）；仍在推进的 Running 广播不受影响
         var clock = GetRequiredService<Volo.Abp.Timing.IClock>();
         var stuckId = Guid.Empty;
         var freshId = Guid.Empty;
@@ -202,8 +208,6 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
                 Guid.NewGuid(), null, NotificationBroadcastTargetTypes.All, null,
                 InAppNotificationConsts.NotificationMethod, "断链标题", "正文", null, null, 1);
             stuck.Start();
-            // LastModificationTime 每批游标推进都会刷新：正常链条几秒一批，
-            // 2 小时无推进即视为断链（实体无独立 StartTime，此字段是等价信号）
             stuck.LastModificationTime = clock.Now.AddHours(-2);
             await _broadcastRepository.InsertAsync(stuck, true);
             stuckId = stuck.Id;
@@ -219,8 +223,6 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
 
         await WithUnitOfWorkAsync(async () =>
         {
-            // handler 带 [ExposeServices(typeof(IScheduledJobHandler))]，具体类型不单独注册，
-            // 与 ExpiredAuditLogDeleterTests 同款：按 JobType 从 IScheduledJobHandler 集合里取
             var watchdog = ServiceProvider
                 .GetServices<IScheduledJobHandler>()
                 .Single(h => h.JobType == BroadcastNotificationWatchdogJobHandler.JobTypeName);
@@ -237,7 +239,6 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
                 .Where(j => j.JobName.Contains(nameof(BroadcastNotificationJobArgs)))
                 .ToList();
 
-            // 断链广播被重新入队；仍在推进的广播不受影响
             broadcastJobs.Any(j => j.JobArgs.Contains(stuckId.ToString())).ShouldBeTrue();
             broadcastJobs.Any(j => j.JobArgs.Contains(freshId.ToString())).ShouldBeFalse();
         });
@@ -246,12 +247,6 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
     [Fact]
     public async Task Watchdog_Requeue_Guard_Window_Should_Skip_Recent_Marker_In_Both_Shapes()
     {
-        // 防重入窗口：
-        // 标记 31 分钟前（超窗）→ 允许重入队；标记 10 分钟前（窗内）→ 跳过且不覆盖标记。
-        // 两种持久化形态都要认——写入侧是 UTC "O" 字符串，ABP ExtraProperties 转换器
-        // 读回时可能还原成装箱 DateTime（Kind 丢失按 UTC 处理），只认一种会让窗口形同虚设。
-        // 关键回归点：窗口比较必须与写入侧同为 UTC 墙钟（拿 IClock 本地墙钟减 UTC 标记会
-        // UTC+8 宿主上恒偏 +8h → 窗口永不生效，每次扫描都重复入队繁殖并发链）。
         var clock = GetRequiredService<Volo.Abp.Timing.IClock>();
         var expiredBoxedId = Guid.Empty;
         var expiredStringId = Guid.Empty;
@@ -306,7 +301,6 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
                 .Where(j => j.JobName.Contains(nameof(BroadcastNotificationJobArgs)))
                 .ToList();
 
-            // 超窗的两种形态都补链；窗内的跳过
             broadcastJobs.Any(j => j.JobArgs.Contains(expiredBoxedId.ToString())).ShouldBeTrue(
                 "31 分钟前的标记（装箱 DateTime 形态）已超 30 分钟窗口，应重入队");
             broadcastJobs.Any(j => j.JobArgs.Contains(expiredStringId.ToString())).ShouldBeTrue(
@@ -314,7 +308,6 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
             broadcastJobs.Any(j => j.JobArgs.Contains(withinWindowId.ToString())).ShouldBeFalse(
                 "10 分钟前的标记仍在防重入窗口内，必须跳过");
 
-            // 窗内跳过的广播标记不被覆盖（下次扫描仍能正确判定）
             var skipped = await _broadcastRepository.GetAsync(withinWindowId);
             skipped.ExtraProperties.ContainsKey(
                 BroadcastNotificationWatchdogJobHandler.WatchdogRequeuedAtPropertyName).ShouldBeTrue();
@@ -323,7 +316,6 @@ public abstract class BroadcastNotificationJobTests<TStartupModule> : AbpAdminAp
 
     private async Task<List<Guid>> GetNotificationInfoIdsByTitleAsync(string title)
     {
-        // ExtraProperties 在实体上是字典（EF 侧是转换列），不能直接 LINQ Contains——测试数据量小，内存过滤
         var infoRepository = GetRequiredService<EasyAbp.NotificationService.NotificationInfos.INotificationInfoRepository>();
         var infos = await infoRepository.GetListAsync();
         return infos.Where(i => i.GetInAppTitle() == title).Select(i => i.Id).ToList();

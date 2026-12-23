@@ -1,8 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using AbpAdmin.DataDictionaries;
 using EasyAbp.Abp.DataDictionary;
 using Shouldly;
 using Volo.Abp.Data;
@@ -16,17 +14,6 @@ using Xunit;
 
 namespace AbpAdmin.DataDictionaries;
 
-/* 数据字典种子与枚举同步的集成测试。
- * 覆盖验收标准：
- * - 11 个初始字典（6 手写 + 5 枚举同步：TenantActivationState / FileThumbnailState /
- *   DataScopeType / MenuType / MaskKind），
- *   全部 IsStatic = true，项的 Code 是数值字符串、DisplayText 是 [Description] 中文、Description 是成员名；
- * - 幂等：再跑一遍行数与内容完全不变；
- * - 清理：枚举字典里多余的项被删掉、无对应枚举的静态字典被删掉、孤儿元数据被清掉；
- * - 多租户：租户上下文下同步会各写一份，host 数据不受影响。
- *
- * 测试模块初始化时已跑过一遍 IDataSeeder（host 上下文），这里直接断言即可。
- */
 public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -52,9 +39,7 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
     {
         var dicts = await WithUnitOfWorkAsync(() => _dictionaryRepository.GetListAsync(includeDetails: true));
 
-        // 6 个手写 + 5 个枚举同步（TenantActivationState / FileThumbnailState / DataScopeType /
-        // MenuType / MaskKind）
-        dicts.Count.ShouldBe(11);
+        dicts.Count.ShouldBe(12);
         dicts.ShouldNotContain(d => d.Code == "PostStatus");
         dicts.ShouldAllBe(d => d.IsStatic);
 
@@ -63,7 +48,6 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
             dicts.ShouldContain(d => d.Code == code, $"缺少手写字典 {code}");
         }
 
-        // 枚举字典：项数与成员数一致，Code 是数值字符串、DisplayText 是中文、Description 是成员名
         var activation = dicts.Single(d => d.Code == "TenantActivationState");
         activation.Items.Count.ShouldBe(3);
         activation.Items.ShouldAllBe(i => i.IsStatic);
@@ -76,6 +60,13 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
         thumbnail.Items.Count.ShouldBe(4);
         thumbnail.Items.Single(i => i.Code == "2").DisplayText.ShouldBe("不支持");
 
+        var purpose = dicts.Single(d => d.Code == "DataScopePurpose");
+        purpose.DisplayText.ShouldBe("数据范围用途");
+        purpose.Items.Count.ShouldBe(2);
+        purpose.Items.ShouldAllBe(i => i.IsStatic);
+        purpose.Items.Single(i => i.Code == "0").DisplayText.ShouldBe("业务");
+        purpose.Items.Single(i => i.Code == "1").DisplayText.ShouldBe("员工");
+
         var gender = dicts.Single(d => d.Code == AbpAdminDictionaryCodes.Gender);
         gender.Items.Count.ShouldBe(3);
         gender.Items.Single(i => i.Code == "Male").DisplayText.ShouldBe("男");
@@ -86,7 +77,6 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
     {
         var metas = await WithUnitOfWorkAsync(() => _metaRepository.GetListAsync());
 
-        // 枚举成员的声明顺序写进 Order；[DictionaryTag] 写进 TagType
         var passive = metas.Single(m => m.DictionaryCode == "TenantActivationState" && m.ItemCode == "2");
         passive.TagType.ShouldBe(DataDictionaryTagTypes.Red);
         passive.Order.ShouldBe(2);
@@ -95,11 +85,9 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
         pending.TagType.ShouldBe(DataDictionaryTagTypes.Green);
         pending.Order.ShouldBe(0);
 
-        // 手写字典的元数据
         var jobSuccess = metas.Single(m => m.DictionaryCode == AbpAdminDictionaryCodes.ScheduledJobResult && m.ItemCode == "true");
         jobSuccess.TagType.ShouldBe(DataDictionaryTagTypes.Success);
 
-        // DataScopeType 枚举（字典编码 = 类型名去 Enum 后缀 = DataScopeType）没有标 [DictionaryTag]，TagType 为 null
         var keys = metas.Select(m => $"{m.DictionaryCode}/{m.ItemCode}/{m.TagType}").ToList();
         keys.ShouldContain("DataScopeType/0/");
         var scopeMeta = metas.Single(m => m.DictionaryCode == "DataScopeType" && m.ItemCode == "0");
@@ -120,9 +108,6 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task Should_Not_Reset_User_Customizations_On_Reseed()
     {
-        // 用户在管理页改过静态项的显示名与 TagType/Order 后重新跑种子：
-        // 自定义必须保留（种子只负责首次物化，结构同步除外）。
-        // 字典本体显示名也在内：两个贡献者本次删掉的正是字典级 SetContent，回归时这里必须变红
         await WithUnitOfWorkAsync(async () =>
         {
             var gender = await _dictionaryRepository.FindAsync(d => d.Code == AbpAdminDictionaryCodes.Gender);
@@ -154,8 +139,6 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task Should_Not_Reset_User_Customizations_On_Enum_Dictionaries()
     {
-        // 枚举侧与手写侧同口径：字典显示名、项文本、元数据（TagType/Order）都不能被重跑种子重置——
-        // ApplyPlansAsync 若回归为 SetContent + 无条件 AddOrUpdateItem + UpsertAsync，这里必须变红
         await WithUnitOfWorkAsync(async () =>
         {
             var activation = await _dictionaryRepository.FindAsync(d => d.Code == "TenantActivationState");
@@ -187,7 +170,6 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task Should_Backfill_Missing_Meta_Rows_For_HandWritten_Dictionaries_On_Reseed()
     {
-        // 手写种子的"补"半边：已存在手写字典缺 meta 行（部分恢复/手工误删）时，重跑种子按定义表回填
         await WithUnitOfWorkAsync(async () =>
         {
             var metas = await _metaRepository.GetListAsync(
@@ -214,8 +196,6 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task Should_Backfill_Missing_Meta_Rows_For_Existing_Enum_Items_On_Reseed()
     {
-        // 已存在枚举项缺 meta 行（部分恢复/手工误删/旧版本种子失败）时，重跑种子应自愈——
-        // UpsertIfMissingAsync 对已存在项也执行，与手写字典种子同口径
         await WithUnitOfWorkAsync(async () =>
         {
             var metas = await _metaRepository.GetListAsync(
@@ -244,9 +224,6 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task Should_Clean_Removed_Items_Orphan_Dictionaries_And_Orphan_Metas()
     {
-        // 造三类残留：① 枚举字典里多出来的项（模拟从代码删掉的枚举成员）
-        // ② 无对应枚举的静态字典（模拟整个枚举类型被删掉）
-        // ③ 孤儿元数据（对应字典项不存在）
         await WithUnitOfWorkAsync(async () =>
         {
             var activation = await _dictionaryRepository.FindAsync(d => d.Code == "TenantActivationState");
@@ -261,7 +238,6 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
                 Guid.NewGuid(), null, "TenantActivationState", "99", DataDictionaryTagTypes.Default, 99));
             await _metaRepository.InsertAsync(new DataDictionaryItemMeta(
                 Guid.NewGuid(), null, "NoSuchDictionary", "0", DataDictionaryTagTypes.Default, 0));
-            // 非静态字典（管理员通过 API 建的）及其项：同步绝不能碰
             var manual = new DataDictionary(
                 Guid.NewGuid(), null, "ManualDict", "手工字典", null,
                 [], isStatic: false);
@@ -284,7 +260,6 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
             var metas = await _metaRepository.GetListAsync();
             metas.ShouldNotContain(m => m.ItemCode == "99" && m.DictionaryCode == "TenantActivationState");
             metas.ShouldNotContain(m => m.DictionaryCode == "NoSuchDictionary");
-            // 非静态字典与其元数据原样保留
             metas.ShouldContain(m => m.DictionaryCode == "ManualDict" && m.ItemCode == "A");
 
             var manual = await _dictionaryRepository.FindAsync(d => d.Code == "ManualDict");
@@ -303,15 +278,14 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
             await RunSeedContributorsAsync(tenantId);
 
             var tenantDicts = await WithUnitOfWorkAsync(() => _dictionaryRepository.GetListAsync(includeDetails: true));
-            // 租户拿到全套 11 个字典（模块无租户回落，必须逐租户种）
-            tenantDicts.Count.ShouldBe(11);
+            tenantDicts.Count.ShouldBe(12);
+            tenantDicts.ShouldContain(d => d.Code == "DataScopePurpose");
             tenantDicts.ShouldAllBe(d => d.TenantId == tenantId);
         }
 
         var hostCountAfter = await WithUnitOfWorkAsync(() => _dictionaryRepository.GetCountAsync());
         hostCountAfter.ShouldBe(hostCount);
 
-        // 同一枚举字典在 host 与租户下的行 Id 不同（哈希含租户，否则撞主键）
         Guid hostActivationId, tenantActivationId;
         hostActivationId = await WithUnitOfWorkAsync(async () =>
             (await _dictionaryRepository.FindAsync(d => d.Code == "TenantActivationState"))!.Id);
@@ -326,19 +300,16 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task Should_Seed_When_Tenant_Created_Event_Published()
     {
-        // 第 10 步：新建租户 → EntityCreatedEto<TenantEto> → AbpAdminDatabaseMigrationEventHandler 补跑种子。
-        // 测试环境 IDistributedEventBus 是进程内 LocalDistributedEventBus，发布即同步处理。
         var tenantId = Guid.NewGuid();
 
-        // 不在环境 UoW 里发布：与真实请求路径一致（处理器方法上禁用了环境 UoW，
-        // 两个字典贡献者各自的 [UnitOfWork] 独立提交）。
         await _distributedEventBus.PublishAsync(
             new EntityCreatedEto<TenantEto>(new TenantEto { Id = tenantId, Name = "event-tenant" }));
 
         using (_currentTenant.Change(tenantId))
         {
             var dicts = await WithUnitOfWorkAsync(() => _dictionaryRepository.GetListAsync());
-            dicts.Count.ShouldBe(11); // 6 手写 + 5 枚举同步，口径同上
+            dicts.Count.ShouldBe(12);
+            dicts.ShouldContain(d => d.Code == "DataScopePurpose");
             dicts.ShouldAllBe(d => d.TenantId == tenantId);
         }
     }
@@ -352,7 +323,6 @@ public abstract class DataDictionarySeedTests<TStartupModule> : AbpAdminApplicat
         });
     }
 
-    /// <summary>行数 + 全内容快照（字典、字典项、元数据），用于幂等比对。</summary>
     private async Task<string> SnapshotAsync()
     {
         return await WithUnitOfWorkAsync(async () =>

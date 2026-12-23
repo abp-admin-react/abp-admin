@@ -1,4 +1,33 @@
 {
+  "AbpAdmin.Account.LoginMethodsDto": {
+    "kind": "dto",
+    "properties": {
+      "AuthenticatorEnabled": {
+        "type": "bool",
+        "nullable": false
+      },
+      "ExternalLoginCount": {
+        "type": "int",
+        "nullable": false
+      },
+      "HasConfirmedContact": {
+        "type": "bool",
+        "nullable": false
+      },
+      "HasPassword": {
+        "type": "bool",
+        "nullable": false
+      },
+      "PasskeyCount": {
+        "type": "int",
+        "nullable": false
+      },
+      "TwoFactorEnabled": {
+        "type": "bool",
+        "nullable": false
+      }
+    }
+  },
   "AbpAdmin.AuditLogs.EntityRestoreResultDto": {
     "kind": "dto",
     "properties": {
@@ -213,6 +242,10 @@
         "type": "Guid",
         "nullable": false
       },
+      "ApplicantName": {
+        "type": "string",
+        "nullable": true
+      },
       "BalanceAfter": {
         "type": "string",
         "nullable": true
@@ -253,6 +286,10 @@
         "type": "Guid?",
         "nullable": true
       },
+      "ReviewerName": {
+        "type": "string",
+        "nullable": true
+      },
       "ReviewNote": {
         "type": "string",
         "nullable": true
@@ -260,6 +297,10 @@
       "Status": {
         "type": "CollectionBalanceAdjustmentStatus",
         "nullable": false
+      },
+      "UserDisplayName": {
+        "type": "string",
+        "nullable": true
       },
       "UserId": {
         "type": "Guid",
@@ -373,6 +414,10 @@
         "nullable": false
       },
       "StatusNote": {
+        "type": "string",
+        "nullable": true
+      },
+      "UserDisplayName": {
         "type": "string",
         "nullable": true
       },
@@ -901,6 +946,10 @@
         "type": "string",
         "nullable": false
       },
+      "UserDisplayName": {
+        "type": "string",
+        "nullable": true
+      },
       "UserId": {
         "type": "Guid",
         "nullable": false
@@ -1022,6 +1071,10 @@
         "type": "string",
         "nullable": false
       },
+      "UserDisplayName": {
+        "type": "string",
+        "nullable": true
+      },
       "UserId": {
         "type": "Guid",
         "nullable": false
@@ -1029,6 +1082,40 @@
       "UserName": {
         "type": "string",
         "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Collection.Services.MemberBalancesDto": {
+    "kind": "dto",
+    "properties": {
+      "Items": {
+        "type": "IReadOnlyList\u003CMyBalanceDto\u003E",
+        "nullable": false
+      },
+      "UserDisplayName": {
+        "type": "string",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Collection.Services.MyBalanceDto": {
+    "kind": "dto",
+    "properties": {
+      "Balance": {
+        "type": "string",
+        "nullable": false
+      },
+      "Currency": {
+        "type": "string",
+        "nullable": false
+      },
+      "Frozen": {
+        "type": "string",
+        "nullable": false
+      },
+      "Total": {
+        "type": "string",
+        "nullable": false
       }
     }
   },
@@ -1549,6 +1636,150 @@
       }
     }
   },
+  "AbpAdmin.Collection.Services.WithdrawOrderDto": {
+    "kind": "dto",
+    "properties": {
+      "ActualAmount": {
+        "type": "string",
+        "nullable": false
+      },
+      "Amount": {
+        "type": "string",
+        "nullable": false
+      },
+      "AuditRemark": {
+        "type": "string",
+        "nullable": true
+      },
+      "AuditTime": {
+        "type": "DateTime?",
+        "nullable": true
+      },
+      "BroadcastSenderAddress": {
+        "type": "string",
+        "nullable": true
+      },
+      "CompleteTime": {
+        "type": "DateTime?",
+        "nullable": true
+      },
+      "CreationTime": {
+        "type": "DateTime",
+        "nullable": false
+      },
+      "Currency": {
+        "type": "string",
+        "nullable": false
+      },
+      "FailReason": {
+        "type": "string",
+        "nullable": true
+      },
+      "Fee": {
+        "type": "string",
+        "nullable": false
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "NetworkName": {
+        "type": "string",
+        "nullable": false
+      },
+      "RetryCount": {
+        "type": "int",
+        "nullable": false
+      },
+      "Status": {
+        "type": "string",
+        "nullable": false
+      },
+      "ToAddress": {
+        "type": "string",
+        "nullable": false
+      },
+      "TxHash": {
+        "type": "string",
+        "nullable": true
+      },
+      "UserDisplayName": {
+        "type": "string",
+        "nullable": true
+      },
+      "UserId": {
+        "type": "Guid",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.DataScopes.CreateUpdateRoleDataScopeDto": {
+    "kind": "dto",
+    "properties": {
+      "CustomOrganizationUnitIds": {
+        "type": "List\u003CGuid\u003E",
+        "nullable": false
+      },
+      "Purpose": {
+        "type": "DataScopePurposeEnum",
+        "nullable": false
+      },
+      "RoleName": {
+        "type": "string",
+        "nullable": false
+      },
+      "ScopeType": {
+        "type": "DataScopeTypeEnum",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.DataScopes.DataScopePurposeEnum": {
+    "kind": "enum",
+    "members": [
+      "Business",
+      "Employees"
+    ]
+  },
+  "AbpAdmin.DataScopes.DataScopeTypeEnum": {
+    "kind": "enum",
+    "members": [
+      "All",
+      "CurrentOuAndChildren",
+      "CurrentOu",
+      "Custom",
+      "SelfOnly"
+    ]
+  },
+  "AbpAdmin.DataScopes.RoleDataScopeDto": {
+    "kind": "dto",
+    "properties": {
+      "CustomOrganizationUnitIds": {
+        "type": "List\u003CGuid\u003E",
+        "nullable": false
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "Purpose": {
+        "type": "DataScopePurposeEnum",
+        "nullable": false
+      },
+      "RoleName": {
+        "type": "string",
+        "nullable": false
+      },
+      "ScopeType": {
+        "type": "DataScopeTypeEnum",
+        "nullable": false
+      },
+      "TenantId": {
+        "type": "Guid?",
+        "nullable": true
+      }
+    }
+  },
   "AbpAdmin.Grids.GridCondition": {
     "kind": "dto",
     "properties": {
@@ -1621,6 +1852,86 @@
       }
     }
   },
+  "AbpAdmin.Identity.ChangeEmployeeAccessInput": {
+    "kind": "dto",
+    "properties": {
+      "Enabled": {
+        "type": "bool?",
+        "nullable": true
+      },
+      "ExpectedVersion": {
+        "type": "Guid?",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Identity.ChangeMemberStatusInput": {
+    "kind": "dto",
+    "properties": {
+      "Enabled": {
+        "type": "bool?",
+        "nullable": true
+      },
+      "ExpectedVersion": {
+        "type": "Guid?",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Identity.ConnectMemberInput": {
+    "kind": "dto",
+    "properties": {
+      "Code": {
+        "type": "string",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Identity.CreateUserWithNicknameDto": {
+    "kind": "dto",
+    "properties": {
+      "Email": {
+        "type": "string",
+        "nullable": false
+      },
+      "IsActive": {
+        "type": "bool",
+        "nullable": false
+      },
+      "LockoutEnabled": {
+        "type": "bool",
+        "nullable": false
+      },
+      "Name": {
+        "type": "string",
+        "nullable": true
+      },
+      "Nickname": {
+        "type": "string",
+        "nullable": true
+      },
+      "OrganizationUnitIds": {
+        "type": "Guid[]",
+        "nullable": true
+      },
+      "Password": {
+        "type": "string",
+        "nullable": false
+      },
+      "PhoneNumber": {
+        "type": "string",
+        "nullable": true
+      },
+      "RoleNames": {
+        "type": "string[]",
+        "nullable": true
+      },
+      "Surname": {
+        "type": "string",
+        "nullable": true
+      }
+    }
+  },
   "AbpAdmin.Identity.DynamicSearchFieldDto": {
     "kind": "dto",
     "properties": {
@@ -1642,11 +1953,84 @@
       }
     }
   },
+  "AbpAdmin.Identity.EmployeeDepartmentDto": {
+    "kind": "dto",
+    "properties": {
+      "Code": {
+        "type": "string",
+        "nullable": false
+      },
+      "DisplayName": {
+        "type": "string",
+        "nullable": false
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "IsMember": {
+        "type": "bool",
+        "nullable": false
+      },
+      "ParentId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "RoleNames": {
+        "type": "string[]",
+        "nullable": false
+      }
+    }
+  },
   "AbpAdmin.Identity.IdentityUserGridRowDto": {
     "kind": "dto",
     "properties": {
       "AccessFailedCount": {
-        "type": "int",
+        "type": "int?",
+        "nullable": true
+      },
+      "Admission": {
+        "type": "string",
+        "nullable": false
+      },
+      "CanDelete": {
+        "type": "bool",
+        "nullable": false
+      },
+      "CanExport": {
+        "type": "bool",
+        "nullable": false
+      },
+      "CanImpersonate": {
+        "type": "bool",
+        "nullable": false
+      },
+      "CanManageAccess": {
+        "type": "bool",
+        "nullable": false
+      },
+      "CanManageDepartments": {
+        "type": "bool",
+        "nullable": false
+      },
+      "CanManagePermissions": {
+        "type": "bool",
+        "nullable": false
+      },
+      "CanManageRoles": {
+        "type": "bool",
+        "nullable": false
+      },
+      "CanUpdate": {
+        "type": "bool",
+        "nullable": false
+      },
+      "CanViewContact": {
+        "type": "bool",
+        "nullable": false
+      },
+      "CanViewSecurity": {
+        "type": "bool",
         "nullable": false
       },
       "ConcurrencyStamp": {
@@ -1662,8 +2046,12 @@
         "nullable": false
       },
       "EmailConfirmed": {
-        "type": "bool",
-        "nullable": false
+        "type": "bool?",
+        "nullable": true
+      },
+      "EmployeeVersion": {
+        "type": "Guid?",
+        "nullable": true
       },
       "Id": {
         "type": "Guid",
@@ -1673,20 +2061,28 @@
         "type": "bool",
         "nullable": false
       },
-      "IsLocked": {
+      "IsBuiltIn": {
         "type": "bool",
         "nullable": false
+      },
+      "IsLocked": {
+        "type": "bool?",
+        "nullable": true
       },
       "LastPasswordChangeTime": {
         "type": "DateTimeOffset?",
         "nullable": true
       },
       "LockoutEnabled": {
-        "type": "bool",
-        "nullable": false
+        "type": "bool?",
+        "nullable": true
       },
       "LockoutEnd": {
         "type": "DateTimeOffset?",
+        "nullable": true
+      },
+      "MemberId": {
+        "type": "Guid?",
         "nullable": true
       },
       "Name": {
@@ -1702,8 +2098,8 @@
         "nullable": true
       },
       "PhoneNumberConfirmed": {
-        "type": "bool",
-        "nullable": false
+        "type": "bool?",
+        "nullable": true
       },
       "Status": {
         "type": "string",
@@ -1735,8 +2131,8 @@
         "nullable": false
       },
       "EmailConfirmed": {
-        "type": "bool",
-        "nullable": false
+        "type": "bool?",
+        "nullable": true
       },
       "Id": {
         "type": "Guid",
@@ -1764,6 +2160,132 @@
       }
     }
   },
+  "AbpAdmin.Identity.MemberRowDto": {
+    "kind": "dto",
+    "properties": {
+      "CreationTime": {
+        "type": "DateTime",
+        "nullable": false
+      },
+      "EmployeeDisplayName": {
+        "type": "string",
+        "nullable": true
+      },
+      "EmployeeId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "IsEnabled": {
+        "type": "bool",
+        "nullable": false
+      },
+      "IsLinked": {
+        "type": "bool",
+        "nullable": false
+      },
+      "MaskedEmail": {
+        "type": "string",
+        "nullable": false
+      },
+      "Nickname": {
+        "type": "string",
+        "nullable": false
+      },
+      "Version": {
+        "type": "Guid",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Identity.MyMembershipDto": {
+    "kind": "dto",
+    "properties": {
+      "MemberId": {
+        "type": "Guid?",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Identity.OrganizationUnitUserDto": {
+    "kind": "dto",
+    "properties": {
+      "CanManageDepartments": {
+        "type": "bool",
+        "nullable": false
+      },
+      "Email": {
+        "type": "string",
+        "nullable": true
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "Nickname": {
+        "type": "string",
+        "nullable": true
+      },
+      "UserName": {
+        "type": "string",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Identity.RoleDepartmentDto": {
+    "kind": "dto",
+    "properties": {
+      "DisplayName": {
+        "type": "string",
+        "nullable": false
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Identity.RoleHolderDto": {
+    "kind": "dto",
+    "properties": {
+      "DepartmentIds": {
+        "type": "Guid[]",
+        "nullable": false
+      },
+      "DisplayName": {
+        "type": "string",
+        "nullable": true
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "IsDirect": {
+        "type": "bool",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Identity.RoleMenuVisibilityDto": {
+    "kind": "dto",
+    "properties": {
+      "AnyPermissionNames": {
+        "type": "string[]",
+        "nullable": false
+      },
+      "HasOtherConditions": {
+        "type": "bool",
+        "nullable": false
+      },
+      "RequiredPermissionName": {
+        "type": "string",
+        "nullable": true
+      }
+    }
+  },
   "AbpAdmin.Identity.RolePermissionListResultDto": {
     "kind": "dto",
     "properties": {
@@ -1773,6 +2295,10 @@
       },
       "Groups": {
         "type": "List\u003CPermissionGroupDto\u003E",
+        "nullable": false
+      },
+      "IsDefault": {
+        "type": "bool",
         "nullable": false
       },
       "MenuTree": {
@@ -1816,12 +2342,20 @@
         "type": "string[]",
         "nullable": false
       },
+      "PrimaryPermissionNames": {
+        "type": "string[]",
+        "nullable": false
+      },
       "TemplateKey": {
         "type": "string",
         "nullable": true
       },
       "Title": {
         "type": "string",
+        "nullable": false
+      },
+      "Visibility": {
+        "type": "RoleMenuVisibilityDto",
         "nullable": false
       }
     }
@@ -1847,15 +2381,135 @@
       }
     }
   },
+  "AbpAdmin.Identity.RoleUsageDto": {
+    "kind": "dto",
+    "properties": {
+      "Departments": {
+        "type": "RoleDepartmentDto[]",
+        "nullable": false
+      },
+      "DirectCount": {
+        "type": "int",
+        "nullable": false
+      },
+      "HolderCount": {
+        "type": "int",
+        "nullable": false
+      },
+      "Items": {
+        "type": "IReadOnlyList\u003CRoleHolderDto\u003E",
+        "nullable": false
+      },
+      "TotalCount": {
+        "type": "long",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Identity.UnlinkMemberInput": {
+    "kind": "dto",
+    "properties": {
+      "EmployeeId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "ExpectedVersion": {
+        "type": "Guid?",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Identity.UpdateEmployeeWithDepartmentsDto": {
+    "kind": "dto",
+    "properties": {
+      "ConcurrencyStamp": {
+        "type": "string",
+        "nullable": false
+      },
+      "Email": {
+        "type": "string",
+        "nullable": false
+      },
+      "ExpectedOrganizationUnitIds": {
+        "type": "Guid[]",
+        "nullable": false
+      },
+      "ExtraProperties": {
+        "type": "ExtraPropertyDictionary",
+        "nullable": false
+      },
+      "IsActive": {
+        "type": "bool",
+        "nullable": false
+      },
+      "LockoutEnabled": {
+        "type": "bool",
+        "nullable": false
+      },
+      "Name": {
+        "type": "string",
+        "nullable": false
+      },
+      "OrganizationUnitIds": {
+        "type": "Guid[]",
+        "nullable": false
+      },
+      "Password": {
+        "type": "string",
+        "nullable": false
+      },
+      "PhoneNumber": {
+        "type": "string",
+        "nullable": false
+      },
+      "RoleNames": {
+        "type": "string[]",
+        "nullable": false
+      },
+      "Surname": {
+        "type": "string",
+        "nullable": false
+      },
+      "UserName": {
+        "type": "string",
+        "nullable": false
+      }
+    }
+  },
   "AbpAdmin.Identity.UpdateRolePermissionsDto": {
     "kind": "dto",
     "properties": {
+      "ExpectedIsDefault": {
+        "type": "bool?",
+        "nullable": true
+      },
+      "ExpectedPermissions": {
+        "type": "UpdatePermissionDto[]",
+        "nullable": true
+      },
       "ExpectedRoleName": {
         "type": "string",
         "nullable": false
       },
       "Permissions": {
         "type": "UpdatePermissionDto[]",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Identity.UserExportFileDto": {
+    "kind": "dto",
+    "properties": {
+      "CreationTime": {
+        "type": "DateTime",
+        "nullable": false
+      },
+      "FileName": {
+        "type": "string",
+        "nullable": false
+      },
+      "Id": {
+        "type": "Guid",
         "nullable": false
       }
     }
@@ -1918,6 +2572,99 @@
       "Seq": {
         "type": "int",
         "nullable": false
+      },
+      "UserDisplayName": {
+        "type": "string",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Ledger.Services.Dtos.FinManualAdjustDto": {
+    "kind": "dto",
+    "properties": {
+      "Amount": {
+        "type": "decimal",
+        "nullable": false
+      },
+      "ApplicantId": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "ApplicantName": {
+        "type": "string",
+        "nullable": true
+      },
+      "AuditedAt": {
+        "type": "DateTime?",
+        "nullable": true
+      },
+      "AuditorId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "AuditorName": {
+        "type": "string",
+        "nullable": true
+      },
+      "CreationTime": {
+        "type": "DateTime",
+        "nullable": false
+      },
+      "CreditAccountCode": {
+        "type": "string",
+        "nullable": false
+      },
+      "CreditOwnerId": {
+        "type": "string",
+        "nullable": false
+      },
+      "CreditOwnerType": {
+        "type": "FinOwnerType",
+        "nullable": false
+      },
+      "Currency": {
+        "type": "string",
+        "nullable": false
+      },
+      "DebitAccountCode": {
+        "type": "string",
+        "nullable": false
+      },
+      "DebitOwnerId": {
+        "type": "string",
+        "nullable": false
+      },
+      "DebitOwnerType": {
+        "type": "FinOwnerType",
+        "nullable": false
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "Reason": {
+        "type": "string",
+        "nullable": true
+      },
+      "RejectReason": {
+        "type": "string",
+        "nullable": true
+      },
+      "ReversalVoucherId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "Status": {
+        "type": "FinManualAdjustStatus",
+        "nullable": false
+      },
+      "SubmittedAt": {
+        "type": "DateTime?",
+        "nullable": true
+      },
+      "VoucherId": {
+        "type": "Guid?",
+        "nullable": true
       }
     }
   },
@@ -2024,6 +2771,10 @@
         "type": "string",
         "nullable": false
       },
+      "UserDisplayName": {
+        "type": "string",
+        "nullable": true
+      },
       "UserId": {
         "type": "Guid?",
         "nullable": true
@@ -2099,12 +2850,74 @@
       }
     }
   },
+  "AbpAdmin.Ledger.Services.FinLedgerAppService\u002BBalanceGridRow": {
+    "kind": "dto",
+    "properties": {
+      "Available": {
+        "type": "decimal",
+        "nullable": false
+      },
+      "Currency": {
+        "type": "string",
+        "nullable": false
+      },
+      "Frozen": {
+        "type": "decimal",
+        "nullable": false
+      },
+      "Id": {
+        "type": "string",
+        "nullable": false
+      },
+      "IsUser": {
+        "type": "bool",
+        "nullable": false
+      },
+      "LedgerDerived": {
+        "type": "decimal",
+        "nullable": false
+      },
+      "OwnerId": {
+        "type": "string",
+        "nullable": false
+      },
+      "OwnerName": {
+        "type": "string",
+        "nullable": true
+      },
+      "Prepayment": {
+        "type": "decimal",
+        "nullable": false
+      },
+      "UserDisplayName": {
+        "type": "string",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Menus.MenuButtonsUpdateDto": {
+    "kind": "dto",
+    "properties": {
+      "ConcurrencyStamp": {
+        "type": "string",
+        "nullable": false
+      },
+      "PermissionNames": {
+        "type": "string[]",
+        "nullable": true
+      }
+    }
+  },
   "AbpAdmin.Menus.MenuTreeDto": {
     "kind": "dto",
     "properties": {
       "AnyPermissionNames": {
         "type": "string[]",
         "nullable": false
+      },
+      "AvailableButtonNames": {
+        "type": "string[]",
+        "nullable": true
       },
       "Children": {
         "type": "List\u003CMenuTreeDto\u003E",
@@ -2136,6 +2949,10 @@
       },
       "OrderNo": {
         "type": "int",
+        "nullable": false
+      },
+      "PagePermissionNames": {
+        "type": "string[]",
         "nullable": false
       },
       "ParentId": {
@@ -2174,6 +2991,23 @@
       "Catalog",
       "Menu"
     ]
+  },
+  "AbpAdmin.Menus.PermissionOptionDto": {
+    "kind": "dto",
+    "properties": {
+      "DisplayName": {
+        "type": "string",
+        "nullable": false
+      },
+      "Name": {
+        "type": "string",
+        "nullable": false
+      },
+      "ParentName": {
+        "type": "string",
+        "nullable": true
+      }
+    }
   },
   "AbpAdmin.Monitoring.CacheMonitorInfoDto": {
     "kind": "dto",
@@ -2419,6 +3253,397 @@
       "WorkingSetBytes": {
         "type": "long",
         "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Notifications.NotificationAudienceDto": {
+    "kind": "dto",
+    "properties": {
+      "Count": {
+        "type": "int",
+        "nullable": false
+      },
+      "TenantId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "TenantName": {
+        "type": "string",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Notifications.NotificationAudienceInput": {
+    "kind": "dto",
+    "properties": {
+      "TargetId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "TargetType": {
+        "type": "string",
+        "nullable": false
+      },
+      "UserIds": {
+        "type": "List\u003CGuid\u003E",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.OpenIddict.OpenIddictAuthorizationDto": {
+    "kind": "dto",
+    "properties": {
+      "ApplicationClientId": {
+        "type": "string",
+        "nullable": true
+      },
+      "ApplicationId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "CreationDate": {
+        "type": "DateTime?",
+        "nullable": true
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "Scopes": {
+        "type": "string",
+        "nullable": true
+      },
+      "Status": {
+        "type": "string",
+        "nullable": true
+      },
+      "Subject": {
+        "type": "string",
+        "nullable": true
+      },
+      "Type": {
+        "type": "string",
+        "nullable": true
+      },
+      "UserDisplayName": {
+        "type": "string",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.OpenIddict.OpenIddictTokenDto": {
+    "kind": "dto",
+    "properties": {
+      "ApplicationClientId": {
+        "type": "string",
+        "nullable": true
+      },
+      "ApplicationId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "AuthorizationId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "CreationDate": {
+        "type": "DateTime?",
+        "nullable": true
+      },
+      "ExpirationDate": {
+        "type": "DateTime?",
+        "nullable": true
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "RedemptionDate": {
+        "type": "DateTime?",
+        "nullable": true
+      },
+      "ReferenceId": {
+        "type": "string",
+        "nullable": true
+      },
+      "Status": {
+        "type": "string",
+        "nullable": true
+      },
+      "Subject": {
+        "type": "string",
+        "nullable": true
+      },
+      "Type": {
+        "type": "string",
+        "nullable": true
+      },
+      "UserDisplayName": {
+        "type": "string",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.ScheduledJobs.CreateScheduledJobDto": {
+    "kind": "dto",
+    "properties": {
+      "CronExpression": {
+        "type": "string",
+        "nullable": false
+      },
+      "Description": {
+        "type": "string",
+        "nullable": true
+      },
+      "IsEnabled": {
+        "type": "bool",
+        "nullable": false
+      },
+      "JobType": {
+        "type": "string",
+        "nullable": false
+      },
+      "Name": {
+        "type": "string",
+        "nullable": false
+      },
+      "Payload": {
+        "type": "string",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.ScheduledJobs.CronPreviewDto": {
+    "kind": "dto",
+    "properties": {
+      "ErrorMessage": {
+        "type": "string",
+        "nullable": true
+      },
+      "IsValid": {
+        "type": "bool",
+        "nullable": false
+      },
+      "NextFireTimes": {
+        "type": "DateTime[]",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.ScheduledJobs.ScheduledJobDto": {
+    "kind": "dto",
+    "properties": {
+      "CronExpression": {
+        "type": "string",
+        "nullable": false
+      },
+      "Description": {
+        "type": "string",
+        "nullable": true
+      },
+      "DisplayName": {
+        "type": "string",
+        "nullable": false
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "IsEnabled": {
+        "type": "bool",
+        "nullable": false
+      },
+      "JobType": {
+        "type": "string",
+        "nullable": false
+      },
+      "LastRunMessage": {
+        "type": "string",
+        "nullable": true
+      },
+      "LastRunSuccess": {
+        "type": "bool?",
+        "nullable": true
+      },
+      "LastRunTime": {
+        "type": "DateTime?",
+        "nullable": true
+      },
+      "Name": {
+        "type": "string",
+        "nullable": false
+      },
+      "NextRunTime": {
+        "type": "DateTime?",
+        "nullable": true
+      },
+      "Payload": {
+        "type": "string",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.ScheduledJobs.ScheduledJobExecutionDto": {
+    "kind": "dto",
+    "properties": {
+      "CreationTime": {
+        "type": "DateTime",
+        "nullable": false
+      },
+      "DurationMs": {
+        "type": "long",
+        "nullable": false
+      },
+      "EndTime": {
+        "type": "DateTime?",
+        "nullable": true
+      },
+      "Id": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "Message": {
+        "type": "string",
+        "nullable": true
+      },
+      "ScheduledJobId": {
+        "type": "Guid",
+        "nullable": false
+      },
+      "StartTime": {
+        "type": "DateTime",
+        "nullable": false
+      },
+      "Success": {
+        "type": "bool",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.ScheduledJobs.ScheduledJobTypeDto": {
+    "kind": "dto",
+    "properties": {
+      "DisplayName": {
+        "type": "string",
+        "nullable": false
+      },
+      "JobType": {
+        "type": "string",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.ScheduledJobs.UpdateScheduledJobDto": {
+    "kind": "dto",
+    "properties": {
+      "CronExpression": {
+        "type": "string",
+        "nullable": false
+      },
+      "Description": {
+        "type": "string",
+        "nullable": true
+      },
+      "Name": {
+        "type": "string",
+        "nullable": false
+      },
+      "Payload": {
+        "type": "string",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Tenants.ApplyTenantPackageDto": {
+    "kind": "dto",
+    "properties": {
+      "PackageId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "PreviewStamp": {
+        "type": "string",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Tenants.CreateTenantWithOptionsDto": {
+    "kind": "dto",
+    "properties": {
+      "AdminEmailAddress": {
+        "type": "string",
+        "nullable": false
+      },
+      "AdminPassword": {
+        "type": "string",
+        "nullable": false
+      },
+      "EditionId": {
+        "type": "Guid?",
+        "nullable": true
+      },
+      "ExtraProperties": {
+        "type": "ExtraPropertyDictionary",
+        "nullable": false
+      },
+      "Name": {
+        "type": "string",
+        "nullable": false
+      },
+      "PackageId": {
+        "type": "Guid?",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Tenants.PreviewTenantPackageDto": {
+    "kind": "dto",
+    "properties": {
+      "PackageId": {
+        "type": "Guid?",
+        "nullable": true
+      }
+    }
+  },
+  "AbpAdmin.Tenants.TenantPackagePreviewDto": {
+    "kind": "dto",
+    "properties": {
+      "Added": {
+        "type": "List\u003Cstring\u003E",
+        "nullable": false
+      },
+      "PreviewStamp": {
+        "type": "string",
+        "nullable": false
+      },
+      "Removed": {
+        "type": "List\u003Cstring\u003E",
+        "nullable": false
+      }
+    }
+  },
+  "AbpAdmin.Tenants.UpdateTenantSubscriptionDto": {
+    "kind": "dto",
+    "properties": {
+      "ChangeEdition": {
+        "type": "bool",
+        "nullable": false
+      },
+      "ChangeExpiry": {
+        "type": "bool",
+        "nullable": false
+      },
+      "ConcurrencyStamp": {
+        "type": "string",
+        "nullable": false
+      },
+      "EditionEndDateUtc": {
+        "type": "DateTimeOffset?",
+        "nullable": true
+      },
+      "EditionId": {
+        "type": "Guid?",
+        "nullable": true
       }
     }
   },

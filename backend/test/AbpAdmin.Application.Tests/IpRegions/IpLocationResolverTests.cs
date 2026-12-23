@@ -1,15 +1,10 @@
-using System;
 using System.Threading.Tasks;
-using AbpAdmin.IpRegions;
 using Shouldly;
 using Volo.Abp.Modularity;
 using Xunit;
 
 namespace AbpAdmin.IpRegions;
 
-/* IP 归属地解析契约测试：格式化、内网短路、未命中、批量去重。
- * 查询侧用 StubIpRegionSearcher 固定映射（AbpAdminApplicationTestModule 注册）。
- */
 public abstract class IpLocationResolverTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -23,7 +18,6 @@ public abstract class IpLocationResolverTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task Public_Ip_Should_Be_Formatted()
     {
-        // "中国|0|浙江省|杭州市|电信" → "0" 段丢弃、空格连接
         (await _resolver.ResolveAsync("112.17.10.23"))
             .ShouldBe("中国 浙江省 杭州市 电信");
     }
@@ -31,7 +25,7 @@ public abstract class IpLocationResolverTests<TStartupModule> : AbpAdminApplicat
     [Theory]
     [InlineData("127.0.0.1")]
     [InlineData("::1")]
-    [InlineData("::ffff:10.1.2.3")] // IPv4-mapped：双栈 socket 的典型形态，先映射回 IPv4 再判定
+    [InlineData("::ffff:10.1.2.3")]
     [InlineData("10.1.2.3")]
     [InlineData("172.16.0.1")]
     [InlineData("172.31.255.255")]
@@ -59,7 +53,7 @@ public abstract class IpLocationResolverTests<TStartupModule> : AbpAdminApplicat
         var map = await _resolver.ResolveManyAsync(
         [
             "112.17.10.23",
-            "112.17.10.23", // 重复只解析一次
+            "112.17.10.23",
             "127.0.0.1",
             null,
             StubIpRegionSearcher.MissIp,

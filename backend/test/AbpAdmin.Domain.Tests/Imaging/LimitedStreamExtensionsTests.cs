@@ -6,10 +6,6 @@ using Xunit;
 
 namespace AbpAdmin.Imaging;
 
-/* LimitedCopyToAsync：带硬上限的流复制。
- * 关键点：超限立刻抛，不会先把整个流读完（客户端可以谎报 Content-Length），
- * 对应验收标准「服务端没有把超限内容全部读进内存」。
- */
 public class LimitedStreamExtensionsTests
 {
     [Fact]
@@ -45,7 +41,6 @@ public class LimitedStreamExtensionsTests
             source.LimitedCopyToAsync(destination, maxBytes));
 
         exception.Code.ShouldBe(AbpAdminDomainErrorCodes.Imaging.AvatarTooLarge);
-        // 提前中断：destination 不会超过上限，source 没有被读完
         destination.Length.ShouldBeLessThanOrEqualTo(maxBytes);
         source.Position.ShouldBeLessThan(source.Length);
     }

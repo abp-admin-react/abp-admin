@@ -6,11 +6,6 @@ using Xunit;
 
 namespace AbpAdmin.Samples;
 
-/* This is just an example test class.
- * Normally, you don't test code of the modules you are using
- * (like IIdentityUserAppService here).
- * Only test your own application services.
- */
 public abstract class SampleAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -24,11 +19,9 @@ public abstract class SampleAppServiceTests<TStartupModule> : AbpAdminApplicatio
     [Fact]
     public async Task Initial_Data_Should_Contain_Admin_User()
     {
-        //Act
         var result = await _userAppService.GetListAsync(new GetIdentityUsersInput());
 
-        //Assert
         result.TotalCount.ShouldBeGreaterThan(0);
-        result.Items.ShouldContain(u => u.UserName == "admin");
+        result.Items.ShouldContain(u => u.UserName == "superadmin");
     }
 }

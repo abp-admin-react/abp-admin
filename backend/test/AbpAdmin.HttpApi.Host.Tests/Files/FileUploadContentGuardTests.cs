@@ -2,20 +2,12 @@ using System;
 using System.IO;
 using System.Text;
 using System.Threading.Tasks;
-using AbpAdmin.Files;
 using Microsoft.AspNetCore.Http;
 using Shouldly;
 using Xunit;
 
 namespace AbpAdmin.Files;
 
-/// <summary>
-/// 回归锁（中间件级，不启动宿主）：
-/// 1. 路径门归一化——尾斜杠受理（与 MVC 路由同口径）、大小写不敏感、非守卫路径不拦。
-/// 2. chunked（ContentLength=null）请求同样进扫——不得整体跳过，否则匿名主体可用
-///    分块传输把改名文件直送模型绑定。
-/// 3. 魔数判定照常生效（改名可执行文件拒、真 PNG 放行）。
-/// </summary>
 public class FileUploadContentGuardTests
 {
     private static async Task<(int Status, bool ReachedNext)> InvokeAsync(
@@ -61,7 +53,6 @@ public class FileUploadContentGuardTests
     [Fact]
     public async Task Chunked_request_is_also_scanned()
     {
-        // chunked（ContentLength=null）同样进扫——分块传输可把改名文件直送模型绑定。
         var body = MultipartBody("shell.jpg", "MZ"u8.ToArray());
         var (status, reached) = await InvokeAsync("/api/file-management/file", contentLength: null, body);
         status.ShouldBe(400, "chunked 请求必须同样进内容防线");
@@ -96,9 +87,6 @@ public class FileUploadContentGuardTests
     [InlineData("/api/file-management/file/some-future-route")]
     public async Task Sibling_upload_routes_are_also_guarded(string path)
     {
-        // sectest b02 / 审计 NV-08 残余：EasyAbp 5.12.0 FileController 有 5 条内容接收路由，
-        // 逐条枚举会被包升级新增路由绕过——门限按「基路由 + 子路径」前缀收口后，
-        // 任何 POST 子路径（含未来新增）一律进内容扫描。
         var body = MultipartBody("shell.jpg", "MZ"u8.ToArray());
         var (status, reached) = await InvokeAsync(path, body.Length, body);
         status.ShouldBe(400, $"{path} 必须进内容防线（前缀收口，包升级新增路由不再成为绕过面）");
@@ -113,9 +101,6 @@ public class FileUploadContentGuardTests
         status.ShouldBe(200);
         reached.ShouldBeTrue("非守卫路径不拦截（400 语义归各端点）");
     }
-
-    // ---- JSON 字节通道（with-bytes / many/with-bytes）：content/fileContents 以 base64 进 JSON，
-    // ---- sectest 加压轮实证可把 MZ 改名文件直送 blob 存储绕过 multipart-only 门——与 multipart 同扫。
 
     private static async Task<(int Status, bool ReachedNext)> InvokeJsonAsync(
         string path, byte[] body, string? contentType = "application/json")
@@ -169,8 +154,6 @@ public class FileUploadContentGuardTests
     [Fact]
     public async Task Many_with_bytes_real_dto_shape_mz_is_rejected()
     {
-        // 真实 EasyAbp CreateManyFileInput 形态（安全审计 run-3）：名字与字节嵌在
-        // fileInfos[*] 一层之下——只扫根对象的旧实现对该通道 200 直通（对照面 400）。
         var body = JsonBody(
             "{\"fileContainerName\":\"admin\"," +
             "\"fileInfos\":[{\"fileName\":\"shell.png\",\"mimeType\":\"image/png\",\"fileType\":1," +
@@ -240,8 +223,6 @@ public class FileUploadContentGuardTests
     [Fact]
     public async Task Json_non_upload_content_type_is_not_scanned()
     {
-        // 守卫只覆盖「能承载文件内容」的两条通道（multipart 文件段 / JSON 字节），
-        // 其余 Content-Type 不进扫描——受理/415 语义归端点，与 multipart 门同口径。
         var body = JsonBody("{\"fileName\":\"shell.jpg\",\"content\":\"" + B64("MZ") + "\"}");
         var (status, reached) = await InvokeJsonAsync("/api/file-management/file/with-bytes", body,
             contentType: "text/plain");
@@ -294,8 +275,6 @@ public class FileUploadContentGuardTests
     [Fact]
     public async Task With_bytes_duplicate_case_variant_fileName_slots_are_rejected()
     {
-        // S1：收集器取首值、System.Text.Json 模型绑定取末值——
-        // {"fileName":"a.png","FileName":"evil.svg",...} 会让防线扫 benign、绑定落 malicious。
         var png = Convert.ToBase64String(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
         var body = JsonBody(
             "{\"fileContainerName\":\"admin\",\"fileType\":2,\"generateUniqueFileName\":false," +
@@ -308,7 +287,6 @@ public class FileUploadContentGuardTests
     [Fact]
     public async Task With_bytes_fileName_and_fileNames_cross_alias_are_rejected()
     {
-        // fileName 与 fileNames 同属名字槽——同时出现即歧义（旧实现会合并两边值）。
         var png = Convert.ToBase64String(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
         var body = JsonBody(
             "{\"fileContainerName\":\"admin\",\"fileType\":2,\"generateUniqueFileName\":false," +

@@ -13,15 +13,10 @@ using TencentResponse = EasyAbp.Abp.TencentCloud.Common.Models.ICommonResponse;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// 阿里云 API 请求器的录制替身：替代 SettingBasedAliyunApiRequester，
-/// 避免真实外呼；记录请求参数供断言，固定返回 Code = "OK"。
-/// </summary>
 public class RecordingAliyunApiRequester : IAliyunApiRequester
 {
     public List<(AliyunRequest Request, string Url)> Calls { get; } = new();
 
-    /// <summary>下一次调用返回的 Code（默认 "OK" 成功；测试可改成失败码）。</summary>
     public string NextResponseCode { get; set; } = "OK";
 
     public Task<TResponse> SendRequestAsync<TResponse>(AliyunRequest request, string url)
@@ -46,9 +41,6 @@ public class RecordingAliyunApiRequester : IAliyunApiRequester
     }
 }
 
-/// <summary>
-/// 腾讯云 API 请求器的录制替身：记录请求与凭据，固定返回 SendStatusSet[0].Code = "Ok"。
-/// </summary>
 public class RecordingTencentCloudApiRequester : ITencentCloudApiRequester
 {
     public List<(TencentRequest Request, string? EndPoint, AbpTencentCloudCommonOptions? Options)> Calls { get; } = new();

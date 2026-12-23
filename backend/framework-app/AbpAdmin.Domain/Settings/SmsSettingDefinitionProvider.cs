@@ -5,16 +5,10 @@ using Volo.Abp.Settings;
 
 namespace AbpAdmin.Settings;
 
-/// <summary>
-/// Sms 域设置（Group1 = Sms）。原 AbpAdminSettingDefinitionProvider 按域拆分之一，设置名与行为完全不变。
-/// </summary>
 public class SmsSettingDefinitionProvider : SettingDefinitionProvider
 {
     public override void Define(ISettingDefinitionContext context)
     {
-        // ========== 通知服务：短信渠道 ==========
-        // 厂商凭据必须加密（isEncrypted: true）；明文值永不下发前端（见 Application 层
-        // AbpAdminSettingUiAppService 的脱敏覆写），提交空值表示不修改。
         context.Add(
             new SettingDefinition(
                 AbpAdminSettings.Sms.Provider,

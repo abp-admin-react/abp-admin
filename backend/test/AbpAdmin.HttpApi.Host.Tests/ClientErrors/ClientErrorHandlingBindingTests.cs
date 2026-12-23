@@ -47,9 +47,8 @@ public class ClientErrorHandlingBindingTests
     [Fact]
     public void Host_Should_Only_Strict_Bind_ClientErrorHandling_Section()
     {
-        var root = FindRepositoryRoot();
         var hostModule = File.ReadAllText(Path.Combine(
-            root, "backend", "framework-app", "AbpAdmin.HttpApi.Host", "AbpAdminHttpApiHostModule.cs"));
+            HostTestSources.Backend, "framework-app", "AbpAdmin.HttpApi.Host", "AbpAdminHttpApiHostModule.cs"));
         hostModule.ShouldContain("ErrorOnUnknownConfiguration = true");
         var occurrences = 0;
         var index = 0;
@@ -61,22 +60,5 @@ public class ClientErrorHandlingBindingTests
 
         occurrences.ShouldBe(1);
         hostModule.ShouldContain("ClientErrorHandlingOptions");
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory != null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "backend", "AbpAdmin.slnx"))
-                && File.Exists(Path.Combine(directory.FullName, "web", "package.json")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException("Cannot find repository root with dual anchors.");
     }
 }

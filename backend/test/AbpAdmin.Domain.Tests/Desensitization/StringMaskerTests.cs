@@ -27,7 +27,6 @@ public class StringMaskerTests
     }
 
     [Theory]
-    // 明文长度之和 ≥ 原文长度：整串替换（ruoyi 语义，短串不泄露更高比例原文）
     [InlineData("13", 3, 4, "**", "--")]
     [InlineData("13800138000", 0, 0, "***********", "-----------")]
     public void Should_Replace_All_When_Keep_Covers_Origin(string origin, int prefix, int suffix, string starExpected, string dashExpected)

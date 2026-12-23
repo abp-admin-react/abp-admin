@@ -4,11 +4,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.Files;
 
-/// <summary>
-/// 缩略图回填。
-/// 业务逻辑在 <see cref="FileThumbnailBackfillManager"/>，这里只是调度挂接：
-/// 扫 Pending 映射行与缺失映射行的图片文件，批量入队一次性缩略图作业。
-/// </summary>
 [ExposeServices(typeof(IScheduledJobHandler))]
 public class ThumbnailBackfillJobHandler : IScheduledJobHandler, ITransientDependency
 {
@@ -27,7 +22,6 @@ public class ThumbnailBackfillJobHandler : IScheduledJobHandler, ITransientDepen
 
     public virtual async Task ExecuteAsync(ScheduledJobContext context)
     {
-        // UoW 由调度器（ScheduledJobScheduler.RunAsync）开好；管理器内部自己关多租户过滤做全量扫描
         await _backfillManager.EnqueuePendingAndMissingAsync(context.CancellationToken);
     }
 }

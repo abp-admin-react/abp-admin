@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Dynamic.Core;
 using System.Threading.Tasks;
@@ -9,7 +8,6 @@ using AbpAdmin.Permissions;
 using Microsoft.AspNetCore.Authorization;
 using Volo.Abp.Application.Dtos;
 using Volo.Abp.Domain.Repositories;
-using Volo.Abp.Validation;
 
 namespace AbpAdmin.OperationLogs;
 
@@ -51,7 +49,7 @@ public class OperationLogAppService : AbpAdminAppService, IOperationLogAppServic
 
     public virtual async Task<PagedResultDto<OperationLogDto>> GetListAsync(GetOperationLogListInput input)
     {
-        ValidateSorting(input.Sorting);
+        ValidateSorting(input.Sorting, SortableFields);
 
         var queryable = Grid.FilterKeyword(await _repository.GetQueryableAsync(), input.Filter, caseSensitive: true);
 
@@ -115,7 +113,6 @@ public class OperationLogAppService : AbpAdminAppService, IOperationLogAppServic
         var logs = await AsyncExecuter.ToListAsync(
             queryable.Skip(skipCount).Take(maxResultCount));
 
-        // IP 归属地按当页去重解析（内部走缓存），不在查询里 join
         var locationMap = await _ipLocationResolver.ResolveManyAsync(logs.Select(x => x.ClientIpAddress));
 
         return new PagedResultDto<OperationLogDto>(
@@ -143,20 +140,5 @@ public class OperationLogAppService : AbpAdminAppService, IOperationLogAppServic
                 Duration = log.Duration,
                 ExecutionTime = log.ExecutionTime,
             }).ToList());
-    }
-
-    /// <summary>
-    /// Sorting 是客户端自由文本且直接进 Dynamic LINQ OrderBy：白名单外输入
-    /// （注入载荷或拼错的字段）在解析层只会 500，这里前置转成校验错（AbpValidationException → 400）。
-    /// </summary>
-    private void ValidateSorting(string? sorting)
-    {
-        if (SortingWhitelist.IsValid(sorting, SortableFields))
-        {
-            return;
-        }
-
-        throw new AbpValidationException(
-            L["AbpAdmin:InvalidSorting", sorting ?? string.Empty]);
     }
 }

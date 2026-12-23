@@ -1,24 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Volo.Abp.BackgroundWorkers;
-using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.ScheduledJobs;
 
-/// <summary>
-/// IDynamicBackgroundWorkerHandlerRegistry 的跨节点回退装饰器。
-/// 背景：AbpBackgroundWorkersQuartzModule 把「Quartz 作业」放在持久化 store（集群共享），
-/// 把「handler 委托」放在进程内 registry——QuartzDynamicBackgroundWorkerAdapter.Execute 里
-/// Get 未命中只打一行 "No handler registered for dynamic worker" 警告然后静默返回。
-/// 开启 Quartz clustering 后触发可能落在任何节点：A 节点新建/启用作业后，B 节点重启前
-/// 没有该委托，分到 B 的所有触发（含手动触发）都会被静默丢弃。
-/// 本装饰器在 Get 未命中且 worker 名是 ScheduledJob:{id:N}（ScheduledJobScheduler.WorkerNamePrefix）
-/// 格式时回退构造一个委托：从本次触发的 scope 解析调度器，走与常规触发完全相同的执行管线
-/// （重读配置、分布式锁、租户上下文、执行记录）——RunAsync 不依赖注册时快照，任意节点可执行。
-/// 其余成员全部转发给默认的进程内 registry。
-/// </summary>
+// 外部约束：Quartz 在集群共享作业，ABP 只在进程内保存委托。修改风险：节点未按作业 ID 恢复本地处理器会静默丢弃触发。
 public class ScheduledJobWorkerHandlerRegistryDecorator : IDynamicBackgroundWorkerHandlerRegistry
 {
     private readonly DynamicBackgroundWorkerHandlerRegistry _inner;

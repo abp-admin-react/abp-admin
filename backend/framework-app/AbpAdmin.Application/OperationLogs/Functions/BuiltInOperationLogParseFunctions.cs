@@ -3,7 +3,6 @@ using System.Threading.Tasks;
 using AbpAdmin.Menus;
 using AbpAdmin.ScheduledJobs;
 using AbpAdmin.Tenants;
-using Microsoft.Extensions.Caching.Distributed;
 using Volo.Abp.Caching;
 using Volo.Abp.DependencyInjection;
 using Volo.Abp.Domain.Repositories;
@@ -12,10 +11,6 @@ using Volo.Abp.TenantManagement;
 
 namespace AbpAdmin.OperationLogs;
 
-// 内置解析函数：一个文件聚合全部实现（与 UserExportDtos.cs 同款组织方式）。
-// 命名规范：camelCase，与模板 {{user(id)}} 的书写习惯一致；不要起与业务参数名冲突的名字。
-
-/// <summary>用户 ID → 用户名。集合入参逐个解析（如通知发送的 userIds）。</summary>
 public class UserOperationLogParseFunction : OperationLogParseFunctionBase, ITransientDependency
 {
     private readonly IIdentityUserRepository _userRepository;
@@ -34,7 +29,6 @@ public class UserOperationLogParseFunction : OperationLogParseFunctionBase, ITra
         => (await _userRepository.FindAsync(id))?.UserName;
 }
 
-/// <summary>角色 ID → 角色名（如删除角色、调整角色授权的模板 {{role(id)}}）。</summary>
 public class RoleOperationLogParseFunction : OperationLogParseFunctionBase, ITransientDependency
 {
     private readonly IIdentityRoleRepository _roleRepository;
@@ -53,7 +47,6 @@ public class RoleOperationLogParseFunction : OperationLogParseFunctionBase, ITra
         => (await _roleRepository.FindAsync(id))?.Name;
 }
 
-/// <summary>组织单元 ID → 显示名。</summary>
 public class OrganizationUnitOperationLogParseFunction : OperationLogParseFunctionBase, ITransientDependency
 {
     private readonly IOrganizationUnitRepository _organizationUnitRepository;
@@ -72,7 +65,6 @@ public class OrganizationUnitOperationLogParseFunction : OperationLogParseFuncti
         => (await _organizationUnitRepository.FindAsync(id))?.DisplayName;
 }
 
-/// <summary>租户 ID → 租户名。</summary>
 public class TenantOperationLogParseFunction : OperationLogParseFunctionBase, ITransientDependency
 {
     private readonly ITenantRepository _tenantRepository;
@@ -91,7 +83,6 @@ public class TenantOperationLogParseFunction : OperationLogParseFunctionBase, IT
         => (await _tenantRepository.FindAsync(id))?.Name;
 }
 
-/// <summary>租户套餐 ID → 套餐名。</summary>
 public class TenantPackageOperationLogParseFunction : OperationLogParseFunctionBase, ITransientDependency
 {
     private readonly IRepository<TenantPackage, Guid> _tenantPackageRepository;
@@ -110,7 +101,6 @@ public class TenantPackageOperationLogParseFunction : OperationLogParseFunctionB
         => (await _tenantPackageRepository.FindAsync(id))?.Name;
 }
 
-/// <summary>菜单 ID → 菜单标题。</summary>
 public class MenuOperationLogParseFunction : OperationLogParseFunctionBase, ITransientDependency
 {
     private readonly IRepository<Menu, Guid> _menuRepository;
@@ -129,7 +119,6 @@ public class MenuOperationLogParseFunction : OperationLogParseFunctionBase, ITra
         => (await _menuRepository.FindAsync(id))?.Title;
 }
 
-/// <summary>定时作业 ID → 作业名。</summary>
 public class ScheduledJobOperationLogParseFunction : OperationLogParseFunctionBase, ITransientDependency
 {
     private readonly IRepository<ScheduledJob, Guid> _scheduledJobRepository;

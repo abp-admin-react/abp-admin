@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using AbpAdmin.DataDictionaries;
 using EasyAbp.Abp.DataDictionary;
 using Shouldly;
 using Volo.Abp;
@@ -14,13 +13,10 @@ using Xunit;
 
 namespace AbpAdmin.DataDictionaries;
 
-/* 字典管理面（视图合并 + 列表/创建/删除 + 原子保存）。
- * 模块 HttpApi 依赖已移除，这里是字典唯一的写入口与静态不变量的落点。 */
 public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
     private readonly IDataDictionaryViewAppService _viewAppService;
-    private readonly IDataDictionaryRepository _dictionaryRepository;
     private readonly IDataDictionaryManager _dictionaryManager;
     private readonly IRepository<DataDictionaryItemMeta, Guid> _metaRepository;
     private readonly IGuidGenerator _guidGenerator;
@@ -28,7 +24,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
     protected DataDictionaryViewAppServiceTests()
     {
         _viewAppService = GetRequiredService<IDataDictionaryViewAppService>();
-        _dictionaryRepository = GetRequiredService<IDataDictionaryRepository>();
         _dictionaryManager = GetRequiredService<IDataDictionaryManager>();
         _metaRepository = GetRequiredService<IRepository<DataDictionaryItemMeta, Guid>>();
         _guidGenerator = GetRequiredService<IGuidGenerator>();
@@ -44,13 +39,11 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
         view.IsStatic.ShouldBeTrue();
         view.Items.Count.ShouldBe(3);
 
-        // 模块 DTO 拿不到的 isStatic 与 tagType 都在（验收标准）
         var passive = view.Items.Single(i => i.Code == "2");
         passive.IsStatic.ShouldBeTrue();
         passive.TagType.ShouldBe(DataDictionaryTagTypes.Red);
         passive.DisplayText.ShouldBe("已停用");
 
-        // 按元数据 Order 升序（枚举声明顺序），不是 Code 的字符串序
         view.Items.Select(i => i.Code).ShouldBe(["0", "1", "2"]);
     }
 
@@ -69,10 +62,8 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
             MaxResultCount = 5
         });
 
-        // 移除岗位状态后，host 种子保留 6 个手写字典和 5 个枚举字典。
-        page.TotalCount.ShouldBe(11);
+        page.TotalCount.ShouldBe(12);
         page.Items.Count.ShouldBe(5);
-        // 列表项带 Id（前端 rowKey）与 isStatic，不带 Items
         page.Items.ShouldAllBe(i => i.Id != Guid.Empty);
         page.Items.Select(i => i.Code).ShouldBe(
             page.Items.Select(i => i.Code).OrderBy(x => x, StringComparer.Ordinal).ToList());
@@ -82,15 +73,14 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
             SkipCount = 5,
             MaxResultCount = 100
         });
-        secondPage.Items.Count.ShouldBe(6);
+        secondPage.Items.Count.ShouldBe(7);
+        page.Items.Concat(secondPage.Items).Count(x => x.Code == "DataScopePurpose").ShouldBe(1);
         secondPage.Items.Select(i => i.Code).ShouldNotContain(page.Items.Select(i => i.Code).First());
     }
 
     [Fact]
     public async Task CreateAsync_Should_Create_NonStatic_Dictionary()
     {
-        // IsStatic 不开放给 API：静态字典的权威来源是代码（种子），
-        // 从界面建静态字典会被下次部署的枚举同步结构同步当残留清掉
         var view = await _viewAppService.CreateAsync(new CreateDataDictionaryInput
         {
             Code = "CreatedDict",
@@ -126,7 +116,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
 
         exception.Code.ShouldBe(AbpAdminDomainErrorCodes.DataDictionaries.StaticStructureLocked);
 
-        // 拒绝即未删
         (await _viewAppService.GetAsync(AbpAdminDictionaryCodes.Gender)).ShouldNotBeNull();
     }
 
@@ -145,7 +134,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
         await _viewAppService.DeleteAsync("DeleteMetaDict");
 
         (await _viewAppService.GetAsync("DeleteMetaDict")).ShouldBeNull();
-        // 旁挂元数据行随字典一起清，不留孤儿
         (await _metaRepository.GetListAsync(x => x.DictionaryCode == "DeleteMetaDict")).ShouldBeEmpty();
     }
 
@@ -171,7 +159,7 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
         var male = after.Items.Single(i => i.Code == "Male");
         male.DisplayText.ShouldBe("男性（原子保存改）");
         male.TagType.ShouldBe(DataDictionaryTagTypes.Blue);
-        male.IsStatic.ShouldBeTrue(); // 静态标记不被文本更新冲掉
+        male.IsStatic.ShouldBeTrue();
     }
 
     [Fact]
@@ -179,7 +167,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
     {
         var view = (await _viewAppService.GetAsync(AbpAdminDictionaryCodes.Gender))!;
 
-        // 静态字典漏传一项 = 结构变化，必须拒绝而不是静默删光
         await Should.ThrowAsync<BusinessException>(() =>
             _viewAppService.SaveItemsAsync(AbpAdminDictionaryCodes.Gender, new SaveDataDictionaryItemsInput
             {
@@ -193,7 +180,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
                 }).ToList()
             }));
 
-        // 拒绝后无部分写入：项集合保持原样（防"先动库后校验"的回归）
         var after = (await _viewAppService.GetAsync(AbpAdminDictionaryCodes.Gender))!;
         after.Items.Select(i => i.Code).ShouldBe(view.Items.Select(i => i.Code).ToList());
     }
@@ -205,7 +191,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
 
         static SaveDataDictionaryItemInput Item(string code) => new() { Code = code, DisplayText = code };
 
-        // 多传一项 = 新增：静态字典不允许（结构锁的"增"方向）
         await Should.ThrowAsync<BusinessException>(() =>
             _viewAppService.SaveItemsAsync(AbpAdminDictionaryCodes.Gender, new SaveDataDictionaryItemsInput
             {
@@ -213,7 +198,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
                 Items = view.Items.Select(i => Item(i.Code)).Append(Item("Extra")).ToList(),
             }));
 
-        // 改编码 = 删一加一：静态项编码被后端强依赖，SetEquals 必须拒绝
         await Should.ThrowAsync<BusinessException>(() =>
             _viewAppService.SaveItemsAsync(AbpAdminDictionaryCodes.Gender, new SaveDataDictionaryItemsInput
             {
@@ -244,7 +228,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
     {
         var view = (await _viewAppService.GetAsync(AbpAdminDictionaryCodes.Gender))!;
 
-        // 非法 TagType 必须在动库前整单拒绝
         await Should.ThrowAsync<BusinessException>(() =>
             _viewAppService.SaveItemsAsync(AbpAdminDictionaryCodes.Gender, new SaveDataDictionaryItemsInput
             {
@@ -259,7 +242,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
                 }).ToList()
             }));
 
-        // 校验失败不落库：显示名保持原值
         var after = (await _viewAppService.GetAsync(AbpAdminDictionaryCodes.Gender))!;
         after.DisplayText.ShouldBe(view.DisplayText);
     }
@@ -278,8 +260,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
     [Fact]
     public async Task SaveItemsAsync_Should_Write_Order_By_Array_Position()
     {
-        // 乱序提交：Order 必须跟随数组下标（前端拖拽排序的落库依据），而不是沿用旧值。
-        // 回归成"恒 0"时 GetAsync 的稳定排序会让所有测试继续绿——所以直接断言 Order 数值。
         await _viewAppService.SaveItemsAsync(AbpAdminDictionaryCodes.Gender, new SaveDataDictionaryItemsInput
         {
             DisplayText = "性别",
@@ -308,7 +288,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
         dict.AddOrUpdateItem("B", "乙", null, isStatic: false);
         await _dictionaryManager.CreateAsync(dict);
 
-        // 给 A 建一条展示元数据，删项后应作为孤儿一并清理
         await _metaRepository.InsertAsync(new DataDictionaryItemMeta(
             _guidGenerator.Create(), null, "TestSaveDict", "A", DataDictionaryTagTypes.Cyan, 0));
 
@@ -323,7 +302,6 @@ public abstract class DataDictionaryViewAppServiceTests<TStartupModule> : AbpAdm
         after.Items.Select(i => i.Code).ShouldBe(["B"]);
         after.Items.Single().TagType.ShouldBeNull();
 
-        // A 的孤儿元数据已删
         var metas = await _metaRepository.GetListAsync(x => x.DictionaryCode == "TestSaveDict");
         metas.Any(m => m.ItemCode == "A").ShouldBeFalse();
     }

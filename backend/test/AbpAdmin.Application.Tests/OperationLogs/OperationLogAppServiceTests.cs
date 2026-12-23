@@ -1,21 +1,15 @@
 using System;
 using System.Threading.Tasks;
 using AbpAdmin.Grids;
-using AbpAdmin.OperationLogs;
 using Shouldly;
-using Volo.Abp;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Guids;
 using Volo.Abp.Modularity;
-using Volo.Abp.Uow;
 using Volo.Abp.Validation;
 using Xunit;
 
 namespace AbpAdmin.OperationLogs;
 
-/* 查询服务契约（补代码评审 test 透镜 F5）：
- * 1) 注入载荷 Sorting → AbpValidationException（HTTP 400），不再走全局异常处理器 500；
- * 2) 白名单排序/默认排序/Filter 模糊过滤/成功过滤正常工作。 */
 public abstract class OperationLogAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -75,7 +69,7 @@ public abstract class OperationLogAppServiceTests<TStartupModule> : AbpAdminAppl
         byDuration.Items[0].Duration.ShouldBe(5);
 
         var defaultSort = await _appService.GetListAsync(new GetOperationLogListInput { MaxResultCount = 10 });
-        defaultSort.Items[0].SubType.ShouldBe("失败操作"); // ExecutionTime desc
+        defaultSort.Items[0].SubType.ShouldBe("失败操作");
 
         var filtered = await _appService.GetListAsync(new GetOperationLogListInput
         {
@@ -85,7 +79,6 @@ public abstract class OperationLogAppServiceTests<TStartupModule> : AbpAdminAppl
         filtered.TotalCount.ShouldBe(1);
         filtered.Items[0].Action.ShouldBe("内容甲");
 
-        // 与审计日志同口径的关联 ID 精确筛选（跨日志串联入口）
         var byCorrelationId = await _appService.GetListAsync(new GetOperationLogListInput
         {
             CorrelationId = "corr-002",

@@ -12,15 +12,6 @@ using Xunit;
 
 namespace AbpAdmin.Localization;
 
-/* 语言管理集成测试（03-batch2-pro-parity.md 验收标准：
- * 「LanguageAppServiceTests.cs 与 LanguageTextAppServiceTests.cs 覆盖业务规则与租户隔离」）。
- *
- * 覆盖：种子语言（20 条、zh-Hans 默认）、创建、重复 CultureName 拒绝、
- * Update 不改 CultureName、删除/禁用默认语言拒绝、SetAsDefault 同步设置项与 IsDefault、
- * 租户上下文可见 host 语言列表（Language 无 TenantId）。
- *
- * 测试环境种子：LanguageDataSeedContributor 在 host 上下文跑过，AppLanguages 已有 20 条。
- */
 public abstract class LanguageAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -44,7 +35,6 @@ public abstract class LanguageAppServiceTests<TStartupModule> : AbpAdminApplicat
     {
         var result = await _languageAppService.GetListAsync();
 
-        // 空库种子后 20 条（AbpLocalizationOptions 静态清单），zh-Hans 为默认
         result.Items.Count.ShouldBeGreaterThanOrEqualTo(20);
         result.Items.ShouldContain(x => x.CultureName == "en");
         var zhHans = result.Items.FirstOrDefault(x => x.CultureName == "zh-Hans");
@@ -80,7 +70,6 @@ public abstract class LanguageAppServiceTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task CreateAsync_Should_Reject_Duplicate_CultureName()
     {
-        // 种子里已有 en，重复创建必须抛业务异常而不是 500
         var exception = await Assert.ThrowsAsync<BusinessException>(() =>
             _languageAppService.CreateAsync(new CreateLanguageDto
             {
@@ -95,7 +84,6 @@ public abstract class LanguageAppServiceTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task UpdateAsync_Should_Not_Change_Culture_Name()
     {
-        // UpdateLanguageDto 不含 CultureName/UiCultureName 字段，更新后两者必须保持不变
         var list = await _languageAppService.GetListAsync();
         var target = list.Items.First(x => x.CultureName == "fr");
 
@@ -109,7 +97,6 @@ public abstract class LanguageAppServiceTests<TStartupModule> : AbpAdminApplicat
         updated.CultureName.ShouldBe("fr");
         updated.UiCultureName.ShouldBe("fr");
 
-        // 恢复显示名，避免污染其他用例
         await _languageAppService.UpdateAsync(target.Id, new UpdateLanguageDto
         {
             DisplayName = target.DisplayName,
@@ -155,21 +142,17 @@ public abstract class LanguageAppServiceTests<TStartupModule> : AbpAdminApplicat
 
         try
         {
-            // Act
             await _languageAppService.SetAsDefaultAsync(en.Id);
 
-            // Assert - IsDefault 标记互换
             var after = await _languageAppService.GetListAsync();
             after.Items.First(x => x.CultureName == "en").IsDefault.ShouldBeTrue();
             after.Items.First(x => x.CultureName == "zh-Hans").IsDefault.ShouldBeFalse();
 
-            // Assert - 框架设置项同步（LocalizationSettingNames.DefaultLanguage）
             (await _settingProvider.GetOrNullAsync(LocalizationSettingNames.DefaultLanguage))
                 .ShouldBe("en");
         }
         finally
         {
-            // 恢复 zh-Hans 为默认，避免影响其他用例
             await _languageAppService.SetAsDefaultAsync(zhHans.Id);
         }
     }
@@ -201,7 +184,6 @@ public abstract class LanguageAppServiceTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task GetListAsync_Should_Return_Host_Languages_In_Tenant_Context()
     {
-        // Arrange - Language 无 TenantId，租户上下文不被多租户筛选器挡掉
         var tenant = await _tenantManager.CreateAsync($"lang-test-{Guid.NewGuid():N}"[..20]);
         await WithUnitOfWorkAsync(async () =>
         {
@@ -210,10 +192,8 @@ public abstract class LanguageAppServiceTests<TStartupModule> : AbpAdminApplicat
 
         using (_currentTenant.Change(tenant.Id))
         {
-            // Act
             var result = await _languageAppService.GetListAsync();
 
-            // Assert
             result.Items.Count.ShouldBeGreaterThanOrEqualTo(20);
             result.Items.ShouldContain(x => x.CultureName == "zh-Hans");
         }

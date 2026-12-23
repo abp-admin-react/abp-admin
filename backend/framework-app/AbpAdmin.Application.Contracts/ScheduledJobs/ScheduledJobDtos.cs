@@ -49,6 +49,9 @@ public class ScheduledJobDto : EntityDto<Guid>
 {
     public string Name { get; set; } = default!;
 
+    /// <summary>默认作业使用处理器的本地化名称，用户命名的作业保留原名。</summary>
+    public string DisplayName { get; set; } = default!;
+
     public string JobType { get; set; } = default!;
 
     public string CronExpression { get; set; } = default!;

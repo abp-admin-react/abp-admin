@@ -6,60 +6,68 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using AbpAdmin.Monitoring;
 using Xunit;
 
 namespace AbpAdmin.Monitoring;
 
-/* 前端契约形状快照（全局设计见 web/AGENTS.md 服务层约定）。
- *
- * 背景：前端 openapi 生成器已退役，web/src/abp 手写镜像层以本仓库 Contracts 为事实源；
- * 生成器（无论 umi 还是 ABP 官方 Angular 代理）都不忠实传递可空性
- * （参见 abp#22798/#25176），因此 C# 的 T? ⇔ TS 的 T | null 这层对应关系
- * 必须靠「人改后端契约时被机器叫住」来维持，而不是靠任何生成器。
- *
- * 本测试把前端消费的 Contracts DTO 形状（属性集 / 类型 / 可空性 / 枚举成员）
- * 反射为快照文件 Contracts/Snapshots/frontend-contract-shapes.json：
- *   - 任何契约变更（改名/改类型/去 ?）都会让本测试变红，强制变更者
- *     1) 确认是有意变更；2) 同步 web/src/abp 手写镜像（C# 的 T? ⇔ TS 的 T | null）；
- *     3) 刷新快照并与镜像变更同一提交：
- *          FRONTEND_CONTRACT_SNAPSHOT_UPDATE=1 dotnet test test/AbpAdmin.Application.Tests \
- *            --filter "FullyQualifiedName~FrontendContractSnapshot"
- *     （首次生成快照时测试会失败一次并在磁盘上落盘，重跑即绿。）
- *   - 扩展方式：前端新消费一个 Contracts DTO 时，把类型加进 SeedTypes；
- *     嵌套 DTO / 枚举自动递归纳入，无需手工登记。
- */
 public class FrontendContractSnapshotTests
 {
     private static readonly string SnapshotPath = Path.Combine(
         AppContext.BaseDirectory, "..", "..", "..", "Contracts", "Snapshots",
         "frontend-contract-shapes.json");
 
-    /// <summary>web/src/abp 手写镜像层消费的契约 DTO 种子（nullability 关键字段所在的 DTO 必须列入）。</summary>
     private static readonly Type[] SeedTypes =
     {
         typeof(AbpAdmin.Grids.GridQueryInput),
+        typeof(AbpAdmin.ScheduledJobs.ScheduledJobDto),
+        typeof(AbpAdmin.ScheduledJobs.CreateScheduledJobDto),
+        typeof(AbpAdmin.ScheduledJobs.UpdateScheduledJobDto),
+        typeof(AbpAdmin.ScheduledJobs.ScheduledJobExecutionDto),
+        typeof(AbpAdmin.ScheduledJobs.ScheduledJobTypeDto),
+        typeof(AbpAdmin.ScheduledJobs.CronPreviewDto),
         typeof(ServerMonitorDto),
         typeof(RuntimeInfoDto),
         typeof(CacheMonitorInfoDto),
-        // 缓存监控写值/改期（对标 abp-next-admin CachingManagement）的前端消费面：
-        // 输入 DTO + 值读取 DTO（dataField 预填的可空性是镜像层易漂移点）
         typeof(CacheSetValueInput),
         typeof(CacheRefreshInput),
         typeof(CacheValueDto),
         typeof(AbpAdmin.VirtualFileExplorer.VirtualFileItemDto),
         typeof(AbpAdmin.VirtualFileExplorer.VirtualFileContentDto),
-        // 实体变更回滚（web 抽屉回滚按钮消费 EntityRestoreResultDto；嵌套 Skipped DTO 自动递归）
         typeof(AbpAdmin.AuditLogs.RestoreEntityChangeInput),
         typeof(AbpAdmin.AuditLogs.EntityRestoreResultDto),
-        // 用户动态搜索（可用字段元数据 + 结果行；Masked 字段所在 DTO）
         typeof(AbpAdmin.Identity.DynamicSearchFieldDto),
+        typeof(AbpAdmin.Account.LoginMethodsDto),
+        typeof(AbpAdmin.Identity.RoleUsageDto),
+        typeof(AbpAdmin.Identity.RoleHolderDto),
         typeof(AbpAdmin.Identity.RolePermissionListResultDto),
         typeof(AbpAdmin.Identity.UpdateRolePermissionsDto),
         typeof(AbpAdmin.Identity.IdentityUserSearchItemDto),
         typeof(AbpAdmin.Identity.IdentityUserGridRowDto),
-        // 动态菜单管理与套餐共用树形 DTO，parentId/PermissionName 的可空性在此钉住。
+        typeof(AbpAdmin.Identity.UserExportFileDto),
+        typeof(AbpAdmin.Identity.OrganizationUnitUserDto),
+        typeof(AbpAdmin.DataScopes.RoleDataScopeDto),
+        typeof(AbpAdmin.DataScopes.CreateUpdateRoleDataScopeDto),
+        typeof(AbpAdmin.OpenIddict.OpenIddictTokenDto),
+        typeof(AbpAdmin.OpenIddict.OpenIddictAuthorizationDto),
+        typeof(AbpAdmin.Identity.ChangeEmployeeAccessInput),
+        typeof(AbpAdmin.Tenants.CreateTenantWithOptionsDto),
+        typeof(AbpAdmin.Tenants.UpdateTenantSubscriptionDto),
+        typeof(AbpAdmin.Tenants.PreviewTenantPackageDto),
+        typeof(AbpAdmin.Tenants.ApplyTenantPackageDto),
+        typeof(AbpAdmin.Tenants.TenantPackagePreviewDto),
+        typeof(AbpAdmin.Notifications.NotificationAudienceInput),
+        typeof(AbpAdmin.Notifications.NotificationAudienceDto),
+        typeof(AbpAdmin.Identity.EmployeeDepartmentDto),
+        typeof(AbpAdmin.Identity.CreateUserWithNicknameDto),
+        typeof(AbpAdmin.Identity.UpdateEmployeeWithDepartmentsDto),
+        typeof(AbpAdmin.Identity.MemberRowDto),
+        typeof(AbpAdmin.Identity.ChangeMemberStatusInput),
+        typeof(AbpAdmin.Identity.UnlinkMemberInput),
+        typeof(AbpAdmin.Identity.MyMembershipDto),
+        typeof(AbpAdmin.Identity.ConnectMemberInput),
         typeof(AbpAdmin.Menus.MenuTreeDto),
+        typeof(AbpAdmin.Menus.MenuButtonsUpdateDto),
+        typeof(AbpAdmin.Menus.PermissionOptionDto),
         typeof(AbpAdmin.BackgroundJobs.BackgroundJobDto),
         typeof(AbpAdmin.ClientErrors.ClientFailureDto),
         typeof(AbpAdmin.Collection.Contracts.CollectionPaymentListInput),
@@ -74,7 +82,9 @@ public class FrontendContractSnapshotTests
         typeof(AbpAdmin.Collection.Services.BalanceTxnDto),
         typeof(AbpAdmin.Collection.Services.MemberBalanceAccountDto),
         typeof(AbpAdmin.Collection.Services.MemberBalanceGridRowDto),
+        typeof(AbpAdmin.Collection.Services.MemberBalancesDto),
         typeof(AbpAdmin.Collection.Services.DepositOrderListDto),
+        typeof(AbpAdmin.Collection.Services.WithdrawOrderDto),
         typeof(AbpAdmin.Collection.Services.VaultCheckListDto),
         typeof(AbpAdmin.Collection.Services.VaultCheckLatestDto),
         typeof(AbpAdmin.Collection.Contracts.ChainVaultCheckEto),
@@ -102,6 +112,8 @@ public class FrontendContractSnapshotTests
         typeof(AbpAdmin.Collection.Services.ImportLegacyWalletResultDto),
         typeof(AbpAdmin.Ledger.Services.Dtos.FinVoucherListInput),
         typeof(AbpAdmin.Ledger.Services.Dtos.FinVoucherDto),
+        typeof(AbpAdmin.Ledger.Services.Dtos.FinManualAdjustDto),
+        typeof(AbpAdmin.Ledger.Services.FinLedgerAppService.BalanceGridRow),
         typeof(AbpAdmin.Ledger.Services.Dtos.FinEntryDto),
     };
 
@@ -129,9 +141,6 @@ public class FrontendContractSnapshotTests
             WriteIndented = true,
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
 
-            // 行尾固定 LF：序列化默认用 Environment.NewLine（Windows 上是 CRLF），而仓库
-            // .gitattributes 强制 LF——编码规范化后快照文件是 LF、比较串是 CRLF，全文比对
-            // 永远失败（与本测试要抓的契约变更无关的假红）。写入与比较两端都归一到 LF。
             NewLine = "\n",
         });
 
@@ -151,7 +160,6 @@ public class FrontendContractSnapshotTests
                 + "并把 frontend-contract-shapes.json 一并提交。");
         }
 
-        // 读端再归一一次：即使有人绕过 .gitattributes 在磁盘上留下 CRLF 也不误报
         var expected = File.ReadAllText(SnapshotPath).Replace("\r\n", "\n");
         if (expected != json)
         {
@@ -163,7 +171,6 @@ public class FrontendContractSnapshotTests
         }
     }
 
-    /// <summary>种子类型出发，按「Contracts 程序集内的类/枚举」规则递归发现全部被消费的契约类型。</summary>
     private static SortedDictionary<string, object> SnapshotShapes(Type[] seeds)
     {
         var contractsAssemblies = seeds.Select(type => type.Assembly).ToHashSet();
@@ -215,7 +222,6 @@ public class FrontendContractSnapshotTests
         return shapes;
     }
 
-    /// <summary>属性类型中的（Contracts 程序集内的）DTO / 枚举：含数组与泛型参数的递归展开。</summary>
     private static IEnumerable<Type> ContractTypesOf(Type type, IReadOnlySet<Assembly> contractsAssemblies)
     {
         if (type.IsArray)
@@ -239,7 +245,6 @@ public class FrontendContractSnapshotTests
             .SelectMany(arg => ContractTypesOf(arg, contractsAssemblies));
     }
 
-    /// <summary>可空性：值类型看 Nullable&lt;T&gt;，引用类型读 NRT 元数据（C# 的 string? / = default! 均正确区分）。</summary>
     private static bool IsNullable(PropertyInfo property)
     {
         var type = property.PropertyType;
@@ -256,7 +261,6 @@ public class FrontendContractSnapshotTests
         return NullabilityCtx.Create(property).WriteState == NullabilityState.Nullable;
     }
 
-    /// <summary>类型描述用 C# 惯用名（string/List&lt;T&gt;/T?[]…），保证快照可读、diff 稳定。</summary>
     private static string DescribeType(Type type)
     {
         if (type.IsArray)

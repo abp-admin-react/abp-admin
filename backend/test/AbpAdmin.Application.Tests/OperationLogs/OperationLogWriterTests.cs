@@ -1,22 +1,15 @@
 using System;
-using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
-using AbpAdmin.OperationLogs;
 using Shouldly;
-using Volo.Abp;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Modularity;
+using Volo.Abp.Threading;
 using Volo.Abp.Uow;
 using Xunit;
 
 namespace AbpAdmin.OperationLogs;
 
-/* 写入器契约测试：
- * 1) 超长自由文本（模板渲染值/异常消息）落库前截断——不截断会让 Check.Length 抛异常
- *    吞掉整条审计记录（审查 H2：攻击者可用超长输入蓄意让审计消失）；
- * 2) 控制字符清洗——防前端 pre-wrap 渲染与未来文本导出里伪造日志行；
- * 3) requiresNew UoW 独立落库（业务回滚后仍可查询）。
- */
 public abstract class OperationLogWriterTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -57,8 +50,6 @@ public abstract class OperationLogWriterTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task Overlong_Type_SubType_Are_Truncated_Not_Dropped()
     {
-        // SubType 是模板渲染产物（如 "删除 {{file.fileName}}"），长度不可控：
-        // 不截断会让实体构造器 Check.Length 抛异常，整条日志在 catch 里静默消失
         var entry = new OperationLogEntry
         {
             Type = new string('类', OperationLogConsts.MaxTypeLength + 10),
@@ -69,7 +60,6 @@ public abstract class OperationLogWriterTests<TStartupModule> : AbpAdminApplicat
 
         await _writer.WriteAsync(entry);
 
-        // 截断语义：保留前 N-1 个字符并以「…」收尾（与 Action 等自由文本字段一致）
         var expectedSubType = entry.SubType[..(OperationLogConsts.MaxSubTypeLength - 1)] + '…';
         var log = await FindSingleAsync(SubType: expectedSubType);
         log.ShouldNotBeNull();
@@ -98,8 +88,6 @@ public abstract class OperationLogWriterTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task CorrelationId_Is_Persisted_And_Truncated()
     {
-        // 与 ABP AuditLog/SecurityLog 同源的关联 ID 必须完整落库；
-        // 透传外部 X-Correlation-Id 头可能超长，落库前统一截断（防 Check.Length 吞日志）
         await _writer.WriteAsync(new OperationLogEntry
         {
             Type = "测试模块",
@@ -125,33 +113,62 @@ public abstract class OperationLogWriterTests<TStartupModule> : AbpAdminApplicat
         overlong.CorrelationId!.EndsWith('…').ShouldBeTrue();
     }
 
-    [Fact]
-    public async Task Write_Survives_Ambient_UoW_Rollback()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Success_Requires_Commit(bool commit)
     {
-        // 失败日志的持久性契约：业务事务回滚后日志仍在（requiresNew 语义）
-        try
+        var committer = GetRequiredService<OperationLogCommitter>();
+        var subType = Guid.NewGuid().ToString("N");
+        using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true))
         {
-            await WithUnitOfWorkAsync(async () =>
+            await committer.WriteAsync(new OperationLogEntry
             {
-                await _writer.WriteAsync(new OperationLogEntry
+                Type = "测试模块",
+                SubType = subType,
+                Success = true,
+            });
+            await uow.SaveChangesAsync();
+            (await _repository.AnyAsync(x => x.SubType == subType)).ShouldBeFalse();
+            if (commit)
+            {
+                await uow.CompleteAsync();
+            }
+            else
+            {
+                await uow.RollbackAsync();
+            }
+        }
+
+        var logs = await WithUnitOfWorkAsync(() => _repository.GetListAsync(x => x.SubType == subType));
+        logs.Count.ShouldBe(commit ? 1 : 0);
+    }
+
+    [Fact]
+    public async Task Failure_Survives_Disconnect_And_Business_Rollback()
+    {
+        var committer = GetRequiredService<OperationLogCommitter>();
+        var cancellation = GetRequiredService<ICancellationTokenProvider>();
+        using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true))
+        {
+            using (cancellation.Use(new CancellationToken(canceled: true)))
+            {
+                await committer.WriteAsync(new OperationLogEntry
                 {
                     Type = "测试模块",
                     SubType = "回滚后保留",
                     Success = false,
                     ErrorMessage = "业务失败",
                 });
-
-                throw new BusinessException("TEST:ROLLBACK"); // 模拟业务回滚
-            });
-        }
-        catch (BusinessException)
-        {
-            // 预期
+                cancellation.Token.IsCancellationRequested.ShouldBeTrue();
+            }
+            await uow.RollbackAsync();
         }
 
         var log = await FindSingleAsync(SubType: "回滚后保留");
         log.ShouldNotBeNull();
         log.Success.ShouldBeFalse();
+        log.ErrorMessage.ShouldBe("业务失败");
     }
 
     private async Task<OperationLog?> FindSingleAsync(string? SubType = null)

@@ -8,10 +8,6 @@ using Xunit;
 
 namespace AbpAdmin.Domain.Tests.DataDictionaries
 {
-    /// <summary>
-    /// EnumDictionarySyncPlanBuilder 的纯逻辑单测。
-    /// 不依赖数据库：Warning、冲突抛异常、Description 回落、截断、TagType 校验都在这层验。
-    /// </summary>
     public class EnumDictionarySyncPlanBuilderTests
     {
         [Fact]
@@ -24,14 +20,12 @@ namespace AbpAdmin.Domain.Tests.DataDictionaries
 
             plans.ShouldBeEmpty();
             warnings.Count.ShouldBe(1);
-            // Warning 必须带类型全名（验收标准）
             warnings[0].ShouldContain(typeof(PlainState).FullName!);
         }
 
         [Fact]
         public void Should_Throw_On_Duplicate_Dictionary_Code()
         {
-            // 两个不同命名空间、短名相同（去后缀后字典编码相同）的枚举必须直接抛异常，不静默覆盖
             Should.Throw<AbpException>(() =>
                 EnumDictionarySyncPlanBuilder.BuildPlans(
                     [typeof(DuplicateEnum), typeof(Ns2.DuplicateEnum)], _ => { }));
@@ -47,7 +41,6 @@ namespace AbpAdmin.Domain.Tests.DataDictionaries
             plan.DictionaryDisplayText.ShouldBe("示例状态");
             plan.Items.Count.ShouldBe(3);
 
-            // Code 是数值字符串、Description 记成员名、Order 是声明顺序（验收标准）
             plan.Items[0].Code.ShouldBe("0");
             plan.Items[0].DisplayText.ShouldBe("待处理");
             plan.Items[0].Description.ShouldBe("Pending");
@@ -57,7 +50,7 @@ namespace AbpAdmin.Domain.Tests.DataDictionaries
             plan.Items[1].Code.ShouldBe("1");
             plan.Items[1].Order.ShouldBe(1);
 
-            plan.Items[2].Code.ShouldBe("10"); // 数值字符串，不是成员名
+            plan.Items[2].Code.ShouldBe("10");
         }
 
         [Fact]
@@ -79,7 +72,7 @@ namespace AbpAdmin.Domain.Tests.DataDictionaries
 
             var plans = EnumDictionarySyncPlanBuilder.BuildPlans([typeof(LongTextEnum)], warnings.Add);
 
-            plans[0].Items[0].DisplayText.Length.ShouldBe(64); // DataDictionaryItemConsts.MaxDisplayTextLength
+            plans[0].Items[0].DisplayText.Length.ShouldBe(64);
             warnings.ShouldContain(w => w.Contains("截断"));
         }
 
@@ -99,13 +92,11 @@ namespace AbpAdmin.Domain.Tests.DataDictionaries
         {
             var tenantId = Guid.NewGuid();
 
-            // 同一（类型, 租户）多次同步 Id 必须一致（幂等 upsert 的前提）
             EnumDictionarySyncPlanBuilder.CreateStableDictionaryId(null, "A.B")
                 .ShouldBe(EnumDictionarySyncPlanBuilder.CreateStableDictionaryId(null, "A.B"));
             EnumDictionarySyncPlanBuilder.CreateStableDictionaryId(tenantId, "A.B")
                 .ShouldBe(EnumDictionarySyncPlanBuilder.CreateStableDictionaryId(tenantId, "A.B"));
 
-            // host 与租户不能撞主键（字典逐租户各写一份）
             EnumDictionarySyncPlanBuilder.CreateStableDictionaryId(null, "A.B")
                 .ShouldNotBe(EnumDictionarySyncPlanBuilder.CreateStableDictionaryId(tenantId, "A.B"));
         }
@@ -150,7 +141,6 @@ namespace AbpAdmin.Domain.Tests.DataDictionaries
         Bad = 0
     }
 
-    // 与 Ns2.DuplicateEnum 构成跨命名空间短名冲突（去后缀后字典编码都是 Duplicate）
     public enum DuplicateEnum
     {
         B = 0

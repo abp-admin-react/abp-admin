@@ -25,10 +25,7 @@ public interface IAuditLogAppService : IApplicationService
     /// <summary>取消「已处理」标记（未标记时静默成功）。</summary>
     Task UnmarkHandledAsync(Guid id);
 
-    /// <summary>
-    /// 异步导出审计日志。转后台作业，完成后发邮件通知。
-    /// 同步导出请走 Controller 的 GET /api/app/audit-log/export。
-    /// </summary>
+    /// <summary>后台导出审计日志，完成后发送邮件通知。</summary>
     Task<AuditLogExportResultDto> EnqueueExportAsync(GetAuditLogListInput input);
 
     Task<PagedResultDto<EntityChangeHistoryDto>> GetEntityChangeHistoryAsync(GetEntityChangeHistoryInput input);
@@ -72,11 +69,7 @@ public class GetAuditLogListInput : PagedAndSortedResultRequestDto
 
 public class MarkAuditLogHandledInput
 {
-    /// <summary>
-    /// 处置备注（结论/根因/工单号等，可选）。
-    /// DTO 层注解把超长输入转成 400（AppService 里 Check.Length 兜底抛的是 500 级异常，
-    /// 兜的是绕过 DTO 注解的直接服务调用）。
-    /// </summary>
+    /// <summary>可选处理备注，可填写结论、根因或工单号。</summary>
     [System.ComponentModel.DataAnnotations.StringLength(AuditLogHandleConsts.MaxNoteLength)]
     public string? Note { get; set; }
 }
@@ -182,11 +175,7 @@ public class EntityChangeHistoryDto
     public List<EntityPropertyChangeDto> PropertyChanges { get; set; } = new();
 }
 
-/// <summary>
-/// 按某条实体变更记录回滚实体属性（把 OriginalValue 写回实体）。
-/// 输入携带 EntityId/EntityTypeFullName 是因为回滚要先定位实体，
-/// 抽屉页上下文里两者现成，避免后端再按变更反查一轮。
-/// </summary>
+/// <summary>根据实体标识和对应变更记录恢复原值。</summary>
 public class RestoreEntityChangeInput
 {
     [Required]

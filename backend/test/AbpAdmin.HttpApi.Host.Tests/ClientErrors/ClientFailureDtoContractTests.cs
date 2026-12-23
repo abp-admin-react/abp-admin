@@ -7,15 +7,8 @@ using Xunit;
 
 namespace AbpAdmin.ClientErrors;
 
-/// <summary>
-/// P1 契约测试：ClientFailureDto 形状与序列化（方案 3.3）。
-/// 验证字段名、默认值、JSON 序列化 camelCase。
-/// </summary>
 public class ClientFailureDtoContractTests
 {
-    /// <summary>
-    /// 验证：DTO 属性名称符合约定（反射检查，确保前后端一致）。
-    /// </summary>
     [Fact]
     public void PropertyNames_Should_Match_Convention()
     {
@@ -31,9 +24,6 @@ public class ClientFailureDtoContractTests
         properties.Count.ShouldBe(4, "应恰好有 4 个属性");
     }
 
-    /// <summary>
-    /// 验证：默认值正确（Code 默认 OperationFailed）。
-    /// </summary>
     [Fact]
     public void Defaults_Should_Be_Correct()
     {
@@ -46,9 +36,6 @@ public class ClientFailureDtoContractTests
         dto.Data.Count.ShouldBe(0);
     }
 
-    /// <summary>
-    /// 验证：JSON 序列化使用 camelCase（ABP 默认行为）。
-    /// </summary>
     [Fact]
     public void Json_Serialization_Should_Use_CamelCase()
     {
@@ -75,9 +62,6 @@ public class ClientFailureDtoContractTests
         json.ShouldContain("\"retryAfterSeconds\":30");
     }
 
-    /// <summary>
-    /// 验证：CorrelationId 为 null 时不序列化（可空处理）。
-    /// </summary>
     [Fact]
     public void Null_CorrelationId_Should_Be_Serialized_As_Null()
     {
@@ -96,9 +80,6 @@ public class ClientFailureDtoContractTests
         json.ShouldContain("\"correlationId\":null");
     }
 
-    /// <summary>
-    /// 验证：Data 字典为空时序列化为空对象。
-    /// </summary>
     [Fact]
     public void Empty_Data_Should_Be_Serialized_As_Empty_Object()
     {

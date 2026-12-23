@@ -12,13 +12,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.ScheduledJobs;
 
-/// <summary>
-/// 定时作业种子：为 7 个内置 handler 各建一条配置记录。
-/// 全部默认停用（IsEnabled = false）——这是刻意的：让部署者主动决定开哪些、
-/// 什么时间跑，而不是部署完就有 7 个作业在跑。种子只负责"把选项摆出来"。
-/// 幂等：按 Name 查存在则跳过（DbMigrator 可能重复运行；多租户过滤器使
-/// 每个租户上下文只看到自己租户的记录，host 与租户各自种一份）。
-/// </summary>
 public class ScheduledJobDataSeedContributor : IDataSeedContributor, ITransientDependency
 {
     private readonly IRepository<ScheduledJob, System.Guid> _jobRepository;
@@ -41,7 +34,7 @@ public class ScheduledJobDataSeedContributor : IDataSeedContributor, ITransientD
 
         foreach (var (name, cron, description) in Defaults)
         {
-            if (existingNames.Contains(name))
+            if (!HostOnlyScheduledJobTypes.IsAllowed(context.TenantId, name) || existingNames.Contains(name))
             {
                 continue;
             }
@@ -65,9 +58,6 @@ public class ScheduledJobDataSeedContributor : IDataSeedContributor, ITransientD
         (GdprRequestCleanupJobHandler.JobTypeName, "0 0 5 ? * SUN", "每周日凌晨 5 点清理过期 GDPR 请求"),
         (ScheduledJobExecutionCleanupJobHandler.JobTypeName, "0 0 2 * * ?", "每天凌晨 2 点清理过期执行历史"),
         (ThumbnailBackfillJobHandler.JobTypeName, "0 */30 * * * ?", "每 30 分钟回填缺失的缩略图"),
-        // 广播断链看门狗：handler 在 Application 层（要构造 BroadcastNotificationJobArgs，
-        // Domain 不能反向引用），JobType 收口在 Domain.Shared 的 ScheduledJobConsts，
-        // 与 handler、HostOnlyScheduledJobTypes 共用同一常量。
         (ScheduledJobConsts.BroadcastNotificationWatchdogJobType, "0 */15 * * * ?", "每 15 分钟巡检停滞的广播并按游标续跑"),
     ];
 }

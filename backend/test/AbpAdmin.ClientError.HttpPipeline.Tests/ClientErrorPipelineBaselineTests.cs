@@ -4,7 +4,6 @@ using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
 using AbpAdmin.HttpApi.ClientErrors;
-using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Volo.Abp.AspNetCore.ExceptionHandling;
@@ -71,16 +70,34 @@ public class ClientErrorPipelineBaselineTests
         body.ShouldNotContain("请求的资源不存在");
     }
 
-    [Fact]
-    public async Task Uncoded_Abp_Validation_Should_Return_Safe_400()
+    [Theory]
+    [InlineData(ClientErrorFaultController.ValidationPath, HttpStatusCode.BadRequest, ClientErrorCodes.ValidationFailed)]
+    [InlineData(ClientErrorFaultController.ConcurrencyPath, HttpStatusCode.Conflict, ClientErrorCodes.Conflict)]
+    public async Task Uncoded_Abp_exceptions_use_their_safe_public_status(string path, HttpStatusCode status, string code)
     {
         var (_, client) = await ClientErrorPipelineHost.HostTask;
-        using var response = await client.GetAsync(ClientErrorFaultController.ValidationPath);
+        using var response = await client.GetAsync(path);
         var body = await response.Content.ReadAsStringAsync();
 
-        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        response.StatusCode.ShouldBe(status);
         using var envelope = System.Text.Json.JsonDocument.Parse(body);
-        envelope.RootElement.GetProperty("error").GetProperty("code").GetString().ShouldBe(ClientErrorCodes.ValidationFailed);
+        envelope.RootElement.GetProperty("error").GetProperty("code").GetString().ShouldBe(code);
+        body.ShouldNotContain(ClientErrorFaultController.Marker);
+        body.ShouldNotContain(nameof(ClientErrorFaultController));
+    }
+
+    [Theory]
+    [InlineData(false, HttpStatusCode.Unauthorized, ClientErrorCodes.AuthenticationRequired)]
+    [InlineData(true, HttpStatusCode.Forbidden, ClientErrorCodes.Forbidden)]
+    public async Task Abp_policy_denial_preserves_the_authentication_boundary(bool authenticated,
+        HttpStatusCode status, string code)
+    {
+        var (_, client) = await ClientErrorPipelineHost.HostTask;
+        using var response = await client.GetAsync($"{ClientErrorFaultController.AuthorizationPath}?authenticated={authenticated}");
+        response.StatusCode.ShouldBe(status);
+        var body = await response.Content.ReadAsStringAsync();
+        using var envelope = System.Text.Json.JsonDocument.Parse(body);
+        envelope.RootElement.GetProperty("error").GetProperty("code").GetString().ShouldBe(code);
         body.ShouldNotContain(ClientErrorFaultController.Marker);
     }
 

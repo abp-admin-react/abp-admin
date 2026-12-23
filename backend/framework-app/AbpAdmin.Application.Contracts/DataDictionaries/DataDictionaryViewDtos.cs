@@ -9,15 +9,7 @@ using Volo.Abp.Application.Services;
 
 namespace AbpAdmin.DataDictionaries;
 
-/// <summary>
-/// 字典管理面的唯一 HTTP 入口。
-/// 前端的 useDictionary / dictionaryValueEnum 统一读这个端点，不直连模块端点：
-/// 模块的 DataDictionaryItemDto 只有 Code/DisplayText/Description（没有 isStatic/tagType）。
-/// 模块 HttpApi/Application 依赖已整体移除（其控制器路由 api/data-dictionary/data-dictionary
-/// 不再暴露），字典的读写全部由本服务承载，静态结构锁等不变量在服务端这里闭合。
-/// 路由由 HttpApi 层的显式 Controller 钉死为 /api/app/data-dictionary-view/*
-/// （ABP 常规路由只认名为 id 的路径参数，见该 Controller 的注释）。
-/// </summary>
+/// <summary>按编码读取字典及其展示元数据，登录用户可访问。</summary>
 public interface IDataDictionaryViewAppService : IApplicationService
 {
     /// <summary>字典分页列表（管理页左列；不含 Items）。按 Code 排序。</summary>
@@ -34,11 +26,7 @@ public interface IDataDictionaryViewAppService : IApplicationService
     /// <summary>删除字典（静态字典拒绝；非静态字典的展示元数据行一并清理）。</summary>
     Task DeleteAsync(string code);
 
-    /// <summary>
-    /// 原子保存字典显示信息与全部字典项（字典显示名/描述 + 项集合 + 展示元数据）。
-    /// 项的 Order 取 Items 数组顺序。Items 是全量替换语义：不在列表里的项会被删除
-    /// （静态字典除外——其项集合由代码定义，只许改文本）。
-    /// </summary>
+    /// <summary>全量保存字典和展示元数据，按提交顺序排列。省略的非静态项会被删除，静态字典禁止变更项结构。</summary>
     Task<DataDictionaryViewDto> SaveItemsAsync(string dictionaryCode, SaveDataDictionaryItemsInput input);
 }
 
@@ -125,16 +113,9 @@ public class SaveDataDictionaryItemInput
     public string? TagType { get; set; }
 }
 
-/// <summary>
-/// 原子保存字典显示信息与全部字典项（PUT {dictionaryCode}/items）。
-/// Items 是全量替换语义：不在列表里的项会被删除（静态字典除外——其项集合由代码定义，只许改文本）。
-/// </summary>
+/// <summary>字典项全量替换请求。省略的非静态项会被删除，静态项只能修改文本及展示信息。</summary>
 public class SaveDataDictionaryItemsInput : IValidatableObject
 {
-    /// <summary>
-    /// 单次提交的项数上限。字典项的设计量级是几十；不设上限的话，一个持 Update 权限的
-    /// 调用方可用超大列表把原子保存的 O(N) 库往返拖成超长事务（校验在整单拒绝一侧，fail-closed）。
-    /// </summary>
     public const int MaxItemCount = 500;
 
     [Required]

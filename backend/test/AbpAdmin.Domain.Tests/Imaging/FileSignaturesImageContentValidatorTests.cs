@@ -1,5 +1,4 @@
 using System.IO;
-using System.Linq;
 using System.Threading.Tasks;
 using Shouldly;
 using Volo.Abp;
@@ -7,12 +6,6 @@ using Xunit;
 
 namespace AbpAdmin.Imaging;
 
-/* magic bytes 校验（FileSignatures 包装）正/负用例。
- * 对应验收标准：
- * - .exe 改名 .png 被拒；
- * - 真实 PNG 改名 .jpg 被拒（PNG 校验器不覆盖 .jpg，JPEG 校验器不认 PNG 头）；
- * - 白名单扩展名都能被库识别（启动期校验的判定方法本身）。
- */
 public class FileSignaturesImageContentValidatorTests
 {
     private static readonly string[] AllowedExtensions = [".jpg", ".jpeg", ".png"];
@@ -81,7 +74,6 @@ public class FileSignaturesImageContentValidatorTests
     [Fact]
     public async Task Should_Reject_Truncated_Header()
     {
-        // 只有 3 个字节，不足以匹配任何签名
         using var stream = new MemoryStream(new byte[] { 0x89, 0x50, 0x4E });
 
         var exception = await Should.ThrowAsync<BusinessException>(
@@ -93,7 +85,6 @@ public class FileSignaturesImageContentValidatorTests
     [Fact]
     public void Startup_Check_Should_Pass_Default_Whitelist_And_Webp()
     {
-        // 默认白名单 + .webp 都必须能被 FileSignatures 识别（双向约束）
         FileSignaturesImageContentValidator
             .GetUnrecognizableExtensions([".jpg", ".jpeg", ".png", ".webp"])
             .ShouldBeEmpty();
@@ -102,7 +93,6 @@ public class FileSignaturesImageContentValidatorTests
     [Fact]
     public void Startup_Check_Should_Report_Unknown_Extension()
     {
-        // 对应验收标准：白名单加入无法识别的扩展名 → 启动失败并指出缺失的扩展名
         var unrecognizable = FileSignaturesImageContentValidator
             .GetUnrecognizableExtensions([".jpg", ".zzz"]);
 

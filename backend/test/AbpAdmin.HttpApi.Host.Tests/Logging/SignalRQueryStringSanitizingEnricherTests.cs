@@ -1,18 +1,12 @@
 using System;
-using System.Linq;
 using AbpAdmin.SignalR;
 using Serilog.Core;
 using Serilog.Events;
-using Serilog.Parsing;
 using Shouldly;
 using Xunit;
 
 namespace AbpAdmin.Logging;
 
-/// <summary>
-/// Hosting 层的 "Request starting" 在任何中间件之前就用原始
-/// QueryString 记录，管道内的剥离盖不住它，必须在这里定点替换。
-/// </summary>
 public class SignalRQueryStringSanitizingEnricherTests
 {
     private readonly SignalRQueryStringSanitizingEnricher _enricher = new();
@@ -57,7 +51,6 @@ public class SignalRQueryStringSanitizingEnricherTests
         var sanitized = QueryStringOf(logEvent);
         sanitized.ShouldNotContain("secret-token");
         sanitized.ShouldNotContain("access_token");
-        // 其余参数必须保留：SignalR 的 id / negotiateVersion 对排查握手问题有用
         sanitized.ShouldContain("negotiateVersion=1");
         sanitized.ShouldContain("id=abc");
     }
@@ -69,8 +62,6 @@ public class SignalRQueryStringSanitizingEnricherTests
 
         _enricher.Enrich(logEvent, _propertyFactory);
 
-        // 非 Hub 路径不处理：全 API 不允许 token 走 query string，
-        // 真出现时应作为可疑流量留在日志里，而不是被悄悄抹掉
         QueryStringOf(logEvent).ShouldBe("?access_token=secret-token");
     }
 

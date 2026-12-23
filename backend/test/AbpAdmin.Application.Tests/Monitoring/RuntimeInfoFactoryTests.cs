@@ -1,5 +1,4 @@
 using System;
-using AbpAdmin.Monitoring;
 using Shouldly;
 using Xunit;
 

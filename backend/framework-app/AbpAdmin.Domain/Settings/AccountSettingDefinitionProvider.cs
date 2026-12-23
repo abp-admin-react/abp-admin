@@ -7,16 +7,11 @@ using Volo.Abp.Settings;
 
 namespace AbpAdmin.Settings;
 
-/// <summary>
-/// Account 域设置（Group1 = Account）：无密码登录/防枚举、会话与登录安全、验证码、外部登录。
-/// 原 AbpAdminSettingDefinitionProvider 按域拆分之一，设置名与行为完全不变。
-/// </summary>
 public class AccountSettingDefinitionProvider : SettingDefinitionProvider
 {
     public override void Define(ISettingDefinitionContext context)
     {
         context.Add(
-            // ========== Account Pro 缺口：无密码登录与防枚举设置 ==========
             new SettingDefinition(
                 AbpAdminSettings.Account.PasswordlessLoginMode,
                 "OtpAndMagicLink",
@@ -42,7 +37,6 @@ public class AccountSettingDefinitionProvider : SettingDefinitionProvider
                 isVisibleToClients: false)
                 .WithUi(AbpAdminSettingUiConsts.Groups.Account, "Security", SettingUiConst.Components.Checkbox),
 
-            // ========== / 会话与登录安全 ==========
             new SettingDefinition(
                 AbpAdminSettings.Account.SessionCleanupInactiveDays,
                 "30",
@@ -51,7 +45,6 @@ public class AccountSettingDefinitionProvider : SettingDefinitionProvider
                 isVisibleToClients: false)
                 .WithUi(AbpAdminSettingUiConsts.Groups.Account, "Session", SettingUiConst.Components.Number),
 
-            // 对标 ABP Identity Pro 的 Prevent Concurrent Login（三档；选项串由枚举名生成，单一出处）
             new SettingDefinition(
                 AbpAdminSettings.Account.PreventConcurrentLoginMode,
                 "Disabled",
@@ -103,7 +96,6 @@ public class AccountSettingDefinitionProvider : SettingDefinitionProvider
                 isVisibleToClients: false)
                 .WithUi(AbpAdminSettingUiConsts.Groups.Account, "Captcha", AbpAdminSettingUiConsts.PasswordType),
 
-            // ========== 外部登录 ==========
             new SettingDefinition(
                 AbpAdminSettings.Account.ExternalLoginGitHubEnabled,
                 "false",
@@ -125,8 +117,6 @@ public class AccountSettingDefinitionProvider : SettingDefinitionProvider
                 L("Description:AbpAdmin.Account.ExternalLogin.GitHub.ClientSecret"),
                 isEncrypted: true,
                 isVisibleToClients: false)
-                // 加密项统一密码框：与 CreateSettingInfoAsync 的强制 Type=password 对齐，
-                // 避免"定义侧 text / 服务端改写 password"的口径漂移
                 .WithUi(AbpAdminSettingUiConsts.Groups.Account, "ExternalLogin", AbpAdminSettingUiConsts.PasswordType),
 
             new SettingDefinition(
@@ -199,7 +189,6 @@ public class AccountSettingDefinitionProvider : SettingDefinitionProvider
                 .WithUi(AbpAdminSettingUiConsts.Groups.Account, "ExternalLogin", AbpAdminSettingUiConsts.PasswordType)
         );
 
-        // 密码有效期设置的 SettingUi 元数据在 SettingProperties/abpadmin.json 中配置
     }
 
     private static LocalizableString L(string name)

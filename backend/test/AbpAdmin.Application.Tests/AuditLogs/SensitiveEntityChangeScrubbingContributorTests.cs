@@ -1,4 +1,3 @@
-using System;
 using System.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
@@ -7,12 +6,6 @@ using Xunit;
 
 namespace AbpAdmin.AuditLogs;
 
-/* 安全控制回归测试：AddAllEntities + 落库前脱敏。
- * 框架契约（rel-10.x 源码核实）：PostContributors 在 AuditingManager.BeforeSave 里、
- * IAuditingStore.SaveAsync 之前执行，contributor 对 AuditLogInfo 的改写会落库。
- * AuditLogContributionContext 有公共构造（IServiceProvider, AuditLogInfo），
- * 因此本控制无需宿主环境即可纯单元验证。
- */
 public class SensitiveEntityChangeScrubbingContributorTests
 {
     private static EntityChangeInfo MakeChange(string entityTypeFullName, params (string Name, string? Old, string? New)[] properties)

@@ -9,12 +9,6 @@ using Xunit;
 
 namespace AbpAdmin.IpRegions;
 
-/// <summary>
-/// IpRegionSearcher 双栈真实查询测试（IP2Region.Net Searcher + 真实 xdb 数据文件）。
-/// xdb 数据文件随仓库提交（基础数据，见 backend/etc/ip2region/README.md），正常检出即可跑；
-/// 找不到文件时（如文件被误删）用例直接返回而非报错——归属地是展示增强，不该让测试基础设施
-/// 替文件看门。
-/// </summary>
 public class IpRegionSearcherFileTests
 {
     [Fact]
@@ -32,7 +26,6 @@ public class IpRegionSearcherFileTests
         var searcher = TryCreate();
         if (searcher == null) return;
 
-        // 240e:56:4000::a4 中国电信北京段：上游 v6 库收录的主流运营商段（手机流量直连 IPv6 的典型形态）
         var location = searcher.Search("240e:56:4000::a4");
         location.ShouldNotBeNull();
         location.ShouldContain("中国");
@@ -44,7 +37,6 @@ public class IpRegionSearcherFileTests
         var searcher = TryCreate();
         if (searcher == null) return;
 
-        // ::ffff:8.8.8.8 是 8.8.8.8 的 mapped 形态，两条查询必须得到同一归属地
         var direct = searcher.Search("8.8.8.8");
         var mapped = searcher.Search("::ffff:8.8.8.8");
         mapped.ShouldNotBeNull();
@@ -61,10 +53,6 @@ public class IpRegionSearcherFileTests
         searcher.Search("").ShouldBeNull();
     }
 
-    /// <summary>
-    /// 用真实 xdb 构造被测对象；从测试 bin 目录向上回溯定位 backend/etc/ip2region，
-    /// 找不到（数据文件未下载）返回 null，用例自跳过。配置传绝对路径，ContentRoot 不参与解析。
-    /// </summary>
     private static IIpRegionSearcher? TryCreate()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

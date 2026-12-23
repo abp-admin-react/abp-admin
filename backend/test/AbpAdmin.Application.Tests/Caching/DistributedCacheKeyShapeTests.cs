@@ -7,21 +7,8 @@ using Xunit;
 
 namespace AbpAdmin.Caching;
 
-/* ABP 缓存键形状的机器钉住（此前只是 CacheMonitorAppService 注释里的"rel-10.6 反编译核实"
- * 散文断言）：监控的键空间守卫（IsAllowedKey 的 ",k:{KeyPrefix}" 判定）与扫描锚定
- * （BuildScanPattern 的隔离前缀必含段）完全依赖这些形状——ABP 升级若改变规范化输出
- * （比如把 KeyPrefix 挪到键首），监控的判定将静默失配（漏键或越界），本测试先红。
- *
- * 直连构造规范化器而不启测试模块（本工程的 AbpAdminApplicationTestModule 需要 EFCore 层
- * 仓储才能启动——DI 型测试都在 EntityFrameworkCore.Tests 落地；规范化器只依赖
- * ICurrentTenant + IOptions，用本地替身即可），保持本工程「具体类皆纯单测」的惯例。
- */
 public class DistributedCacheKeyShapeTests
 {
-    /// <summary>
-    /// 最小租户上下文替身：Change 的嵌套还原语义与真实 CurrentTenant 一致（本测试只用
-    /// Id 的当前值与单层 Change）。
-    /// </summary>
     private sealed class StubCurrentTenant : ICurrentTenant
     {
         public Guid? Id { get; private set; }
@@ -56,7 +43,6 @@ public class DistributedCacheKeyShapeTests
             Options.Create(new AbpDistributedCacheOptions()));
     }
 
-    /// <summary>带隔离前缀的规范化器。</summary>
     private IDistributedCacheKeyNormalizer NormalizerWithPrefix(string prefix) =>
         new DistributedCacheKeyNormalizer(
             _currentTenant,
@@ -84,8 +70,6 @@ public class DistributedCacheKeyShapeTests
     [Fact]
     public void Isolation_Prefix_Sits_Inside_The_k_Segment_Not_At_The_Key_Head()
     {
-        // ",k:{KeyPrefix}" 是 IsAllowedKey 的判定锚：前缀若被挪到键首（如 "{Prefix}c:..."），
-        // 监控对配置了隔离前缀的部署会漏掉自己的全部键
         Normalize(NormalizerWithPrefix("AbpAdmin:")).ShouldBe("c:MyCache,k:AbpAdmin:k1");
     }
 

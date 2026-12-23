@@ -8,10 +8,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Gdpr;
 
-/// <summary>
-/// GDPR 侧订阅 <see cref="GdprUserDataPreparedEto"/>，
-/// 为每个模块贡献的 payload 插入一条 <see cref="GdprInfo"/>。
-/// </summary>
 public class GdprInfoPreparedEventHandler :
     IDistributedEventHandler<GdprUserDataPreparedEto>,
     ITransientDependency

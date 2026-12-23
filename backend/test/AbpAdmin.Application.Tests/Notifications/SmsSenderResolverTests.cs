@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.RateLimiting;
 using AbpAdmin.Settings;
@@ -16,11 +14,6 @@ using Xunit;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// 唯一 ISmsSender 入口、按设置项分发、限流、
-/// 两家厂商的消息映射（凭据走加密设置项，请求器是录制替身）。
-/// 每个用例用不同的手机号隔离限流计数（同一份进程内分布式缓存）。
-/// </summary>
 public abstract class SmsSenderResolverTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -52,7 +45,6 @@ public abstract class SmsSenderResolverTests<TStartupModule> : AbpAdminApplicati
     [Fact]
     public async Task Null_Provider_Should_Log_And_Not_Throw()
     {
-        // 默认即 Null，显式设回去防止别的用例残留
         await SetProviderAsync(AbpAdmin.Sms.AbpAdminSmsProviders.Null);
 
         await WithUnitOfWorkAsync(async () =>
@@ -66,7 +58,6 @@ public abstract class SmsSenderResolverTests<TStartupModule> : AbpAdminApplicati
 
         try
         {
-            // 带上模板属性，让"凭据未配置"成为第一个失败点（否则先撞模板未配置）
             var exception = await Assert.ThrowsAsync<BusinessException>(async () =>
                 await WithUnitOfWorkAsync(async () =>
                 {
@@ -148,7 +139,6 @@ public abstract class SmsSenderResolverTests<TStartupModule> : AbpAdminApplicati
             options.ShouldNotBeNull();
             options!.SecretId.ShouldBe("ut-sid");
             options.SecretKey.ShouldBe("ut-skey");
-            // 11 位 1 开头手机号补 +86；请求体是 JSON（SetRequestBody 序列化进 HttpRequestMessage.Content）
             var body = await sendRequest.HttpRequestMessage.Content!.ReadAsStringAsync();
             body.ShouldContain("+8613800000004");
             body.ShouldContain("888888");
@@ -171,9 +161,6 @@ public abstract class SmsSenderResolverTests<TStartupModule> : AbpAdminApplicati
     public async Task Rate_Limit_Should_Throw_After_Threshold()
     {
         await SetProviderAsync(AbpAdmin.Sms.AbpAdminSmsProviders.Null);
-        // 验证码策略：同一手机号 1 小时 3 次。
-        // 消息必须带 Purpose=VerificationCode 标记（VerificationCodeSmsMessageFactory 发的都带），
-        // 未打标的消息走 SmsNotification 策略（阈值独立配置，见 SmsRateLimitingPolicies）。
         var phone = "138" + Random.Shared.Next(10000000, 99999999);
 
         for (var i = 0; i < 3; i++)
@@ -193,7 +180,6 @@ public abstract class SmsSenderResolverTests<TStartupModule> : AbpAdminApplicati
         await SetProviderAsync(AbpAdmin.Sms.AbpAdminSmsProviders.Null);
         var phone = "139" + Random.Shared.Next(10000000, 99999999);
 
-        // 验证码桶打满（3 条后第 4 条 429）
         for (var i = 0; i < 3; i++)
         {
             await WithUnitOfWorkAsync(async () =>
@@ -203,7 +189,6 @@ public abstract class SmsSenderResolverTests<TStartupModule> : AbpAdminApplicati
             await WithUnitOfWorkAsync(async () =>
                 await _smsSender.SendAsync(CreateVerificationCodeMessage(phone))));
 
-        // 未打标的消息（运营通知）走独立桶，不受验证码阈值影响
         await WithUnitOfWorkAsync(async () =>
             await _smsSender.SendAsync(new SmsMessage(phone, "notification")));
     }

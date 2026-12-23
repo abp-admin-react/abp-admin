@@ -5,9 +5,6 @@ using Volo.Abp.EntityFrameworkCore.Modeling;
 
 namespace AbpAdmin.EntityFrameworkCore.Configs;
 
-/// <summary>
-/// GDPR 请求与信息实体映射（自 AbpAdminDbContext.OnModelCreating 拆出，模型零差异搬移）。
-/// </summary>
 public class GdprRequestConfig : IEntityTypeConfiguration<GdprRequest>
 {
     public void Configure(EntityTypeBuilder<GdprRequest> b)

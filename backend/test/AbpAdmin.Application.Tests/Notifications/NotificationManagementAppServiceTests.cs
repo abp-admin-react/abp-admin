@@ -15,10 +15,6 @@ using Xunit;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// 默认列表排除重试记录、重试端点创建指向原记录的新通知、
-/// 未失败不能重试。
-/// </summary>
 public abstract class NotificationManagementAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -43,7 +39,64 @@ public abstract class NotificationManagementAppServiceTests<TStartupModule> : Ab
         _userManager = GetRequiredService<IdentityUserManager>();
     }
 
-    /// <summary>造一条已失败的站内信记录，返回其 Id。</summary>
+    [Fact]
+    public async Task Ambiguous_audience_must_not_expand_to_all_or_allow_repeated_channels()
+    {
+        var batches = GetRequiredService<IRepository<NotificationBroadcast, Guid>>();
+        var before = await batches.GetCountAsync();
+        var target = Guid.NewGuid();
+        var preview = await Should.ThrowAsync<BusinessException>(() =>
+            _managementAppService.PreviewAudienceAsync(new() { TargetType = "All", TargetId = target }));
+        preview.Code.ShouldBe(AbpAdminDomainErrorCodes.Notifications.InvalidBroadcastTarget);
+        var invalid = await Should.ThrowAsync<BusinessException>(() => _managementAppService.BroadcastAsync(new()
+        {
+            TargetType = "All", TargetId = target, NotificationMethods = ["InApp"], Title = "通知", Body = "正文"
+        }));
+        invalid.Code.ShouldBe(AbpAdminDomainErrorCodes.Notifications.InvalidBroadcastTarget);
+        foreach (var channels in new[] { Array.Empty<string>(), ["InApp", "InApp"], ["InApp", "Unknown"] })
+        {
+            var result = await Should.ThrowAsync<BusinessException>(() => _managementAppService.SendToUsersAsync(new()
+            {
+                UserIds = [AdminUserId], NotificationMethods = [..channels], Title = "通知", Body = "正文"
+            }));
+            result.Code.ShouldBe(AbpAdminDomainErrorCodes.Notifications.InvalidBroadcastMethods);
+        }
+        (await batches.GetCountAsync()).ShouldBe(before);
+    }
+
+    [Fact]
+    public async Task Audience_preview_counts_distinct_current_tenant_accounts_without_broadcasting()
+    {
+        var batches = GetRequiredService<IRepository<NotificationBroadcast, Guid>>();
+        var before = await batches.GetCountAsync();
+        var preview = await _managementAppService.PreviewAudienceAsync(new()
+        {
+            TargetType = "Users",
+            UserIds = [AdminUserId, AdminUserId, Guid.NewGuid()]
+        });
+        preview.TenantId.ShouldBeNull();
+        preview.Count.ShouldBe(1);
+
+        foreach (var type in new[] { "Role", "OrganizationUnit" })
+        {
+            var empty = await _managementAppService.PreviewAudienceAsync(new() { TargetType = type, TargetId = Guid.NewGuid() });
+            empty.Count.ShouldBe(0);
+            await Should.ThrowAsync<BusinessException>(() =>
+                _managementAppService.PreviewAudienceAsync(new() { TargetType = type }));
+        }
+        await Should.ThrowAsync<BusinessException>(() =>
+            _managementAppService.PreviewAudienceAsync(new() { TargetType = "Unexpected" }));
+        var tenantId = Guid.NewGuid();
+        using (_currentTenant.Change(tenantId, "audience"))
+        {
+            var tenant = await _managementAppService.PreviewAudienceAsync(new() { TargetType = "All" });
+            tenant.TenantId.ShouldBe(tenantId);
+            tenant.TenantName.ShouldBe("audience");
+            tenant.Count.ShouldBe(0);
+        }
+        (await batches.GetCountAsync()).ShouldBe(before);
+    }
+
     private async Task<Guid> CreateFailedNotificationAsync()
     {
         var title = "ut-mgmt-" + Guid.NewGuid().ToString("N")[..8];
@@ -90,6 +143,65 @@ public abstract class NotificationManagementAppServiceTests<TStartupModule> : Ab
     }
 
     [Fact]
+    public async Task Retry_must_recheck_pending_and_successful_attempts_on_the_same_root()
+    {
+        var rootId = await CreateFailedNotificationAsync();
+        await WithUnitOfWorkAsync(() => _managementAppService.RetryAsync(rootId));
+        var failure = await Assert.ThrowsAsync<BusinessException>(() =>
+            WithUnitOfWorkAsync(() => _managementAppService.RetryAsync(rootId)));
+        failure.Code.ShouldBe(AbpAdminDomainErrorCodes.Notifications.OnlyFailedNotificationCanRetry);
+
+        var priorId = await WithUnitOfWorkAsync(async () =>
+        {
+            var pending = (await _notificationRepository.GetListAsync(n => n.RetryForNotificationId == rootId))
+                .ShouldHaveSingleItem();
+            pending.SetResult(_clock, false, "retry failed");
+            await _notificationRepository.UpdateAsync(pending);
+            return pending.Id;
+        });
+        await WithUnitOfWorkAsync(() => _managementAppService.RetryAsync(priorId));
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var latest = (await _notificationRepository.GetListAsync(n =>
+                n.RetryForNotificationId == rootId && n.Id != priorId)).ShouldHaveSingleItem();
+            latest.SetResult(_clock, true, null);
+            await _notificationRepository.UpdateAsync(latest);
+        });
+
+        foreach (var stale in new[] { rootId, priorId })
+        {
+            var result = await Assert.ThrowsAsync<BusinessException>(() =>
+                WithUnitOfWorkAsync(() => _managementAppService.RetryAsync(stale)));
+            result.Code.ShouldBe(AbpAdminDomainErrorCodes.Notifications.OnlyFailedNotificationCanRetry);
+        }
+        var detail = await WithUnitOfWorkAsync(() => _managementAppService.GetAsync(rootId));
+        detail.Attempts.Count.ShouldBe(3);
+        detail.FinalSuccess.ShouldBe(true);
+    }
+
+    [Fact]
+    public async Task Concurrent_retry_must_queue_only_one_attempt()
+    {
+        var rootId = await CreateFailedNotificationAsync();
+        async Task<string?> TryQueueAsync()
+        {
+            try
+            {
+                await WithUnitOfWorkAsync(() => _managementAppService.RetryAsync(rootId));
+                return null;
+            }
+            catch (BusinessException e) { return e.Code; }
+        }
+
+        var attempts = await Task.WhenAll(TryQueueAsync(), TryQueueAsync());
+        attempts.Count(code => code == null).ShouldBe(1);
+        attempts.Count(code => code == AbpAdminDomainErrorCodes.Notifications.OnlyFailedNotificationCanRetry)
+            .ShouldBe(1);
+        var detail = await WithUnitOfWorkAsync(() => _managementAppService.GetAsync(rootId));
+        detail.Attempts.Count.ShouldBe(2);
+    }
+
+    [Fact]
     public async Task RetryAsync_Should_Reject_NonFailed_Notification()
     {
         var title = "ut-pending-" + Guid.NewGuid().ToString("N")[..8];
@@ -108,7 +220,6 @@ public abstract class NotificationManagementAppServiceTests<TStartupModule> : Ab
                 .OrderByDescending(n => n.CreationTime)
                 .First().Id);
 
-        // Success == null（待发送）也不能重试——只有明确失败的可以
         await Assert.ThrowsAsync<BusinessException>(async () =>
             await WithUnitOfWorkAsync(async () => await _managementAppService.RetryAsync(pendingId)));
     }
@@ -130,12 +241,11 @@ public abstract class NotificationManagementAppServiceTests<TStartupModule> : Ab
                 NotificationMethod = InAppNotificationConsts.NotificationMethod
             }));
 
-        // 原始记录在，重试记录不在
         defaultList.Items.ShouldNotContain(x => x.Id == retryId);
         var original = defaultList.Items.FirstOrDefault(x => x.Id == originalId);
         original.ShouldNotBeNull();
         original.RetryCount.ShouldBe(1);
-        original.FinalSuccess.ShouldBeNull(); // 最后一次尝试是刚建的重试记录（未发送）
+        original.FinalSuccess.ShouldBeNull();
 
         var gridPage = await WithUnitOfWorkAsync(async () => await _managementAppService.QueryAsync(false, new Grids.GridQueryInput
         {
@@ -157,7 +267,7 @@ public abstract class NotificationManagementAppServiceTests<TStartupModule> : Ab
                 IncludeRetries = true
             }));
 
-        withRetries.Items.ShouldContain(x => x.Id == retryId);
+        withRetries.Items.ShouldContain(x => x.Id == retryId && x.RetryForNotificationId == originalId);
         withRetries.TotalCount.ShouldBe(defaultList.TotalCount + 1);
     }
 
@@ -180,7 +290,6 @@ public abstract class NotificationManagementAppServiceTests<TStartupModule> : Ab
     [Fact]
     public async Task SendToUsers_Host_Without_TenantId_Should_Reject_Tenant_User()
     {
-        // ABP：宿主 ambient 看不到租户用户 → EmptyUserIds（p35 裸发对照）
         var tenantId = Guid.NewGuid();
         Guid tenantUserId;
         using (_currentTenant.Change(tenantId))
@@ -210,7 +319,6 @@ public abstract class NotificationManagementAppServiceTests<TStartupModule> : Ab
     [Fact]
     public async Task SendToUsers_Host_With_TenantId_Should_Change_And_Deliver()
     {
-        // ABP 官网 CurrentTenant.Change：宿主显式 TenantId → 进租户再投递
         var tenantId = Guid.NewGuid();
         Guid tenantUserId;
         using (_currentTenant.Change(tenantId))

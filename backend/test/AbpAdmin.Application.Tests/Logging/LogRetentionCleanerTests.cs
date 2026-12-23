@@ -15,12 +15,6 @@ using Xunit;
 
 namespace AbpAdmin.Logging;
 
-/* 日志保留期清理契约测试（落库锚点见 EFCore.Tests 的 EfCore 版）：
- * 1) RetentionDays=0/缺省 → 一行不删（缺省安全：不出厂自动删日志）；
- * 2) 到期行删除、保留期内行保留，操作/审计两表独立口径，租户名下行一并清到；
- * 3) 行数 > BatchSize 时分批清空（循环推进正确、总数正确）；负 BatchSize 空转不炸。
- * 行与截止时间之间留 ≥1 天余量，避免时钟推进导致的边界抖动。
- */
 public abstract class LogRetentionCleanerTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -87,8 +81,6 @@ public abstract class LogRetentionCleanerTests<TStartupModule> : AbpAdminApplica
     [Fact]
     public async Task Expired_Tenant_Scoped_Rows_Are_Also_Deleted()
     {
-        // 全租户清理契约：两张表都是 IMultiTenant，ABP 过滤器在宿主侧只放行 TenantId IS NULL——
-        // 清理器必须经 IDataFilter 关闭过滤器，租户名下的过期日志才清得到（否则静默无限增长）。
         var now = _clock.Now;
         var tenantId = Guid.NewGuid();
         await InsertOperationLogAsync(now.AddDays(-91), tenantId);
@@ -108,7 +100,6 @@ public abstract class LogRetentionCleanerTests<TStartupModule> : AbpAdminApplica
     [Fact]
     public async Task Negative_BatchSize_Is_Idle_Not_Fatal()
     {
-        // 文档语义「≤0 空转不清理」对负值同样成立（负值不钳制会让 Take(-n) 翻译成非法 LIMIT）
         var now = _clock.Now;
         await InsertOperationLogAsync(now.AddDays(-91));
 
@@ -125,7 +116,6 @@ public abstract class LogRetentionCleanerTests<TStartupModule> : AbpAdminApplica
     [Fact]
     public async Task More_Audit_Rows_Than_BatchSize_Are_All_Removed()
     {
-        // 审计分支的分批循环单独驱动（IAuditLogRepository + DeleteManyAsync 组合与操作日志分支不同）
         var now = _clock.Now;
         for (var i = 0; i < 5; i++)
         {
@@ -164,15 +154,6 @@ public abstract class LogRetentionCleanerTests<TStartupModule> : AbpAdminApplica
             duration: 0,
             executionTime: executionTime)));
 
-    /// <summary>
-    /// AuditLog 构造函数是 25 参全量签名（含 impersonator 组），属性 set 不可访问，
-    /// 只能位置传参：id / applicationName / userId / userName / tenantId / tenantName /
-    /// executionTime / executionDuration / clientId / correlationId / clientIpAddress /
-    /// browserInfo / clientName / clientLanguage / cultureName / httpStatusCode /
-    /// impersonatorUserId / impersonatorUserName / impersonatorTenantId / impersonatorTenantName /
-    /// extraProperties / entityChanges / actions / comments / exceptions。
-    /// 本用例关心 ExecutionTime、ApplicationName 与 TenantId（清理谓词字段），其余全空。
-    /// </summary>
     private Task InsertAuditLogAsync(DateTime executionTime, Guid? tenantId = null)
         => WithUnitOfWorkAsync(() => _auditLogRepository.InsertAsync(new AuditLog(
             _guidGenerator.Create(),
@@ -188,7 +169,6 @@ public abstract class LogRetentionCleanerTests<TStartupModule> : AbpAdminApplica
             new List<AuditLogAction>(),
             null, null)));
 
-    /// <summary>includeTenantRows=true 时关闭多租户过滤器统计全部行（验证租户行确被删除）。</summary>
     private Task<int> CountOperationLogsAsync(bool includeTenantRows = false)
         => WithUnitOfWorkAsync(async () =>
         {

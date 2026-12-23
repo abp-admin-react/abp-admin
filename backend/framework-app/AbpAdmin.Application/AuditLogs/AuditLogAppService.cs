@@ -23,22 +23,14 @@ using Volo.Abp.Data;
 using Volo.Abp.Domain.Entities;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Users;
-using Volo.Abp.Validation;
 using Volo.Abp;
 
 namespace AbpAdmin.AuditLogs;
 
-/// <summary>
-/// 审计日志查询与「已处理」错误排障工作流（对标 ruoyi ApiErrorLog 标记已处理）。
-/// 处理状态存储在 AuditLog 行内扩展属性映射列（无侧表）：写经 SetProperty、
-/// 筛选/读经 <see cref="IAuditLogHandledColumnQueries"/>（EF 特有表达式收在 EF 层）；
-/// 错误口径唯一出处 <see cref="AuditLogQueryExtensions.IsErrorPredicate"/>，
-/// 列表/导出/错误率共用，防止口径分叉。
-/// </summary>
+/// <summary>查询审计日志和管理错误处理状态。</summary>
 [Authorize(AbpAdminPermissions.AuditLogs.Default)]
 public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
 {
-    /// <summary>Sorting 白名单：客户端自由文本进 Dynamic LINQ 前先校验（对齐 OperationLogAppService 先例）。</summary>
     private static readonly string[] SortableFields =
     [
         nameof(AuditLog.ExecutionTime),
@@ -47,7 +39,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         nameof(AuditLog.HttpStatusCode),
     ];
 
-    /// <summary>实体变更历史的排序白名单：GetEntityChangeListAsync 内部同样是 Dynamic LINQ OrderBy。</summary>
     private static readonly string[] EntityChangeSortableFields =
     [
         nameof(EntityChange.ChangeTime),
@@ -57,7 +48,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
     private readonly IAuditLogHandledColumnQueries _handledColumnQueries;
     private readonly IAuditLogEntityChangeQueries _entityChangeQueries;
     private readonly IIpLocationResolver _ipLocationResolver;
-    private readonly AuditLogExcelBuilder _auditLogExcelBuilder;
     private readonly IBackgroundJobManager _backgroundJobManager;
 
     public AuditLogAppService(
@@ -65,14 +55,12 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         IAuditLogHandledColumnQueries handledColumnQueries,
         IAuditLogEntityChangeQueries entityChangeQueries,
         IIpLocationResolver ipLocationResolver,
-        AuditLogExcelBuilder auditLogExcelBuilder,
         IBackgroundJobManager backgroundJobManager)
     {
         _auditLogRepository = auditLogRepository;
         _handledColumnQueries = handledColumnQueries;
         _entityChangeQueries = entityChangeQueries;
         _ipLocationResolver = ipLocationResolver;
-        _auditLogExcelBuilder = auditLogExcelBuilder;
         _backgroundJobManager = backgroundJobManager;
     }
 
@@ -122,16 +110,12 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
 
     public virtual async Task<PagedResultDto<AuditLogDto>> GetListAsync(GetAuditLogListInput input)
     {
-        // Sorting 白名单对两个分支一体生效：普通分支的 input.Sorting 经 GetListByInputAsync
-        // 同样进 ABP 仓储的 Dynamic LINQ OrderBy，只校验「未处理错误」分支等于留了一半旁路。
-        ValidateSorting(input.Sorting);
+        ValidateSorting(input.Sorting, SortableFields);
 
         List<AuditLog> items;
         long count;
         if (input.UnhandledErrorOnly == true)
         {
-            // 「仅未处理错误」工作流视图：错误口径与导出/错误率统计共用 IsErrorPredicate()，
-            // 未处理 = HandledAt 映射列 IS NULL（单表条件，经 IAuditLogHandledColumnQueries 注入）。
             var repository = LazyServiceProvider.LazyGetRequiredService<IRepository<AuditLog, Guid>>();
             var queryable = (await repository.GetQueryableAsync())
                 .ApplyUnhandledErrorFilters(input, _handledColumnQueries);
@@ -156,7 +140,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
     {
         await AttachHandledStatesAsync(dtos);
 
-        // IP 归属地按当页去重解析（内部走缓存），不在查询里 join
         var locationMap = await _ipLocationResolver.ResolveManyAsync(dtos.Select(x => x.ClientIpAddress));
         foreach (var dto in dtos)
         {
@@ -169,9 +152,7 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         return new PagedResultDto<AuditLogDto>(count, dtos);
     }
 
-    /// <summary>
-    /// 单条日志详情：含动作/实体变更明细、处理状态（列投影）与 IP 归属地。
-    /// </summary>
+    /// <summary>查询单条审计日志、操作及实体变更明细、处理状态和 IP 归属地。</summary>
     public virtual async Task<AuditLogDto> GetAsync(Guid id)
     {
         var log = await _auditLogRepository.GetAsync(id, includeDetails: true);
@@ -186,21 +167,11 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         return dto;
     }
 
-    /// <summary>
-    /// 标记审计日志为已处理（对标 ruoyi ApiErrorLog 的标记已处理）。幂等 upsert：
-    /// 重复标记刷新处理人/时间/备注（同值覆盖，last-write-wins）。普通日志也允许标记。
-    /// 状态写在 AuditLog 行内的 HandledAt/HandledByUserId/HandledByName/HandledNote
-    /// 扩展属性映射列上（AbpAdminEfCoreEntityExtensionMappings）。
-    /// 并发语义：AggregateRoot 自带 ConcurrencyStamp（乐观并发），多管理员真正同时标记
-    /// 时后写者会撞 409（AbpDbConcurrencyException）——本操作是纯覆盖、无丢失更新风险，
-    /// 故就地重试取最新值再写（见 RetryOnConcurrency），把 last-write-wins 真正落到实处，
-    /// 不必再像侧表时代那样靠分布式锁串行化。
-    /// </summary>
+    /// <summary>标记审计日志为已处理。重复标记以最后一次写入的处理人、时间和备注为准。</summary>
     [Authorize(AbpAdminPermissions.AuditLogs.HandleErrors)]
     [OperationLog("审计日志", "标记已处理", BizNo = "{{id}}", Success = "标记审计日志 {{id}} 为已处理")]
     public virtual async Task MarkHandledAsync(Guid id, MarkAuditLogHandledInput input)
     {
-        // 直接经服务调用的入参不走 DTO 注解校验，与原实体 Check.Length 同强度兜底
         Check.Length(input?.Note, nameof(input.Note), AuditLogHandleConsts.MaxNoteLength);
         Check.Length(CurrentUser.UserName, nameof(CurrentUser.UserName), AuditLogHandleConsts.MaxHandledByNameLength);
 
@@ -215,12 +186,11 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         });
     }
 
-    /// <summary>取消已处理标记；未标记或日志不存在时静默成功（前端按钮幂等）。并发重试语义同标记。</summary>
+    /// <summary>取消处理标记。记录不存在或尚未标记时也视为成功。</summary>
     [Authorize(AbpAdminPermissions.AuditLogs.HandleErrors)]
     [OperationLog("审计日志", "取消已处理", BizNo = "{{id}}", Success = "取消了审计日志 {{id}} 的已处理标记")]
     public virtual async Task UnmarkHandledAsync(Guid id)
     {
-        // 未标记：静默成功（前端按钮幂等），不发无谓 UPDATE
         var log = await _auditLogRepository.FindAsync(id);
         if (log == null
             || log.GetProperty<DateTime?>(AuditLogHandleConsts.HandledAtPropertyName) == null)
@@ -239,14 +209,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         });
     }
 
-    /// <summary>
-    /// 乐观并发重试：撞 ConcurrencyStamp（409 来源）就开**独立 UoW** 重取最新实体再执行，
-    /// 最多 3 次。必须 requiresNew——并发冲突后当前 UoW 的 DbContext 已被失败的
-    /// 变更跟踪器污染（SaveChanges 会重放同一条过期更新，重试永远再撞），
-    /// 只有新 UoW 的新 DbContext 才能拿到真正最新值。
-    /// 仅适用于「整行覆盖、无读改写逻辑依赖」的幂等写（标记/取消正是）；
-    /// 重试耗尽仍冲突则上抛，走 ABP 统一异常管道（409），不掩盖真实并发热点。
-    /// </summary>
     private async Task RetryOnConcurrency(Func<Task> action)
     {
         const int maxAttempts = 3;
@@ -266,17 +228,10 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
             }
             catch (AbpDbConcurrencyException) when (attempt < maxAttempts)
             {
-                // action 内部已重取实体；这里只吞掉可重试的并发冲突
             }
         }
     }
 
-    /// <summary>
-    /// 按当页 DTO 批量附加处理状态（防 N+1：一次列投影查询）。
-    /// 读走 <see cref="IAuditLogHandledColumnQueries.GetStatesAsync"/> 的影子列投影——
-    /// 不能用 GetProperty：模块仓储 GetListAsync 是 AsNoTracking，映射列的 track 回填
-    /// 不发生（详情 GetAsync 虽是 tracking，统一走同一读路径避免两套口径）。
-    /// </summary>
     private async Task AttachHandledStatesAsync(List<AuditLogDto> dtos)
     {
         if (dtos.Count == 0)
@@ -298,17 +253,11 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         }
     }
 
-    /// <summary>
-    /// 异步导出审计日志。转后台作业，完成后发邮件通知。
-    /// 同步导出请走 Controller 的 GET /api/app/audit-log/export。
-    /// ABP 动态 API 路由：POST /api/app/audit-log/enqueue-export
-    /// 操作限流 - 按当前用户 1 天 10 次（租户隔离）
-    /// </summary>
+    /// <summary>后台导出审计日志，完成后发送邮件通知。</summary>
     [Authorize(AbpAdminPermissions.AuditLogs.Export)]
     [OperationRateLimiting(OperationRateLimitingPolicyNames.AuditLogExport)]
     public virtual async Task<AuditLogExportResultDto> EnqueueExportAsync(GetAuditLogListInput input)
     {
-        // 入队失败直接上抛：ABP 异常处理管道已有统一日志，这里再 catch-log-rethrow 只会重复记一遍
         await _backgroundJobManager.EnqueueAsync(
             new AuditLogExportJobArgs
             {
@@ -328,12 +277,7 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
     {
         await CheckChangeHistoryPermissionAsync(input.EntityTypeFullName);
 
-        // 变更历史的 Sorting 同样直达 Dynamic LINQ，须过白名单（null/空白合法，走默认 ChangeTime DESC）
-        if (!SortingWhitelist.IsValid(input.Sorting, EntityChangeSortableFields))
-        {
-            throw new AbpValidationException(
-                L["AbpAdmin:InvalidSorting", input.Sorting ?? string.Empty]);
-        }
+        ValidateSorting(input.Sorting, EntityChangeSortableFields);
 
         var count = await _auditLogRepository.GetEntityChangeCountAsync(
             entityId: input.EntityId,
@@ -347,12 +291,7 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
             entityTypeFullName: input.EntityTypeFullName,
             includeDetails: true);
 
-        // 取用户名：只按当页 items 涉及的 AuditLogId 批量取（热点实体可能有上千条变更，
-        // 之前的做法会把该实体全部变更拉回来，只为给当页 10 条填 UserName）
         var auditLogIds = items.Select(x => x.AuditLogId).Distinct().ToList();
-        // 显式声明 Dictionary<Guid, string?>（含值选择器的 (string?) 转换）消除 CS8619：
-        // ABP 10.6 的 AuditLog.UserName 声明为不可空 string（匿名请求运行时可为 null），
-        // 三元两臂会分别推断出 Dictionary<Guid,string?> 与 Dictionary<Guid,string>，空异性不一致
         Dictionary<Guid, string?> usernameMap = auditLogIds.Count == 0
             ? new()
             : (await _auditLogRepository.GetListAsync(x => auditLogIds.Contains(x.Id)))
@@ -367,38 +306,17 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
             EntityTypeFullName = x.EntityTypeFullName,
             EntityId = x.EntityId,
             UserName = usernameMap.GetValueOrDefault(x.AuditLogId),
-            PropertyChanges = x.PropertyChanges.Select(p => new EntityPropertyChangeDto
-            {
-                PropertyName = p.PropertyName,
-                OriginalValue = p.OriginalValue,
-                NewValue = p.NewValue
-            }).ToList()
+            PropertyChanges = MapPropertyChanges(x)
         }).ToList();
 
         return new PagedResultDto<EntityChangeHistoryDto>(count, dtos);
     }
 
-    /// <summary>
-    /// 按一条实体变更记录回滚实体属性（把 OriginalValue 写回实体，借鉴 abp-next-admin EntityRestoreAppService）。
-    /// 实现要点：
-    /// 1) OriginalValue 由 ABP EntityHistoryHelper 以 JSON 序列化落库（含 null → "null"），反序列化按属性真实类型走
-    ///    System.Text.Json，失败再按 InvariantCulture 显式转换兜底（历史手工造数）；
-    /// 2) 实体类型双重收口：必须落在 <see cref="AuditLoggingEntityTypes.ChangeHistoryEnabled"/> 白名单内
-    ///    （AddAllEntities 审计面是全库，回滚写权不允许外溢到任意 Guid 实体），再按存储 FullName 反解且仅放行
-    ///    IEntity&lt;Guid&gt;；
-    /// 3) 敏感防护：脱敏黑名单属性（PasswordHash/SecurityStamp/Payload/ClientSecret…）与任何
-    ///    "[REDACTED]" 掩码值一律跳过——脱敏发生在落库前，掩码回流等于把字面量写进凭据字段；
-    /// 4) 无任何属性被还原即抛错不落库——绝不留下"半回滚"状态；无法还原的属性（影子属性/敏感/掩码/不可写）
-    ///    单独跳过并在结果中说明，不阻断整体；
-    /// 5) 回滚本身也是一次受审计的变更（EntityHistory 全实体记录），因此可以继续回滚本次回滚（前滚）。
-    /// </summary>
+    /// <summary>用修改记录中的原值恢复白名单实体。跳过敏感、不可写或无法还原的属性，全部跳过时拒绝保存。</summary>
     [Authorize(AbpAdminPermissions.AuditLogs.Restore)]
     [OperationLog("审计日志", "回滚实体变更", BizNo = "{{input.entityId}}", Success = "回滚了 {{input.entityChangeId}}")]
     public virtual async Task<EntityRestoreResultDto> RestoreEntityChangeAsync(RestoreEntityChangeInput input)
     {
-        // 回滚写权收敛到白名单实体：AddAllEntities 的审计面是全库，若无此门，
-        // Restore 权限持有者可对任意 Guid 实体的任意可写属性做历史还原。
-        // 只依赖 input（无需先查变更记录），白名单外的类型名在最前面就拒绝
         if (!AuditLoggingEntityTypes.ChangeHistoryEnabled.Contains(input.EntityTypeFullName))
         {
             throw new UserFriendlyException(
@@ -411,7 +329,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
                 L["AbpAdmin:EntityChangeNotFound", input.EntityChangeId],
                 code: AbpAdminDomainErrorCodes.EntityChange.NotFound);
 
-        // 变更记录必须属于声明的实体，防止拿 A 实体的变更去恢复 B 实体
         if (change.EntityId != input.EntityId || change.EntityTypeFullName != input.EntityTypeFullName)
         {
             throw new UserFriendlyException(
@@ -421,8 +338,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
 
         if (change.ChangeType != EntityChangeType.Updated)
         {
-            // Created 的回滚=删除实体（危险且需级联策略），Deleted 的回滚=重建实体（同 Id 需处理关联数据），
-            // 两者的业务策略远超"属性还原"的范畴，一期明确不支持
             throw new UserFriendlyException(
                 L["AbpAdmin:EntityRestoreOnlyUpdated"],
                 code: AbpAdminDomainErrorCodes.EntityRestore.OnlyUpdated);
@@ -461,10 +376,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         };
     }
 
-    /// <summary>
-    /// 实体类型按 FullName 反解的缓存（只缓存命中；解析失败不缓存——避免动态加载程序集等
-    /// 场景下把一次失败的解析固化到重启）。
-    /// </summary>
     private static readonly ConcurrentDictionary<string, Type> EntityTypeCache = new();
 
     private static Type? ResolveEntityType(string typeFullName)
@@ -474,8 +385,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
             return cached;
         }
 
-        // 审计落库的类型全名可能被 AuditLogEntityTypeFullNameConverter 改写（泛型→C# 风格），
-        // 常规聚合是非泛型类型，FullName 原样存储；这里按"先精确、再扫描"解析
         var resolved = Type.GetType(typeFullName, throwOnError: false, ignoreCase: false);
         if (resolved == null)
         {
@@ -508,9 +417,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
 
     private async Task<RestoreOutcome> ApplyRestoreAsync(Type entityType, Guid entityId, List<EntityPropertyChange> propertyChanges)
     {
-        // 反射构造 closed generic 的私有实现；TEntity 约束 IEntity<Guid> 已在入口校验。
-        // 必须从声明类型取 MethodInfo：运行期 this 是 Castle 代理子类，private 方法不被继承，
-        // GetType().GetMethod 会拿到 null（运行期 NRE，测试直连实现时暴露不出来）
         var applyMethod = typeof(AuditLogAppService)
             .GetMethod(nameof(ApplyRestoreCoreAsync), BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("ApplyRestoreCoreAsync reflection lookup failed");
@@ -523,19 +429,15 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         where TEntity : class, IEntity<Guid>
     {
         IRepository<TEntity, Guid> repository;
-        var entity = default(TEntity);
+        TEntity entity;
         try
         {
-            // 类型通过反解门≠一定注册在当前 DbContext：第三方模块程序集里的同FullName类型会在这里
-            // 以 AbpException 出局，转成业务错（400 语义）而非 500
             repository = LazyServiceProvider.LazyGetRequiredService<IRepository<TEntity, Guid>>();
             entity = await repository.FindAsync(entityId)
                 ?? throw new UserFriendlyException(
                     L["AbpAdmin:EntityRestoreEntityNotFound", entityId],
                     code: AbpAdminDomainErrorCodes.EntityRestore.EntityNotFound);
         }
-        // DataException 是 DbUpdateException 的基类——Application 层刻意不引 EF Core，
-        // 用 provider 无关基类型接住存储层失败（唯一索引/并发冲突）
         catch (Exception ex) when (ex is not UserFriendlyException
             && (ex is AbpException || ex is System.Data.DataException))
         {
@@ -550,22 +452,18 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
 
         foreach (var propertyChange in propertyChanges)
         {
-            // 并发戳由 EF 并发令牌机制管理，回滚它反而制造伪冲突
             if (propertyChange.PropertyName == nameof(IHasConcurrencyStamp.ConcurrencyStamp))
             {
                 skipped.Add((propertyChange.PropertyName, L["AbpAdmin:EntityRestoreSkippedConcurrencyStamp"].Value));
                 continue;
             }
 
-            // 脱敏黑名单属性：掩码/被抹掉的凭据字段绝不允许回写（RedactedMarker 常量与写入侧脱敏同源）
             if (SensitiveEntityProperties.Names.Contains(propertyChange.PropertyName))
             {
                 skipped.Add((propertyChange.PropertyName, L["AbpAdmin:EntityRestoreSkippedSensitive"].Value));
                 continue;
             }
 
-            // 实体类型上的属性才是权威（PropertyTypeFullName 可能被审计转换器改写）；
-            // 沿继承链找，兼容 protected setter
             var property = FindProperty(typeof(TEntity), propertyChange.PropertyName);
             if (property == null)
             {
@@ -579,8 +477,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
                 continue;
             }
 
-            // object/开放字典类属性：JSON 反序列化会产出 EF 无法映射的 JsonElement，
-            // 直到 SaveChanges 才炸——提前跳过，不阻断整体
             if (IsObjectTypedProperty(property.PropertyType))
             {
                 skipped.Add((propertyChange.PropertyName, L["AbpAdmin:EntityRestoreSkippedObjectValue"].Value));
@@ -599,7 +495,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
 
         if (restored.Count == 0)
         {
-            // 无任何属性被还原就不落库，避免制造一条"空变更"审计记录
             throw new UserFriendlyException(
                 L["AbpAdmin:EntityRestoreNothingToRestore"],
                 code: AbpAdminDomainErrorCodes.EntityRestore.NothingToRestore);
@@ -611,8 +506,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         }
         catch (System.Data.DataException ex)
         {
-            // 唯一索引/并发冲突等存储层失败 → 业务错语义（整体 UoW 回滚，无半写）
-            // （DataException 覆盖 DbUpdateException，保持 Application 层不依赖 EF Core）
             throw new UserFriendlyException(
                 L["AbpAdmin:EntityRestoreUpdateFailed", ex.Message],
                 code: AbpAdminDomainErrorCodes.EntityRestore.UpdateFailed,
@@ -622,7 +515,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         return new RestoreOutcome(restored, skipped);
     }
 
-    /// <summary>object/开放字典类型属性判定：JSON 反序列化对它们产出 JsonElement，EF 无法映射。</summary>
     private static bool IsObjectTypedProperty(Type propertyType)
     {
         if (propertyType == typeof(object))
@@ -657,13 +549,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         return null;
     }
 
-    /// <summary>
-    /// 把落库的 JSON 字符串还原为属性值。ABP EntityHistoryHelper 用 IJsonSerializer 序列化属性值，
-    /// 故首选 System.Text.Json 直接反序列化；失败（历史手工数据/被截断的字符串）再按
-    /// InvariantCulture 显式转换兜底。截断值（MaxValueLength 之后带省略标记）无法完整还原，
-    /// 会以转换失败被跳过并说明，不会静默写入残缺数据。
-    /// 调用方已先行跳过敏感属性；此处再兜一道掩码值判断（防未来黑名单漏项时掩码经裸值路径回流）。
-    /// </summary>
     private bool TryConvertOriginalValue(string? storedValue, Type targetType, out object? value, out string? reason)
     {
         value = null;
@@ -671,7 +556,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
 
         if (storedValue is null || storedValue == "null")
         {
-            // 落库 null：引用类型/可空值类型恢复为 null；非可空值类型无法表达
             if (targetType.IsValueType && Nullable.GetUnderlyingType(targetType) == null)
             {
                 reason = L["AbpAdmin:EntityRestoreNullToNonNullable", targetType.Name].Value;
@@ -679,7 +563,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
             return reason is null;
         }
 
-        // 掩码兜底：脱敏后的值已是固定标记而非真实数据，任何属性还原它都是破坏
         if (storedValue == SensitiveEntityProperties.RedactedMarker)
         {
             reason = L["AbpAdmin:EntityRestoreSkippedRedacted"].Value;
@@ -691,13 +574,8 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
             value = JsonSerializer.Deserialize(storedValue, targetType);
             return true;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or NotSupportedException)
         {
-            // 继续走显式转换兜底
-        }
-        catch (NotSupportedException)
-        {
-            // 继续走显式转换兜底
         }
 
         var underlyingType = Nullable.GetUnderlyingType(targetType) ?? targetType;
@@ -717,8 +595,6 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
 
             if (underlyingType == typeof(string))
             {
-                // 字符串兜底：接受未带 JSON 引号的裸值；被截断的 JSON 会落到这里并还原为残缺文本，
-                // 这是唯一无法通过转换探测的损失场景（截断发生在落库侧，值已不可得）
                 value = storedValue;
                 return true;
             }
@@ -733,23 +609,22 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         }
     }
 
-    /// <summary>
-    /// 平均执行时长统计。聚合在数据库侧完成（IRepository&lt;AuditLog, Guid&gt;.GetQueryableAsync + GroupBy）。
-    /// </summary>
-    public virtual async Task<List<AuditLogAverageDurationDto>> GetAverageExecutionDurationPerDayAsync(
-        GetAuditLogStatisticsInput input)
+    private async Task<IQueryable<AuditLog>> GetStatisticsQueryAsync(GetAuditLogStatisticsInput input)
     {
-        // ExecutionTime 由 ABP IClock 写入（默认本地时区），统计窗口必须用同一时钟，
-        // 用 DateTime.UtcNow 会在 UTC+X 部署上把最近一天的新日志截掉、日分桶错位。
         var startTime = input.StartTime ?? Clock.Now.AddDays(-7);
         var endTime = input.EndTime ?? Clock.Now;
 
         var repository = LazyServiceProvider.LazyGetRequiredService<IRepository<AuditLog, Guid>>();
         var queryable = await repository.GetQueryableAsync();
+        return queryable.Where(x => x.ExecutionTime >= startTime && x.ExecutionTime <= endTime);
+    }
 
-        // AsyncExecuter 走 ToListAsync，不在 async Action 里阻塞线程池线程（与 GetListAsync 风格一致）
+    /// <summary>统计审计日志的平均执行时长。</summary>
+    public virtual async Task<List<AuditLogAverageDurationDto>> GetAverageExecutionDurationPerDayAsync(
+        GetAuditLogStatisticsInput input)
+    {
+        var queryable = await GetStatisticsQueryAsync(input);
         return await AsyncExecuter.ToListAsync(queryable
-            .Where(x => x.ExecutionTime >= startTime && x.ExecutionTime <= endTime)
             .GroupBy(x => x.ExecutionTime.Date)
             .Select(g => new AuditLogAverageDurationDto
             {
@@ -759,23 +634,11 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
             .OrderBy(x => x.Date));
     }
 
-    /// <summary>
-    /// 错误率统计。错误口径唯一出处：AuditLogQueryExtensions.IsErrorPredicate()
-    /// （与「仅未处理错误」列表/导出共用）。总量/错误量按两次 GroupBy 查询后在内存合并——
-    /// 换取谓词共享，避免同一段判断在两处维护漂移。
-    /// </summary>
+    /// <summary>统计错误率。HTTP 状态码不低于 400 或存在异常时计为错误。</summary>
     public virtual async Task<AuditLogErrorRateDto> GetErrorRateAsync(
         GetAuditLogStatisticsInput input)
     {
-        // 同上：与 ExecutionTime 的写入时钟保持一致（IClock，默认本地时区）
-        var startTime = input.StartTime ?? Clock.Now.AddDays(-7);
-        var endTime = input.EndTime ?? Clock.Now;
-
-        var repository = LazyServiceProvider.LazyGetRequiredService<IRepository<AuditLog, Guid>>();
-        var queryable = await repository.GetQueryableAsync();
-
-        var baseQuery = queryable
-            .Where(x => x.ExecutionTime >= startTime && x.ExecutionTime <= endTime);
+        var baseQuery = await GetStatisticsQueryAsync(input);
 
         var totalPerDay = await AsyncExecuter.ToListAsync(
             baseQuery
@@ -820,20 +683,13 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
         };
     }
 
-    /// <summary>
-    /// Sorting 是客户端自由文本且直接进 Dynamic LINQ OrderBy（未处理错误视图分支）：
-    /// 白名单外输入（注入载荷或拼错字段）前置转成校验错（AbpValidationException → 400）。
-    /// </summary>
-    private void ValidateSorting(string? sorting)
-    {
-        if (SortingWhitelist.IsValid(sorting, SortableFields))
+    private static List<EntityPropertyChangeDto> MapPropertyChanges(EntityChange change) =>
+        change.PropertyChanges.Select(p => new EntityPropertyChangeDto
         {
-            return;
-        }
-
-        throw new AbpValidationException(
-            L["AbpAdmin:InvalidSorting", sorting ?? string.Empty]);
-    }
+            PropertyName = p.PropertyName,
+            OriginalValue = p.OriginalValue,
+            NewValue = p.NewValue
+        }).ToList();
 
     private static AuditLogDto Map(AuditLog log, bool includeDetails = false)
     {
@@ -867,12 +723,7 @@ public class AuditLogAppService : AbpAdminAppService, IAuditLogAppService
                 EntityTypeFullName = x.EntityTypeFullName,
                 EntityId = x.EntityId,
                 ChangeType = (byte)x.ChangeType,
-                PropertyChanges = x.PropertyChanges.Select(p => new EntityPropertyChangeDto
-                {
-                    PropertyName = p.PropertyName,
-                    OriginalValue = p.OriginalValue,
-                    NewValue = p.NewValue
-                }).ToList()
+                PropertyChanges = MapPropertyChanges(x)
             }).ToList();
         }
 

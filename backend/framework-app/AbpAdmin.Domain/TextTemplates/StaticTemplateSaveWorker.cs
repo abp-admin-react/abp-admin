@@ -5,23 +5,16 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Volo.Abp.DependencyInjection;
 using Volo.Abp.Domain.Repositories;
-using Volo.Abp.MultiTenancy;
 using Volo.Abp.TextTemplating;
 using Volo.Abp.Uow;
 
 namespace AbpAdmin.TextTemplates;
 
-/// <summary>
-/// 将静态模板定义同步到数据库作为基线。
-/// 只插入缺失的记录，不覆盖已有的用户修改。
-/// 在 HttpApi.Host 启动时执行一次，DbMigrator 不执行。
-/// </summary>
 public class StaticTemplateSaveWorker : ITransientDependency
 {
     private readonly ITemplateDefinitionManager _templateDefinitionManager;
     private readonly ITemplateContentProvider _templateContentProvider;
     private readonly IRepository<TextTemplateContent, Guid> _contentRepository;
-    private readonly ICurrentTenant _currentTenant;
     private readonly IOptions<AbpAdminTextTemplateOptions> _options;
     private readonly ILogger<StaticTemplateSaveWorker> _logger;
 
@@ -29,14 +22,12 @@ public class StaticTemplateSaveWorker : ITransientDependency
         ITemplateDefinitionManager templateDefinitionManager,
         ITemplateContentProvider templateContentProvider,
         IRepository<TextTemplateContent, Guid> contentRepository,
-        ICurrentTenant currentTenant,
         IOptions<AbpAdminTextTemplateOptions> options,
         ILogger<StaticTemplateSaveWorker> logger)
     {
         _templateDefinitionManager = templateDefinitionManager;
         _templateContentProvider = templateContentProvider;
         _contentRepository = contentRepository;
-        _currentTenant = currentTenant;
         _options = options;
         _logger = logger;
     }
@@ -57,13 +48,11 @@ public class StaticTemplateSaveWorker : ITransientDependency
 
         foreach (var definition in definitions)
         {
-            // 跳过布局模板，布局模板不存储内容
             if (definition.IsLayout)
             {
                 continue;
             }
 
-            // 检查是否已存在（host 级别，TenantId 为 null）
             var exists = await _contentRepository.AnyAsync(x =>
                 x.TenantId == null &&
                 x.Name == definition.Name &&
@@ -74,7 +63,6 @@ public class StaticTemplateSaveWorker : ITransientDependency
                 continue;
             }
 
-            // 获取静态内容
             string? content;
             try
             {
@@ -94,7 +82,7 @@ public class StaticTemplateSaveWorker : ITransientDependency
 
             var entity = new TextTemplateContent(
                 Guid.NewGuid(),
-                tenantId: null, // host 级别基线
+                tenantId: null,
                 name: definition.Name,
                 content: content,
                 cultureName: null);

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using EasyAbp.NotificationService.NotificationInfos;
@@ -13,11 +12,7 @@ using Volo.Abp.Users;
 
 namespace AbpAdmin.Notifications;
 
-/// <summary>
-/// 用户侧"我的通知"。只标 [Authorize]，不要任何具体权限；
-/// 查询强制 Where(UserId == CurrentUser.GetId())，是整个端点的安全边界。
-/// 只返回站内信（InApp）——用户不需要在"我的通知"里看到"系统给你发了一条短信"。
-/// </summary>
+/// <summary>登录用户仅可查看和管理自己的通知。</summary>
 [Authorize]
 public class MyNotificationAppService : ApplicationService, IMyNotificationAppService
 {
@@ -82,7 +77,6 @@ public class MyNotificationAppService : ApplicationService, IMyNotificationAppSe
     public virtual async Task MarkAllAsReadAsync()
     {
         var user = await _userRepository.GetAsync(CurrentUser.GetId());
-        // 存 Ticks 而不是日期字符串（原因见 UserNotificationConsts 注释）
         user.SetProperty(UserNotificationConsts.LastReadTimePropertyName, Clock.Now.Ticks);
         await _userRepository.UpdateAsync(user);
     }

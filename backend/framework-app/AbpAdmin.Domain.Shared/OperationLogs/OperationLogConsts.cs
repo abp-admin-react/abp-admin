@@ -1,6 +1,5 @@
 namespace AbpAdmin.OperationLogs;
 
-/// <summary>操作日志实体/DTO 字段长度约束。</summary>
 public static class OperationLogConsts
 {
     public const int MaxTypeLength = 64;
@@ -15,6 +14,5 @@ public static class OperationLogConsts
     public const int MaxUserAgentLength = 512;
     public const int MaxUserNameLength = 64;
 
-    /// <summary>ABP 生成的 CorrelationId 为 32 位 Guid("N")；透传外部 X-Correlation-Id 头时可能更长，统一截断。</summary>
     public const int MaxCorrelationIdLength = 64;
 }

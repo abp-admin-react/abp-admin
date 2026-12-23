@@ -5,15 +5,10 @@ using Volo.Abp.Settings;
 
 namespace AbpAdmin.Settings;
 
-/// <summary>
-/// Audit 域设置（Group1 = Audit）。原 AbpAdminSettingDefinitionProvider 按域拆分之一，
-/// 设置名与行为完全不变。
-/// </summary>
 public class AuditSettingDefinitionProvider : SettingDefinitionProvider
 {
     public override void Define(ISettingDefinitionContext context)
     {
-        // 审计日志过期清理
         context.Add(
             new SettingDefinition(
                 AbpAdminSettings.Audit.ExpiredItemDeletionEnabled,

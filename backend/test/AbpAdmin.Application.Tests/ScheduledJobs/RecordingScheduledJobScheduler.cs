@@ -6,12 +6,6 @@ using System.Threading.Tasks;
 
 namespace AbpAdmin.ScheduledJobs;
 
-/// <summary>
-/// IScheduledJobScheduler 的录制型替身（测试用）。
-/// 真实实现依赖 Quartz 的 IScheduler（测试环境没有 AbpQuartzModule），
-/// 且默认的 DefaultDynamicBackgroundWorkerManager 收到 cron 会直接抛 AbpException，
-/// 所以 AppService 测试用它断言「AppService 是否按预期调了调度器」。
-/// </summary>
 public class RecordingScheduledJobScheduler : IScheduledJobScheduler
 {
     public ConcurrentQueue<(string Action, Guid JobId, string? Cron)> Calls { get; } = new();

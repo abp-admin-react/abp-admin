@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using AbpAdmin.OperationLogs;
 using Shouldly;
 using Xunit;
 
@@ -139,8 +138,6 @@ public class OperationLogTemplatesTests
     [Fact]
     public async Task Scope_Variables_Are_Visible_Across_Await_Boundary()
     {
-        // 复刻 filter 场景：filter Begin → (await) 服务体内 Set → (await) 回到 filter 渲染。
-        // 若 Set 被改成整体替换 Current.Value（AsyncLocal 值替换不反向传播），本测试会失败。
         try
         {
             OperationLogScope.Begin();
@@ -196,7 +193,6 @@ public class OperationLogTemplatesTests
     [Fact]
     public async Task Unknown_Function_Token_Keeps_Raw_Token()
     {
-        // 未注册的函数名按普通路径解析：解析不到 → 原样保留（模板拼写错误可见）
         (await OperationLogTemplates.RenderAsync("{{ghost(id)}}", Args(("id", Guid.Empty)), new Dictionary<string, IOperationLogParseFunction>()))
             .ShouldBe("{{ghost(id)}}");
     }
@@ -219,7 +215,6 @@ public class OperationLogTemplatesTests
     [Fact]
     public async Task Function_Token_Should_Not_Steal_Diff_Token()
     {
-        // _diff 也是「名字(参数)」形状：未注册为解析函数，必须仍走差异分支
         var functions = new Dictionary<string, IOperationLogParseFunction>(StringComparer.OrdinalIgnoreCase)
         {
             ["user"] = new StubParseFunction("user", "zhangsan"),
@@ -230,7 +225,6 @@ public class OperationLogTemplatesTests
     }
 }
 
-// 日志机制的独立 DTO 夹具，避免通用日志测试依赖可移除的业务模块。
 internal sealed class OperationLogSampleInput
 {
     [OperationLogField("名称")]
