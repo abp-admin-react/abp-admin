@@ -16,12 +16,6 @@ namespace AbpAdmin.OpenIddict;
 [Authorize(AbpAdminPermissions.OpenIddict.Scopes.Default)]
 public class OpenIddictScopeAppService : AbpAdminAppService, IOpenIddictScopeAppService
 {
-    /// <summary>
-    /// 内置 scope 共 5 个，不是数据库记录。已核实 OpenIddict.Abstractions 7.7.0：
-    /// OpenIddictConstants.Scopes 顶层类含 Address/Email/Phone/Profile/Roles
-    /// （Roles="roles" 在该版本已存在，无需手写字面量；另外还有 OpenId/OfflineAccess，
-    /// 按任务规格不列入内置清单）。
-    /// </summary>
     private static readonly string[] BuiltInScopeNames =
     {
         OpenIddictConstants.Scopes.Address,
@@ -60,11 +54,9 @@ public class OpenIddictScopeAppService : AbpAdminAppService, IOpenIddictScopeApp
         return new PagedResultDto<OpenIddictScopeDto>(count, items.Select(Map).ToList());
     }
 
-    /// <summary>托管 scope（数据库记录）+ 5 个内置 scope（IsBuiltIn=true，不在 OpenIddictScopes 表）。</summary>
+    /// <summary>列出数据库中的授权范围和内置范围，内置范围不可编辑。</summary>
     public virtual async Task<ListResultDto<OpenIddictScopeLookupDto>> GetAllAsync()
     {
-        // 恢复按 Name 排序：带 sorting 的 GetListAsync 重载在 SQL 侧排序，
-        // scope 下拉列表顺序稳定，不再退化为物理存储顺序
         var items = await _scopeRepository.GetListAsync(
             sorting: nameof(OpenIddictScope.Name),
             skipCount: 0,
@@ -81,7 +73,6 @@ public class OpenIddictScopeAppService : AbpAdminAppService, IOpenIddictScopeApp
 
         foreach (var name in BuiltInScopeNames)
         {
-            // 历史遗留数据里可能已有同名托管记录，避免列表出现重复项
             if (result.All(x => !string.Equals(x.Name, name, StringComparison.Ordinal)))
             {
                 result.Add(new OpenIddictScopeLookupDto { Name = name, DisplayName = name, IsBuiltIn = true });
@@ -94,7 +85,6 @@ public class OpenIddictScopeAppService : AbpAdminAppService, IOpenIddictScopeApp
     [Authorize(AbpAdminPermissions.OpenIddict.Scopes.Create)]
     public virtual async Task<OpenIddictScopeDto> CreateAsync(CreateOpenIddictScopeDto input)
     {
-        // 创建与内置 scope 同名的数据库记录会让行为未定义，直接拒绝
         RejectBuiltInName(input.Name);
 
         var descriptor = new OpenIddictScopeDescriptor
@@ -119,13 +109,11 @@ public class OpenIddictScopeAppService : AbpAdminAppService, IOpenIddictScopeApp
     {
         var entity = await _scopeRepository.GetAsync(id);
 
-        // 改名成内置 scope 名同样拒绝（同名保存=未改名，放行，兼容历史遗留数据）
         if (!string.Equals(entity.Name, input.Name, StringComparison.Ordinal))
         {
             RejectBuiltInName(input.Name);
         }
 
-        // 与 application 相同：manager 泛型实参是 Model，写路径必须先 FindByIdAsync 拿 Model
         var scope = await FindScopeModelAsync(id);
         var descriptor = new OpenIddictScopeDescriptor();
         await _scopeManager.PopulateAsync(descriptor, scope);

@@ -1,12 +1,4 @@
-/* Dev Login Helper
- * 仅 Development 打包引用（AbpAdminHttpApiHostModule.ConfigureBundles），但 wwwroot 文件本身
- * 在任何环境都匿名可取（MapAbpStaticAssets 公开静态资源）——所以这里不能出现明文口令：
- * 匿名访客 GET /dev-login-helper.js 就能读走"这套部署在用哪个默认口令"。
- * 口令改从 localStorage 读（dev 自己在控制台执行一次 localStorage.setItem 即可）：
- *   localStorage.setItem("devLoginHelper:password", "你的本地口令")
- */
 (() => {
-  const defaultAdminUsername = "admin";
   const defaultAdminPassword =
     window.localStorage.getItem("devLoginHelper:password") || "";
 
@@ -15,6 +7,8 @@
       return;
     }
 
+    const tenant = document.querySelector("[data-account-tenant]")?.dataset.accountTenant;
+    const defaultAdminUsername = tenant ? "admin" : "superadmin";
     const userInput = document.querySelector(
       'input[name$="UserNameOrEmailAddress"], input[id$="UserNameOrEmailAddress"], input[name$="UserName"], input[id$="UserName"]'
     );
@@ -70,13 +64,7 @@
         : "Autofill off: set localStorage devLoginHelper:password",
     );
 
-    setTimeout(autoFillDefaults, 150);
-    if (userInput) {
-      userInput.addEventListener("focus", autoFillDefaults, { once: true });
-    }
-    if (passwordInput) {
-      passwordInput.addEventListener("focus", autoFillDefaults, { once: true });
-    }
+    autoFillDefaults();
   };
 
   if (document.readyState === "loading") {

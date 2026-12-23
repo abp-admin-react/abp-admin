@@ -8,10 +8,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.DataScopes;
 
-/// <summary>
-/// 收到 <see cref="IdentityRoleNameChangedEto"/> 时，将 RoleDataScope.RoleName 从旧名更新为新名。
-/// 当前宿主在改名事务提交前通过进程内总线分发该事件，ABP 的权限处理器在同一事务中更新角色授权键。
-/// </summary>
 public class RoleRenamedCascadeHandler :
     IDistributedEventHandler<IdentityRoleNameChangedEto>,
     ITransientDependency
@@ -32,7 +28,8 @@ public class RoleRenamedCascadeHandler :
             return;
         }
 
-        var scopes = await _roleDataScopeRepository.GetListAsync(x => x.RoleName == eventData.OldName);
+        var scopes = await _roleDataScopeRepository.GetListAsync(
+            x => x.TenantId == eventData.TenantId && x.RoleName == eventData.OldName);
         foreach (var scope in scopes)
         {
             scope.ChangeRoleName(eventData.Name);

@@ -2,9 +2,6 @@ using System;
 
 namespace AbpAdmin.RateLimiting;
 
-/// <summary>
-/// 默认格式化器，产出中文描述（如「每 1 小时最多 3 次」）。
-/// </summary>
 public class DefaultOperationRateLimitingFormatter : IOperationRateLimitingFormatter
 {
     public string FormatWindowDescription(TimeSpan duration, int maxCount)

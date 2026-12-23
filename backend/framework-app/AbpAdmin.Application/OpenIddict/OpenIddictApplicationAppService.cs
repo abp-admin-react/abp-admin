@@ -59,11 +59,6 @@ public class OpenIddictApplicationAppService : AbpAdminAppService, IOpenIddictAp
         return Map(await _applicationRepository.GetAsync(id));
     }
 
-    // Create/Update 经 DescriptorBuilder 全量重建客户端权限面（Permissions/Requirements
-    // 清空重填：scopes / grant types / flows / PKCE 要求）——等价于改写该客户端的授权能力，
-    // 仅持 Applications.Update/Create 不足以驾驭。ManagePermissions 是权限树里早已定义却从未
-    // 接线的授权位，此处接线（只建 Update 不建 Create 会被「新建强客户端」整段绕过，两处同门）。
-    // 多个 [Authorize] 在 ABP 中按 AND 组合；admin 角色种子持全量权限，运营面不受影响。
     [Authorize(AbpAdminPermissions.OpenIddict.Applications.Create)]
     [Authorize(AbpAdminPermissions.OpenIddict.Applications.ManagePermissions)]
     public virtual async Task<OpenIddictApplicationDto> CreateAsync(CreateOpenIddictApplicationDto input)
@@ -75,13 +70,11 @@ public class OpenIddictApplicationAppService : AbpAdminAppService, IOpenIddictAp
         return Map(entity);
     }
 
-    // 同 Create——全量重写客户端权限面需要 ManagePermissions（见上）。
     [Authorize(AbpAdminPermissions.OpenIddict.Applications.Update)]
     [Authorize(AbpAdminPermissions.OpenIddict.Applications.ManagePermissions)]
     public virtual async Task<OpenIddictApplicationDto> UpdateAsync(Guid id, UpdateOpenIddictApplicationDto input)
     {
         var application = await FindApplicationModelAsync(id);
-        // 必须用 AbpApplicationDescriptor，FrontChannelLogoutUri/ClientUri/LogoUri 才会被 ABP 存下来
         var descriptor = new AbpApplicationDescriptor();
         await _applicationManager.PopulateAsync(descriptor, application);
         OpenIddictApplicationDescriptorBuilder.Apply(descriptor, input);
@@ -108,8 +101,6 @@ public class OpenIddictApplicationAppService : AbpAdminAppService, IOpenIddictAp
         Guid id, UpdateOpenIddictApplicationTokenLifetimeDto input)
     {
         var application = await FindApplicationModelAsync(id);
-        // lifetime 覆盖存在 Settings 字段（不是 Properties）；走 Populate→Set*Lifetime→UpdateAsync，
-        // 等价于 GetSettingsAsync/SetSettingsAsync 的效果且不碰其它字段（含已存 secret 哈希）。
         var descriptor = new AbpApplicationDescriptor();
         await _applicationManager.PopulateAsync(descriptor, application);
         OpenIddictApplicationDescriptorBuilder.ApplyTokenLifetimes(descriptor, input);
@@ -119,11 +110,6 @@ public class OpenIddictApplicationAppService : AbpAdminAppService, IOpenIddictAp
         return OpenIddictApplicationDescriptorBuilder.ToTokenLifetimeDto(settings);
     }
 
-    /// <summary>
-    /// ABP 的 AbpApplicationManager 泛型实参是 OpenIddictApplicationModel（不是 EF 实体），
-    /// 所有 manager 写路径都必须先经 FindByIdAsync 拿到 Model，
-    /// 否则 Populate/Update/Delete 内部 cast 会抛 InvalidCastException。
-    /// </summary>
     private async Task<object> FindApplicationModelAsync(Guid id)
     {
         var application = await _applicationManager.FindByIdAsync(id.ToString());
@@ -135,13 +121,7 @@ public class OpenIddictApplicationAppService : AbpAdminAppService, IOpenIddictAp
         return application;
     }
 
-    /// <summary>
-    /// Client Credentials 代取 access token。四个条件前后端都判（缺一即拒）：
-    /// 1. 当前用户有 GenerateAccessToken 权限（[Authorize] 保证）；
-    /// 2. 应用是 Confidential；3. 已启用 Client Credentials flow；4. 请求的 scope 全部分配。
-    /// 已存 secret 是哈希读不回来，所以 secret 必须由调用者输入；
-    /// HTTP 交换交给 <see cref="IOpenIddictTokenExchanger"/>（走标准 /connect/token 端点）。
-    /// </summary>
+    /// <summary>使用已登记客户端的凭据申请访问令牌。</summary>
     [Authorize(AbpAdminPermissions.OpenIddict.Applications.GenerateAccessToken)]
     public virtual async Task<GenerateAccessTokenResultDto> GenerateAccessTokenAsync(
         Guid id, GenerateAccessTokenInput input)
@@ -158,7 +138,6 @@ public class OpenIddictApplicationAppService : AbpAdminAppService, IOpenIddictAp
         return await _tokenExchanger.ExchangeAsync(entity.ClientId!, input.ClientSecret, requestedScopes);
     }
 
-    /// <summary>条件 2/3/4 的业务校验（异常类型与 WithData 载荷与拆分前保持一致）。</summary>
     private static void EnsureClientCredentialsAllowed(
         OpenIddictApplication entity, List<string> permissions, string[] requestedScopes)
     {
@@ -184,7 +163,6 @@ public class OpenIddictApplicationAppService : AbpAdminAppService, IOpenIddictAp
         }
     }
 
-    /// <summary>从 Permissions 里反解 scp: 前缀的已分配 scopes（与 Map 的 Scopes 字段同一口径）。</summary>
     private static List<string> GetAssignedScopes(List<string> permissions)
     {
         var scopePrefix = OpenIddictConstants.Permissions.Prefixes.Scope;
@@ -222,8 +200,6 @@ public class OpenIddictApplicationAppService : AbpAdminAppService, IOpenIddictAp
             FrontChannelLogoutUri = item.FrontChannelLogoutUri,
             AllowAuthorizationCodeFlow = allowAuthorizationCode,
             AllowImplicitFlow = allowImplicit,
-            // hybrid 写过 rst:code id_token 等组合 response type，用它反解，
-            // 与「单独勾 AuthCode+Implicit」区分开
             AllowHybridFlow = allowAuthorizationCode && allowImplicit &&
                 (permissions.Contains(OpenIddictConstants.Permissions.ResponseTypes.CodeIdToken) ||
                  permissions.Contains(OpenIddictConstants.Permissions.ResponseTypes.CodeToken) ||

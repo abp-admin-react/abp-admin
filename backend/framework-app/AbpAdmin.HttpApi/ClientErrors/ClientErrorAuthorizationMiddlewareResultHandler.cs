@@ -8,9 +8,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.HttpApi.ClientErrors;
 
-/// <summary>
-/// 端点授权短路由：默认 Challenge/Forbid 之后，受控入口补安全信封。
-/// </summary>
 [Dependency(ReplaceServices = true)]
 [ExposeServices(typeof(IAuthorizationMiddlewareResultHandler))]
 public class ClientErrorAuthorizationMiddlewareResultHandler

@@ -25,8 +25,6 @@ public class AbpAdminPermissionManager(
         var result = await base.UpdateProviderKeyAsync(grant, providerKey);
         if (grant.ProviderName == RolePermissionValueProvider.ProviderName && oldProviderKey != providerKey)
         {
-            // ABP evicts the old key before the rename commits. A concurrent authorization check can
-            // still read the old committed grant and cache it again. Evict it after commit as well.
             using (CurrentTenant.Change(grant.TenantId))
             {
                 var key = PermissionGrantCacheItem.CalculateCacheKey(grant.Name, grant.ProviderName, oldProviderKey);

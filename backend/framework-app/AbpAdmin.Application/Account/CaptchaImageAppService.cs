@@ -7,14 +7,7 @@ using Volo.Abp.Application.Services;
 
 namespace AbpAdmin.Account;
 
-/// <summary>
-/// 自托管图形验证码：匿名取图端点（登录页用）。
-/// 返回 data URL 而非文件流：登录页是 Razor 渲染，img 直接塞 data URL 最省事，
-/// 也避免为二进制内容协商多开一条匿名路由。
-/// 注意：不做"是否启用"校验——生成一张图无害，缓存 TTL 5 分钟自然回收；
-/// 校验端（LoginCaptchaManager）才决定是否强制。
-/// 按 IP 的操作限流（CaptchaImage 策略）——不限流则匿名无限刷 Skia 渲染与缓存写入。
-/// </summary>
+/// <summary>匿名获取登录验证码图片。是否强制验码由登录端决定。</summary>
 [AllowAnonymous]
 public class CaptchaImageAppService : ApplicationService
 {
@@ -29,7 +22,7 @@ public class CaptchaImageAppService : ApplicationService
         _imageCaptchaManager = imageCaptchaManager;
     }
 
-    /// <summary>ABP 动态 API 路由：GET /api/app/captcha-image</summary>
+    /// <summary>获取登录验证码的图片数据 URL。</summary>
     [OperationRateLimiting(OperationRateLimitingPolicyNames.CaptchaImage)]
     public virtual async Task<CaptchaImageDto> GetAsync()
     {

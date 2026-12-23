@@ -30,6 +30,9 @@ public class UserEmailUniquenessTests : AbpAdminEntityFrameworkCoreTestBase
         var email = "concurrent@example.test";
         Guid? tenantId = inTenant ? Guid.NewGuid() : null;
         using var tenant = GetRequiredService<ICurrentTenant>().Change(tenantId);
+        var firstPrincipal = await CreateAdministratorAsync("first-administrator");
+        var secondPrincipal = await CreateAdministratorAsync("second-administrator");
+        using var current = GetRequiredService<ICurrentPrincipalAccessor>().Change(firstPrincipal);
         var service = GetRequiredService<IIdentityUserAppService>();
         var units = GetRequiredService<UnitOfWorkManager>();
         IdentityUserDto? firstUser = null;
@@ -48,7 +51,6 @@ public class UserEmailUniquenessTests : AbpAdminEntityFrameworkCoreTestBase
                 UserName = login, Email = address, IsActive = true, ConcurrencyStamp = original.ConcurrencyStamp,
             });
 
-        // Leave the winning write uncommitted: the other administrator's ABP lookup must see no conflict.
         using var first = units.Begin(new AbpUnitOfWorkOptions { IsTransactional = true }, requiresNew: true);
         var firstDb = await GetRequiredService<IDbContextProvider<AbpAdminDbContext>>().GetDbContextAsync();
         var firstPid = ((NpgsqlConnection)firstDb.Database.GetDbConnection()).ProcessID;
@@ -58,9 +60,7 @@ public class UserEmailUniquenessTests : AbpAdminEntityFrameworkCoreTestBase
         {
             using var scope = ServiceProvider.CreateScope();
             var services = scope.ServiceProvider;
-            using var administrator = services.GetRequiredService<ICurrentPrincipalAccessor>().Change(new ClaimsPrincipal(
-                new ClaimsIdentity([new Claim(AbpClaimTypes.UserId, Guid.NewGuid().ToString()),
-                    new Claim(AbpClaimTypes.UserName, "second-administrator"), new Claim(AbpClaimTypes.Role, "admin")], "test")));
+            using var administrator = services.GetRequiredService<ICurrentPrincipalAccessor>().Change(secondPrincipal);
             using var second = services.GetRequiredService<UnitOfWorkManager>()
                 .Begin(new AbpUnitOfWorkOptions { IsTransactional = true }, requiresNew: true);
             var secondDb = await services.GetRequiredService<IDbContextProvider<AbpAdminDbContext>>().GetDbContextAsync();
@@ -100,6 +100,8 @@ public class UserEmailUniquenessTests : AbpAdminEntityFrameworkCoreTestBase
         foreach (var tenantId in new[] { Guid.NewGuid(), Guid.NewGuid() })
         {
             using var change = tenant.Change(tenantId);
+            using var current = GetRequiredService<ICurrentPrincipalAccessor>().Change(
+                await CreateAdministratorAsync("tenant-administrator"));
             var existing = await WithUnitOfWorkAsync(() => CreateAsync(service, "disabled", address, isActive: false));
             var duplicate = await Should.ThrowAsync<BusinessException>(() => WithUnitOfWorkAsync(
                 () => CreateAsync(service, "new-login", address.ToUpperInvariant())));
@@ -124,6 +126,19 @@ public class UserEmailUniquenessTests : AbpAdminEntityFrameworkCoreTestBase
         var failure = await Should.ThrowAsync<DbUpdateException>(() => db.SaveChangesAsync());
         failure.InnerException.ShouldBeOfType<PostgresException>().ConstraintName.ShouldBe("UX_AbpUsers_TenantId_NormalizedUserName");
     }
+
+    private Task<ClaimsPrincipal> CreateAdministratorAsync(string name) => WithUnitOfWorkAsync(async () =>
+    {
+        var tenantId = GetRequiredService<ICurrentTenant>().Id;
+        var roles = GetRequiredService<IIdentityRoleRepository>();
+        var role = await roles.FindByNormalizedNameAsync("ADMIN")
+                   ?? await roles.InsertAsync(new IdentityRole(Guid.NewGuid(), "admin", tenantId));
+        var user = new IdentityUser(Guid.NewGuid(), name, $"{name}@example.test", tenantId);
+        user.AddRole(role.Id);
+        await GetRequiredService<IIdentityUserRepository>().InsertAsync(user, autoSave: true);
+        return await GetRequiredService<Microsoft.AspNetCore.Identity.IUserClaimsPrincipalFactory<IdentityUser>>()
+            .CreateAsync(user);
+    });
 
     private static Task<IdentityUserDto> CreateAsync(IIdentityUserAppService service, string login, string email, bool isActive = true)
         => service.CreateAsync(new IdentityUserCreateDto { UserName = login, Email = email, Password = "Test123!email", IsActive = isActive });

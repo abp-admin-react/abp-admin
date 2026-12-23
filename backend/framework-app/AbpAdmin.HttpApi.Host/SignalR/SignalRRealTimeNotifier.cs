@@ -3,39 +3,38 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using AbpAdmin.Identity;
 using AbpAdmin.RealTime;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Volo.Abp.DependencyInjection;
+using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.SignalR;
 
-/// <summary>
-/// <see cref="IRealTimeNotifier"/> 的 SignalR 实现，覆盖 Domain.Shared 里的
-/// <see cref="NullRealTimeNotifier"/>（与 ABP 的 NullEmailSender 同替换模式）。
-/// 推送失败只记日志不抛出：SignalR 是加速通道，通知本体已落库，前端下次拉取或轮询会拿到。
-/// SignalR:Enabled = false 时全部 no-op（等价于 Null 实现），用于"出问题一键关掉"
-/// 而不必回滚部署；该键每次调用读取，改动配置即生效。
-/// 用户到连接的映射用 ABP 自带的 AbpSignalRUserIdProvider（IUserIdProvider →
-/// CurrentUser.Id），多实例送达由 Redis backplane 负责。
-/// </summary>
 [Dependency(ReplaceServices = true)]
 [ExposeServices(typeof(IRealTimeNotifier))]
 public class SignalRRealTimeNotifier : IRealTimeNotifier, ITransientDependency
 {
     private readonly IHubContext<NotificationHub> _hubContext;
     private readonly IConfiguration _configuration;
+    private readonly EmployeeRegistry _employees;
+    private readonly ICurrentTenant _tenant;
 
     public ILogger<SignalRRealTimeNotifier> Logger { get; set; } = NullLogger<SignalRRealTimeNotifier>.Instance;
 
     public SignalRRealTimeNotifier(
         IHubContext<NotificationHub> hubContext,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        EmployeeRegistry employees,
+        ICurrentTenant tenant)
     {
         _hubContext = hubContext;
         _configuration = configuration;
+        _employees = employees;
+        _tenant = tenant;
     }
 
     public virtual async Task NotifyUserAsync(Guid userId, RealTimeMessage message, CancellationToken cancellationToken = default)
@@ -47,13 +46,13 @@ public class SignalRRealTimeNotifier : IRealTimeNotifier, ITransientDependency
 
         try
         {
+            if (await _employees.CurrentVersionAsync(userId, _tenant.Id) is not { } version) return;
             await _hubContext.Clients
-                .User(userId.ToString())
-                .SendAsync(message.Name, message.Payload, cancellationToken);
+                .Group(SignalRGroups.Employee(userId, version))
+                .SendCoreAsync(message.Name, message.Payload == null ? [] : [message.Payload], cancellationToken);
         }
         catch (Exception ex)
         {
-            // 实时推送是最佳努力交付。数据已经落库，前端下次拉取或轮询会拿到。
             Logger.LogWarning(ex, "Real-time push failed. User={UserId} Message={Message}", userId, message.Name);
         }
     }

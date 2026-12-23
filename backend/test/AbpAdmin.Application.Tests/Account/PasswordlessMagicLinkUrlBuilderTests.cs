@@ -3,11 +3,6 @@ using Xunit;
 
 namespace AbpAdmin.Account;
 
-/// <summary>
-/// Magic Link URL 构造的纯字符串逻辑（Format 静态方法，不依赖容器/配置）：
-/// host 去掉 "{0}." 段、租户替换占位符并追加 tenant 参数、固定域名原样、
-/// 尾斜杠归一、email/租户名 URL 转义。
-/// </summary>
 public class PasswordlessMagicLinkUrlBuilderTests
 {
     private const string Token = "abc123def456abc123def456abc12345";

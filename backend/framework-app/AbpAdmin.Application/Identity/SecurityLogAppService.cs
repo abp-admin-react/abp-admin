@@ -36,8 +36,6 @@ public class SecurityLogAppService : AbpAdminAppService, ISecurityLogAppService
         return new(page.TotalCount, page.Items);
     }
 
-    // [FromQuery] 必须显式标注：DTO 里的 Action 属性与路由值 action=GetList 同名，
-    // 不标注时模型绑定会优先取路由值，导致列表永远按 Action="GetList" 过滤而查不到数据。
     public virtual async Task<PagedResultDto<SecurityLogDto>> GetListAsync([FromQuery] GetSecurityLogListInput input)
     {
         var count = await _securityLogRepository.GetCountAsync(

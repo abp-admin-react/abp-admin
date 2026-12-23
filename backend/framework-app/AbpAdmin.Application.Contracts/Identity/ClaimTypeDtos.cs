@@ -43,8 +43,6 @@ public class ClaimTypeDto : EntityDto<Guid>
 
 public class CreateClaimTypeDto
 {
-    // Name/ValueType 必须校验——空名与越界枚举值（如 valueType=7）
-    // 均可入库。校验与字典标签展示共用同一枚举定义，避免两处漂移。
     [Required]
     [StringLength(128)]
     public string Name { get; set; } = default!;
@@ -57,7 +55,6 @@ public class CreateClaimTypeDto
 
     public string? Description { get; set; }
 
-    // 枚举默认会接受任意整数值（如 7），必须显式校验「值已定义」
     [EnumDataType(typeof(IdentityClaimValueType), ErrorMessage = "未知的值类型。")]
     public IdentityClaimValueType ValueType { get; set; }
 }

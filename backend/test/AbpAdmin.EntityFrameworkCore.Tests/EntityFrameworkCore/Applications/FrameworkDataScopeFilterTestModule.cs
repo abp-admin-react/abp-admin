@@ -12,7 +12,6 @@ using Volo.Abp.Modularity;
 
 namespace AbpAdmin.EntityFrameworkCore.Applications;
 
-/// <summary>只为过滤器用例扩展宿主模型；不会进入生产模型、迁移或 API。</summary>
 [DependsOn(typeof(AbpAdminEntityFrameworkCoreTestModule))]
 public class FrameworkDataScopeFilterTestModule : AbpModule
 {

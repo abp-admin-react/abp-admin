@@ -6,6 +6,13 @@ namespace AbpAdmin.Identity;
 
 internal static class IdentityUserUpdateTransaction
 {
+    internal static Task RunAsync(IUnitOfWorkManager units, Func<Task> save) =>
+        RunAsync(units, async () =>
+        {
+            await save();
+            return true;
+        });
+
     internal static async Task<TResult> RunAsync<TResult>(IUnitOfWorkManager units, Func<Task<TResult>> save)
     {
         if (units.Current?.Options.IsTransactional == true)
@@ -13,7 +20,6 @@ internal static class IdentityUserUpdateTransaction
             return await save();
         }
 
-        // Identity 会逐项保存登录名和邮箱。后续资料校验或保存失败时，整个更新一起回滚。
         using var transaction = units.Begin(requiresNew: true, isTransactional: true);
         var result = await save();
         await transaction.CompleteAsync();

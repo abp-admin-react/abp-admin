@@ -8,14 +8,6 @@ using Xunit;
 
 namespace AbpAdmin.Account;
 
-/* test F2：ConfirmEmailAsync / ConfirmPhoneNumberAsync 此前零覆盖。
- * 这两个匿名端点是可暴力猜码的验证面，且 刚补过防枚举延时——必须锚定：
- * 1. 未知邮箱/手机号与错误验证码返回同一个错误码（响应形状一致，不可枚举已注册账户）
- * 2. 错误验证码不翻转 EmailConfirmed / PhoneNumberConfirmed
- * 3. 正确验证码走通（邮箱：6 位码缓存机制，从录制邮件正文提取，与真实用户视角一致；
- *    手机：验证码直接用 IdentityUserManager 的 token 生成器产出——与 SendEmailConfirmationCodeAsync
- *    邮件内容同源，不解析正文）
- */
 public abstract class ConfirmEmailPhoneTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -43,7 +35,6 @@ public abstract class ConfirmEmailPhoneTests<TStartupModule> : AbpAdminApplicati
     {
         var user = await CreateUserAsync("ce-");
 
-        // 未知邮箱与错误验证码必须同码：错误码差异会枚举已注册邮箱
         var unknown = await Should.ThrowAsync<BusinessException>(
             () => _accountProAppService.ConfirmEmailAsync(new ConfirmEmailInput
             {
@@ -60,7 +51,6 @@ public abstract class ConfirmEmailPhoneTests<TStartupModule> : AbpAdminApplicati
             }));
         wrongCode.Code.ShouldBe(AbpAdminDomainErrorCodes.Account.InvalidEmailConfirmationCode);
 
-        // 错误验证码不得翻转 EmailConfirmed
         var reloaded = await _userManager.FindByEmailAsync(user.Email!);
         reloaded.ShouldNotBeNull();
         reloaded!.EmailConfirmed.ShouldBeFalse();
@@ -69,8 +59,6 @@ public abstract class ConfirmEmailPhoneTests<TStartupModule> : AbpAdminApplicati
     [Fact]
     public async Task ConfirmEmail_Valid_Code_Should_Confirm()
     {
-        // 口径：确认码是 6 位数字（与手机确认同口径），经发码端点
-        // 写缓存 + 邮件发出；测试从录制邮件正文提取验证码（与真实用户视角一致）
         var user = await CreateUserAsync("ce-ok-");
         var emailSender = (RecordingEmailSender)GetRequiredService<Volo.Abp.Emailing.IEmailSender>();
         emailSender.Clear();
@@ -93,7 +81,6 @@ public abstract class ConfirmEmailPhoneTests<TStartupModule> : AbpAdminApplicati
     [Fact]
     public async Task ConfirmEmail_Code_Is_One_Time_Whatever_Right_Or_Wrong()
     {
-        // 一次性语义：错误的尝试也消耗验证码，防同一码反复穷举
         var user = await CreateUserAsync("ce-once-");
         var emailSender = (RecordingEmailSender)GetRequiredService<Volo.Abp.Emailing.IEmailSender>();
         emailSender.Clear();
@@ -103,8 +90,6 @@ public abstract class ConfirmEmailPhoneTests<TStartupModule> : AbpAdminApplicati
         var code = System.Text.RegularExpressions.Regex.Match(
             emailSender.SentMessages[0].Body ?? string.Empty, @"\d{6}").Value;
 
-        // 变异末位为「与原码必不相同」的数字：固定替换成 '0' 会在原码末位恰为 '0' 时
-        // 等于真码（约 1/10 概率），Should.ThrowAsync 随机性失败——这是测试 flake 非产品缺陷
         var mutatedLastDigit = code[5] == '0' ? '1' : '0';
         await Should.ThrowAsync<BusinessException>(
             () => _accountProAppService.ConfirmEmailAsync(

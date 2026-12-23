@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Dynamic.Core;
 using System.Threading.Tasks;
+using AbpAdmin.Desensitization;
 using AbpAdmin.Grids;
 using AbpAdmin.Linq.DynamicQueryable;
 using AbpAdmin.Permissions;
@@ -10,20 +11,14 @@ using Microsoft.AspNetCore.Authorization;
 using Volo.Abp;
 using Volo.Abp.Application.Dtos;
 using Volo.Abp.Authorization.Permissions;
-using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Identity;
 using Volo.Abp.Validation;
 
 namespace AbpAdmin.Identity;
 
-/// <summary>
-/// 用户分页网格和兼容动态搜索都使用 Users.Default。网格的明文联系字段及查询条件需 Users.Update。
-/// 动态搜索在构建表达式前校验字段、操作符和排序。
-/// </summary>
 [Authorize(IdentityPermissions.Users.Default)]
 public class IdentityUserSearchAppService : AbpAdminAppService, IIdentityUserSearchAppService
 {
-    /// <summary>排序白名单：Sorting 直达 Dynamic LINQ OrderBy 前必须过校验（仓库既有约定）。</summary>
     private static readonly string[] SortableFields =
     [
         nameof(IdentityUser.UserName),
@@ -32,7 +27,6 @@ public class IdentityUserSearchAppService : AbpAdminAppService, IIdentityUserSea
         nameof(IdentityUser.CreationTime),
     ];
 
-    /// <summary>文本类字段共用操作符集（先于 AvailableFields 声明：静态初始化按代码顺序执行）。</summary>
     private static readonly List<DynamicComparison> TextComparisons = new()
     {
         DynamicComparison.Equal,
@@ -45,7 +39,6 @@ public class IdentityUserSearchAppService : AbpAdminAppService, IIdentityUserSea
         DynamicComparison.NotNull,
     };
 
-    /// <summary>字段白名单（含类型与操作符元数据）。新增可筛字段只改这一处。</summary>
     private static readonly List<DynamicSearchFieldDto> AvailableFields = new()
     {
         new()
@@ -95,75 +88,97 @@ public class IdentityUserSearchAppService : AbpAdminAppService, IIdentityUserSea
         },
     };
 
-    /// <summary>条件组数量上限（契约出处 IIdentityUserDynamicSearchInput.Conditions 注释）。</summary>
     private const int MaxConditions = 32;
 
-    private readonly IRepository<IdentityUser, Guid> _userRepository;
     private readonly IPermissionChecker _permissionChecker;
     private readonly IAdminGridProjections _gridProjections;
 
-    public IdentityUserSearchAppService(IRepository<IdentityUser, Guid> userRepository, IPermissionChecker permissionChecker, IAdminGridProjections gridProjections)
+    public IdentityUserSearchAppService(IPermissionChecker permissionChecker, IAdminGridProjections gridProjections)
     {
-        _userRepository = userRepository;
         _permissionChecker = permissionChecker;
         _gridProjections = gridProjections;
     }
 
     public virtual async Task<PagedResultDto<IdentityUserGridRowDto>> QueryAsync(GridQueryInput input)
     {
-        var canUpdate = await _permissionChecker.IsGrantedAsync(IdentityPermissions.Users.Update);
+        var fields = await EmployeeFields.ReadAsync(_permissionChecker);
+        var canViewMembers = await _permissionChecker.IsGrantedAsync(AbpAdminPermissions.Members.Default);
         var now = new DateTimeOffset(Clock.Now);
-        var ordered = IdentityUserGridQuery.Apply(await _gridProjections.UsersAsync(), input, canUpdate, now);
+        var ordered = IdentityUserGridQuery.Apply(await _gridProjections.UsersAsync(), input, fields, now);
         var total = await AsyncExecuter.LongCountAsync(ordered);
-        var rows = await AsyncExecuter.ToListAsync(ordered.Skip(input.SkipCount).Take(input.MaxResultCount)
-            .Select(r => new IdentityUserGridRowDto
+        var rows = await AsyncExecuter.ToListAsync(
+            from r in ordered.Skip(input.SkipCount).Take(input.MaxResultCount)
+            let contact = fields.Contact && r.CanViewContact
+            let security = fields.Security && r.CanViewSecurity
+            select new IdentityUserGridRowDto
             {
                 Id = r.User.Id,
+                CanViewContact = contact,
+                CanViewSecurity = security,
+                CanUpdate = r.CanUpdate,
+                CanExport = r.CanExport,
+                CanDelete = r.CanDelete,
+                CanManageAccess = r.CanManageAccess,
+                CanManageDepartments = r.CanManageDepartments,
+                CanManageRoles = r.CanManageRoles,
+                CanManagePermissions = r.CanManagePermissions,
+                CanImpersonate = r.CanImpersonate,
                 Nickname = r.Nickname,
-                UserName = canUpdate ? r.User.UserName : r.SafeLoginName ?? "",
+                Admission = r.Employee == null ? "pending" : r.Employee.IsEnabled ? "enabled" : "revoked",
+                EmployeeVersion = r.Employee == null ? null : r.Employee.SessionVersion,
+                MemberId = canViewMembers && r.Employee != null ? r.Employee.MemberId : null,
+                IsBuiltIn = r.Employee != null && r.Employee.IsBuiltIn,
+                UserName = contact ? r.User.UserName : r.SafeLoginName ?? "",
                 Name = r.User.Name,
                 Surname = r.User.Surname,
-                Email = r.User.Email,
-                EmailConfirmed = r.User.EmailConfirmed,
-                PhoneNumber = r.User.PhoneNumber,
-                PhoneNumberConfirmed = r.User.PhoneNumberConfirmed,
+                Email = contact ? r.User.Email : StringMasker.Email(r.User.Email),
+                EmailConfirmed = security ? r.User.EmailConfirmed : null,
+                PhoneNumber = contact ? r.User.PhoneNumber : IdentityUserGridQuery.MaskPhone(r.User.PhoneNumber),
+                PhoneNumberConfirmed = security ? r.User.PhoneNumberConfirmed : null,
                 IsActive = r.User.IsActive,
-                LockoutEnabled = r.User.LockoutEnabled,
-                LockoutEnd = r.User.LockoutEnd,
-                IsLocked = r.User.LockoutEnd > now,
-                TwoFactorEnabled = canUpdate ? r.User.TwoFactorEnabled : null,
-                AccessFailedCount = r.User.AccessFailedCount,
+                LockoutEnabled = security ? r.User.LockoutEnabled : null,
+                LockoutEnd = security ? r.User.LockoutEnd : null,
+                IsLocked = security ? r.User.LockoutEnd > now : null,
+                TwoFactorEnabled = security ? r.User.TwoFactorEnabled : null,
+                AccessFailedCount = security ? r.User.AccessFailedCount : null,
                 CreationTime = r.User.CreationTime,
-                LastPasswordChangeTime = r.User.LastPasswordChangeTime,
+                LastPasswordChangeTime = security ? r.User.LastPasswordChangeTime : null,
                 ConcurrencyStamp = r.User.ConcurrencyStamp
-            }));
+            });
         return new PagedResultDto<IdentityUserGridRowDto>(total, rows);
     }
 
-    public virtual Task<List<DynamicSearchFieldDto>> GetAvailableFieldsAsync()
+    private static IEnumerable<DynamicSearchFieldDto> VisibleFields(EmployeeFields fields) =>
+        AvailableFields.Where(f => f.Field switch
+        {
+            nameof(IdentityUser.Email) or nameof(IdentityUser.PhoneNumber) => fields.Contact,
+            nameof(IdentityUser.EmailConfirmed) => fields.Security,
+            _ => true
+        });
+
+    public virtual async Task<List<DynamicSearchFieldDto>> GetAvailableFieldsAsync()
     {
-        // 静态清单直接拷贝返回，避免调用方改到共享实例
-        return Task.FromResult(AvailableFields.Select(f => new DynamicSearchFieldDto
+        var fields = await EmployeeFields.ReadAsync(_permissionChecker);
+        return VisibleFields(fields).Select(f => new DynamicSearchFieldDto
         {
             Field = f.Field,
             DisplayName = f.DisplayName,
             ValueType = f.ValueType,
             Comparisons = new List<DynamicComparison>(f.Comparisons),
-        }).ToList());
+        }).ToList();
     }
 
     public virtual async Task<PagedResultDto<IdentityUserSearchItemDto>> SearchAsync(
         IdentityUserDynamicSearchInput input)
     {
-        // 条件数上限：DataAnnotations MaxLength 对 List 不生效，这里显式执行（契约值 32）
         if (input.Conditions.Count > MaxConditions)
         {
             throw new AbpValidationException(
                 L["AbpAdmin:TooManySearchConditions", input.Conditions.Count, MaxConditions]);
         }
 
-        // 字段白名单 + 每字段操作符集校验（先于表达式构建，非法组合转 400 而非 500）
-        var fieldMap = AvailableFields.ToDictionary(f => f.Field);
+        var fields = await EmployeeFields.ReadAsync(_permissionChecker);
+        var fieldMap = VisibleFields(fields).ToDictionary(f => f.Field);
         foreach (var condition in input.Conditions)
         {
             if (!fieldMap.TryGetValue(condition.Field, out var fieldMeta))
@@ -178,21 +193,34 @@ public class IdentityUserSearchAppService : AbpAdminAppService, IIdentityUserSea
             }
         }
 
-        if (!SortingWhitelist.IsValid(input.Sorting, SortableFields))
+        ValidateSorting(input.Sorting, SortableFields.Where(fieldMap.ContainsKey).ToArray());
+
+        var filtered = (await _gridProjections.UsersAsync()).Select(r => new
         {
-            throw new AbpValidationException(
-                L["AbpAdmin:InvalidSorting", input.Sorting ?? string.Empty]);
-        }
+            r.User.Id,
+            r.User.Name,
+            r.User.Surname,
+            r.User.IsActive,
+            r.User.CreationTime,
+            UserName = fields.Contact && r.CanViewContact ? r.User.UserName : r.SafeLoginName,
+            Email = fields.Contact && r.CanViewContact ? r.User.Email : null,
+            PhoneNumber = fields.Contact && r.CanViewContact ? r.User.PhoneNumber : null,
+            EmailConfirmed = fields.Security && r.CanViewSecurity ? r.User.EmailConfirmed : (bool?)null,
+            CanViewContact = fields.Contact && r.CanViewContact,
+            CanViewSecurity = fields.Security && r.CanViewSecurity,
+            RawEmail = r.User.Email,
+            RawPhone = r.User.PhoneNumber
+        });
 
-        var queryable = await _userRepository.GetQueryableAsync();
-
-        // 表达式构建（含值→类型转换）包在业务错里：字段/操作符白名单已过，
-        // 剩余失败只会是值不可转（"garbage" 转 int 等），转 400 而非 500。
-        // 白名单同时传给 DynamicQuery（库内 fail-closed 复核，安全契约不依赖本调用方自觉）
-        IQueryable<IdentityUser> filtered;
         try
         {
-            filtered = queryable.DynamicQuery(input.Conditions, fieldMap.Keys);
+            filtered = filtered.DynamicQuery(input.Conditions, fieldMap.Keys, field => field switch
+            {
+                nameof(IdentityUser.Email) or nameof(IdentityUser.PhoneNumber) => r => r.CanViewContact,
+                nameof(IdentityUser.EmailConfirmed) => r => r.CanViewSecurity,
+                nameof(IdentityUser.UserName) => r => r.UserName != null,
+                _ => null
+            });
         }
         catch (Exception ex) when (ex is not UserFriendlyException
             && (ex is FormatException or InvalidOperationException or ArgumentException or OverflowException))
@@ -200,29 +228,28 @@ public class IdentityUserSearchAppService : AbpAdminAppService, IIdentityUserSea
             throw new UserFriendlyException(L["AbpAdmin:InvalidSearchCondition", ex.Message]);
         }
 
-        // 计数在无序查询上做（部分提供程序不会消掉带排序查询的 ORDER BY，白做一次排序）
         var totalCount = await AsyncExecuter.CountAsync(filtered);
         var ordered = string.IsNullOrWhiteSpace(input.Sorting)
             ? filtered.OrderByDescending(u => u.CreationTime)
             : filtered.OrderBy(input.Sorting);
         var items = await AsyncExecuter.ToListAsync(
             ordered
+                .ThenBy(r => r.Id)
                 .Skip(input.SkipCount)
-                .Take(input.MaxResultCount));
+                .Take(input.MaxResultCount)
+                .Select(r => new IdentityUserSearchItemDto
+                {
+                    Id = r.Id,
+                    UserName = r.UserName ?? "",
+                    Name = r.Name,
+                    Surname = r.Surname,
+                    IsActive = r.IsActive,
+                    CreationTime = r.CreationTime,
+                    EmailConfirmed = r.EmailConfirmed,
+                    Email = r.CanViewContact ? r.RawEmail : StringMasker.Email(r.RawEmail),
+                    PhoneNumber = r.CanViewContact ? r.RawPhone : IdentityUserGridQuery.MaskPhone(r.RawPhone)
+                }));
 
-        return new PagedResultDto<IdentityUserSearchItemDto>(
-            totalCount,
-            items.Select(u => new IdentityUserSearchItemDto
-            {
-                Id = u.Id,
-                UserName = u.UserName,
-                Email = u.Email,
-                Name = u.Name,
-                Surname = u.Surname,
-                PhoneNumber = u.PhoneNumber,
-                IsActive = u.IsActive,
-                EmailConfirmed = u.EmailConfirmed,
-                CreationTime = u.CreationTime,
-            }).ToList());
+        return new PagedResultDto<IdentityUserSearchItemDto>(totalCount, items);
     }
 }

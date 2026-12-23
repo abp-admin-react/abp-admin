@@ -1,4 +1,3 @@
-using AbpAdmin.Pages.Account;
 using Shouldly;
 using Xunit;
 
@@ -12,7 +11,7 @@ public class ReturnUrlAuthorityGuardTests
         string? url = "http://localhost:8100@evil.example/phish";
         string? hash = "@evil.example";
 
-        ReturnUrlAuthorityGuard.Sanitize(ref url, ref hash);
+        (url, hash) = ReturnUrlAuthorityGuard.Sanitize(url, hash);
 
         url.ShouldBe("~/");
         hash.ShouldBeNull();
@@ -24,7 +23,7 @@ public class ReturnUrlAuthorityGuardTests
         string? url = "/connect/authorize?hostLogin=1";
         string? hash = "#section";
 
-        ReturnUrlAuthorityGuard.Sanitize(ref url, ref hash);
+        (url, hash) = ReturnUrlAuthorityGuard.Sanitize(url, hash);
 
         url.ShouldBe("/connect/authorize?hostLogin=1");
         hash.ShouldBe("#section");

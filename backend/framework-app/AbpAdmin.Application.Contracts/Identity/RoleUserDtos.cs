@@ -1,7 +1,7 @@
 using System;
 using AbpAdmin.Desensitization;
 using Volo.Abp.Application.Dtos;
-using Volo.Abp.Identity;
+using AbpAdmin.Permissions;
 
 namespace AbpAdmin.Identity;
 
@@ -17,17 +17,37 @@ public class RoleUserDto : EntityDto<Guid>
 
     public string? Name { get; set; }
 
-    [Masked(MaskKindEnum.Email, PlaintextPermission = IdentityPermissions.Users.Update)]
+    [Masked(MaskKindEnum.Email, PlaintextPermission = AbpAdminPermissions.Identity.Users.ViewContact)]
     public string? Email { get; set; }
 
-    [Masked(MaskKindEnum.Mobile, PlaintextPermission = IdentityPermissions.Users.Update)]
+    [Masked(MaskKindEnum.Mobile, PlaintextPermission = AbpAdminPermissions.Identity.Users.ViewContact)]
     public string? PhoneNumber { get; set; }
 
     /// <summary>账号启用状态。禁用用户的角色仍在，但无法登录。</summary>
     public bool IsActive { get; set; }
 
-    /// <summary>锁定截止时间（null = 未锁定）。列表上区分「有角色但被锁」与正常成员。</summary>
+    /// <summary>锁定截止时间。没有安全信息查看权限时也返回 null。</summary>
     public DateTimeOffset? LockoutEnd { get; set; }
 
     public DateTime CreationTime { get; set; }
+}
+
+/// <summary>计数不受表内筛选影响。TotalCount 是当前筛选的持有人数。</summary>
+public sealed class RoleUsageDto : PagedResultDto<RoleHolderDto>
+{
+    public int DirectCount { get; init; }
+    public int HolderCount { get; init; }
+    public RoleDepartmentDto[] Departments { get; init; } = [];
+}
+
+public sealed class RoleDepartmentDto : EntityDto<Guid>
+{
+    public string DisplayName { get; init; } = string.Empty;
+}
+
+public sealed class RoleHolderDto : EntityDto<Guid>
+{
+    public string? DisplayName { get; init; }
+    public bool IsDirect { get; set; }
+    public Guid[] DepartmentIds { get; set; } = [];
 }

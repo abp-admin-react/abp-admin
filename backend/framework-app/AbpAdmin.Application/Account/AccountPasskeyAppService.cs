@@ -119,9 +119,6 @@ public class AccountPasskeyAppService : AbpAdminAppService, IAccountPasskeyAppSe
             .Replace('/', '_');
     }
 
-    /// <summary>
-    /// 删除凭据 Id 来自 URL。垃圾 / 截断的 base64url 直接当找不到，不把 FormatException 漏成 500。
-    /// </summary>
     private static byte[] DecodeCredentialId(string credentialId)
     {
         if (string.IsNullOrWhiteSpace(credentialId) || credentialId.Length > 512)

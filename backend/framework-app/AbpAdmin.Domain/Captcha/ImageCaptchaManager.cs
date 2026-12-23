@@ -7,10 +7,6 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Captcha;
 
-/// <summary>
-/// 自托管图形验证码的服务端状态（对标 RuoYi sys 登录验证码）。
-/// 只存答案的 SHA-256（不存明文），一次性：校验即消费。
-/// </summary>
 [Serializable]
 [IgnoreMultiTenancy]
 public class CaptchaCodeCacheItem
@@ -24,7 +20,6 @@ public class CaptchaCodeCacheItem
     }
 }
 
-/// <summary>图形验证码校验器：生成侧由 CaptchaImageAppService 调 RememberAsync 存答案哈希。</summary>
 public class ImageCaptchaManager : Volo.Abp.Domain.Services.DomainService
 {
     public static readonly TimeSpan DefaultLifetime = TimeSpan.FromMinutes(5);
@@ -47,10 +42,6 @@ public class ImageCaptchaManager : Volo.Abp.Domain.Services.DomainService
             });
     }
 
-    /// <summary>
-    /// 校验并消费（一次性：无论对错都删，防止对同一张图穷举）。
-    /// 校验不区分大小写、忽略首尾空白。
-    /// </summary>
     public virtual async Task<bool> ValidateAndConsumeAsync(Guid id, string? code)
     {
         var key = CalculateCacheKey(id);
@@ -60,7 +51,6 @@ public class ImageCaptchaManager : Volo.Abp.Domain.Services.DomainService
             return false;
         }
 
-        // 先删后比：删除失败（理论上的竞态）只会导致消费不彻底，不会导致绕过
         await _cache.RemoveAsync(key);
 
         return string.Equals(

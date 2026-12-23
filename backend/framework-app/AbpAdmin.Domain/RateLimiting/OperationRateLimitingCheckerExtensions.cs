@@ -2,9 +2,6 @@ using System.Threading.Tasks;
 
 namespace AbpAdmin.RateLimiting;
 
-/// <summary>
-/// <see cref="IOperationRateLimitingChecker"/> 的便捷扩展方法：只传 parameter 字符串。
-/// </summary>
 public static class OperationRateLimitingCheckerExtensions
 {
     public static Task CheckAsync(this IOperationRateLimitingChecker checker, string policyName, string? parameter = null)

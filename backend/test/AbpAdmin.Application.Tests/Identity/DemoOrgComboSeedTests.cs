@@ -1,20 +1,19 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
+using Volo.Abp.Data;
 using Volo.Abp.Identity;
 using Volo.Abp.Modularity;
-using Volo.Abp.Uow;
+using Volo.Abp.MultiTenancy;
+using Volo.Abp.PermissionManagement;
+using Volo.Abp.TenantManagement;
 using Xunit;
 
 namespace AbpAdmin.Identity;
 
-/// <summary>
-/// 组织、角色与用户组合演示种子的结构锁（DemoIdentitySeedContributor.SeedOrgComboDemoAsync）：
-/// 四个演示人物的「部门/角色来源」对照是页面问号说明的活样例，结构漂移会让说明与数据脱节。
-/// 权限「来自 OU 绑定角色」的声明解析是 ABP 框架行为（登录时把 OU 角色并入 claims），
-/// 这里锁数据面：绑定关系存在 + 李工无直接角色 + 张智多部门/王财复用财务角色/赵营销直接分配。
-/// </summary>
 public abstract class DemoOrgComboSeedTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -24,16 +23,18 @@ public abstract class DemoOrgComboSeedTests<TStartupModule> : AbpAdminApplicatio
     private readonly OrganizationUnitManager _ouManager;
     private readonly IdentityUserManager _userManager;
 
-    /// <summary>直调种子并连跑两遍：测试宿主环境钉 Production，自动播种被门控关闭
-    /// （见 LedgerTestModule 注释），幂等锁必须在用例内自证。</summary>
+    private DemoIdentitySeedContributor Demo(string? enabled = "true")
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        if (enabled != null) configuration["App:SeedDemoData"] = enabled;
+        return ActivatorUtilities.CreateInstance<DemoIdentitySeedContributor>(ServiceProvider, configuration);
+    }
+
     private async Task SeedTwiceAsync()
     {
-        // 直调不用 WithUnitOfWorkAsync 包裹：根容器解析的 contributor 与包裹 scope 的
-        // DbContext 混用会让 OU 父子链在同一批未提交插入里互相不可见；
-        // 直调时各 manager 调用自带 UoW 逐次提交，跨调用走已提交状态——migrator 真实
-        // 路径是单一环境 UoW（同上下文跟踪可见），两条路径语义一致。
-        await GetRequiredService<DemoIdentitySeedContributor>().SeedOrgComboDemoAsync();
-        await GetRequiredService<DemoIdentitySeedContributor>().SeedOrgComboDemoAsync();
+        var demo = Demo();
+        await demo.SeedAsync(new DataSeedContext());
+        await demo.SeedAsync(new DataSeedContext());
     }
 
     protected DemoOrgComboSeedTests()
@@ -46,6 +47,196 @@ public abstract class DemoOrgComboSeedTests<TStartupModule> : AbpAdminApplicatio
     }
 
     [Fact]
+    public async Task Requires_Explicit_Opt_In_At_Host()
+    {
+        foreach (var setting in new string?[] { null, "false", "yes" })
+            await Demo(setting).SeedAsync(new DataSeedContext());
+        await Demo().SeedAsync(new DataSeedContext(Guid.NewGuid()));
+        (await GetRequiredService<ITenantRepository>().FindByNameAsync("DEMO")).ShouldBeNull();
+        (await _users.FindByNormalizedUserNameAsync("FIN-VIEWER")).ShouldBeNull();
+        (await _roles.FindByNormalizedNameAsync("FIN-ACCOUNTANT")).ShouldBeNull();
+        (await _ous.GetListAsync()).ShouldNotContain(ou => ou.DisplayName == "演示集团");
+    }
+
+    [Fact]
+    public async Task Finance_Uses_Nondefault_Roles_And_Org_Roles_Have_No_Finance_Access()
+    {
+        await SeedTwiceAsync();
+        var grants = GetRequiredService<IPermissionGrantRepository>();
+        async Task CheckFinanceRoleAsync(string name, string[] expected)
+        {
+            var role = await _roles.FindByNormalizedNameAsync(name.ToUpperInvariant());
+            role.ShouldNotBeNull();
+            role.IsDefault.ShouldBeFalse();
+            var user = await _userManager.FindByNameAsync(name);
+            user.ShouldNotBeNull();
+            (await _users.GetUserIdListByRoleIdAsync(role.Id)).ShouldBe([user.Id]);
+            (await grants.GetListAsync("U", user.Id.ToString())).ShouldBeEmpty();
+            (await grants.GetListAsync("R", name)).Select(g => g.Name).ShouldBe(expected, ignoreOrder: true);
+        }
+
+        await CheckFinanceRoleAsync("fin-viewer",
+            ["Finance.Ledger.View", "Finance.Voucher.View", "Finance.BizDoc.View", "Finance.Balance.View"]);
+        (await grants.GetListAsync("R", "employee")).ShouldBeEmpty();
+        (await grants.GetListAsync("R", "dept-manager")).Select(g => g.Name)
+            .ShouldBe(["AbpAdmin.OrganizationUnits", "AbpIdentity.Users"], ignoreOrder: true);
+        (await _roles.FindByNormalizedNameAsync("FIN-OPS")).ShouldBeNull();
+        var tenant = await GetRequiredService<ITenantRepository>().FindByNameAsync("DEMO");
+        using var scope = GetRequiredService<ICurrentTenant>().Change(tenant!.Id);
+        await CheckFinanceRoleAsync("fin-ops",
+            ["Finance.Ledger.View", "Finance.Voucher.View", "Finance.Adjust.Create", "Finance.Adjust.Submit"]);
+        await CheckFinanceRoleAsync("fin-boss",
+            ["Finance.Ledger.View", "Finance.Voucher.View", "Finance.Adjust.Approve", "Finance.Adjust.Reject"]);
+        (await _roles.FindByNormalizedNameAsync("FIN-VIEWER")).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Demo_Admin_Uses_Role_Grants_Only_And_Receives_The_Same_Upgrade_As_Other_Tenants()
+    {
+        var demo = Demo();
+        var tenants = GetRequiredService<ITenantRepository>();
+        var current = GetRequiredService<ICurrentTenant>();
+        var grants = GetRequiredService<IPermissionGrantRepository>();
+        await WithUnitOfWorkAsync(() => demo.SeedAsync(new DataSeedContext()));
+        var tenant = await tenants.FindByNameAsync("DEMO");
+        tenant.ShouldNotBeNull();
+        using (current.Change(tenant.Id))
+        {
+            var admin = await _userManager.FindByNameAsync("admin");
+            admin.ShouldNotBeNull();
+            admin.Name.ShouldBe("demo 租户管理员");
+            admin.Email.ShouldBe("admin@demo.local");
+            (await _userManager.CheckPasswordAsync(admin, "1q2w3E*")).ShouldBeTrue();
+            (await _userManager.IsInRoleAsync(admin, "admin")).ShouldBeTrue();
+            (await grants.GetListAsync("U", admin.Id.ToString())).ShouldBeEmpty();
+            var initial = await grants.GetListAsync("R", "admin");
+            initial.ShouldContain(g => g.Name == IdentityPermissions.Roles.ManagePermissions);
+            await grants.DeleteManyAsync(initial, autoSave: true);
+        }
+
+        await WithUnitOfWorkAsync(() => demo.SeedAsync(new DataSeedContext()));
+        using (current.Change(tenant.Id))
+        {
+            await GetRequiredService<AbpAdminPermissionDataSeedContributor>().SeedAsync(new DataSeedContext(tenant.Id));
+            var admin = await _userManager.FindByNameAsync("admin");
+            (await grants.GetListAsync("R", "admin"))
+                .ShouldContain(g => g.Name == IdentityPermissions.Roles.ManagePermissions);
+            (await grants.GetListAsync("U", admin!.Id.ToString())).ShouldBeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task Rerun_Leaves_Manually_Removed_Memberships_Alone()
+    {
+        await Demo().SeedAsync(new DataSeedContext());
+        var tenant = await GetRequiredService<ITenantRepository>().FindByNameAsync("DEMO");
+        var current = GetRequiredService<ICurrentTenant>();
+        var employee = await _roles.FindByNormalizedNameAsync("EMPLOYEE");
+        var rd = (await _ous.GetListAsync()).Single(ou => ou.DisplayName == "研发部");
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var li = await _userManager.FindByNameAsync("li.dev");
+            await _ouManager.RemoveRoleFromOrganizationUnitAsync(employee!.Id, rd.Id);
+            await _userManager.RemoveFromOrganizationUnitAsync(li!, rd);
+        });
+        using (current.Change(tenant!.Id))
+        {
+            await WithUnitOfWorkAsync(async () =>
+            {
+                var ops = await _userManager.FindByNameAsync("fin-ops");
+                (await _userManager.RemoveFromRoleAsync(ops!, "fin-ops")).Succeeded.ShouldBeTrue();
+            });
+        }
+        await Demo().SeedAsync(new DataSeedContext());
+        (await _ous.GetRolesAsync(rd)).ShouldNotContain(role => role.Id == employee!.Id);
+        (await _userManager.GetOrganizationUnitsAsync((await _userManager.FindByNameAsync("li.dev"))!))
+            .ShouldNotContain(ou => ou.Id == rd.Id);
+        using (current.Change(tenant.Id))
+        {
+            var ops = await _userManager.FindByNameAsync("fin-ops");
+            (await _userManager.IsInRoleAsync(ops!, "fin-ops")).ShouldBeFalse();
+        }
+    }
+
+    [Theory]
+    [InlineData("user")]
+    [InlineData("role")]
+    [InlineData("orphan")]
+    public async Task Existing_Host_Identities_And_Orphaned_Grants_Are_Not_Used_By_Demo(string conflict)
+    {
+        var grants = GetRequiredService<IPermissionGrantRepository>();
+        if (conflict == "user")
+        {
+            var user = new IdentityUser(Guid.NewGuid(), "wang.fm", "existing@example.com");
+            (await _userManager.CreateAsync(user)).Succeeded.ShouldBeTrue();
+        }
+        else if (conflict == "role")
+        {
+            var role = new IdentityRole(Guid.NewGuid(), "employee") { IsDefault = false };
+            (await GetRequiredService<IdentityRoleManager>().CreateAsync(role)).Succeeded.ShouldBeTrue();
+        }
+        else
+        {
+            await WithUnitOfWorkAsync(() => GetRequiredService<IPermissionDataSeeder>()
+                .SeedAsync("R", "fin-viewer", [IdentityPermissions.Roles.ManagePermissions]));
+        }
+
+        await Demo().SeedAsync(new DataSeedContext());
+        (await GetRequiredService<ITenantRepository>().FindByNameAsync("DEMO")).ShouldBeNull();
+        (await _roles.FindByNormalizedNameAsync("FIN-VIEWER")).ShouldBeNull();
+        (await _userManager.FindByNameAsync("li.dev")).ShouldBeNull();
+        (await grants.GetListAsync("R", "employee")).ShouldBeEmpty();
+        if (conflict == "user")
+        {
+            var user = await _userManager.FindByNameAsync("wang.fm");
+            user!.Email.ShouldBe("existing@example.com");
+            (await _userManager.GetRolesAsync(user)).ShouldBeEmpty();
+            (await _userManager.GetOrganizationUnitsAsync(user)).ShouldBeEmpty();
+        }
+        if (conflict == "orphan")
+            (await grants.GetListAsync("R", "fin-viewer")).Single().Name.ShouldBe(IdentityPermissions.Roles.ManagePermissions);
+    }
+
+    [Fact]
+    public async Task Old_Demo_Tenant_Keeps_Existing_Direct_Grants_Without_New_Roles()
+    {
+        var tenant = await GetRequiredService<ITenantManager>().CreateAsync("demo");
+        await GetRequiredService<ITenantRepository>().InsertAsync(tenant, autoSave: true);
+        var current = GetRequiredService<ICurrentTenant>();
+        var id = Guid.NewGuid();
+        using (current.Change(tenant.Id))
+        {
+            var user = new IdentityUser(id, "fin-ops", "fin-ops@demo.local", tenant.Id);
+            (await _userManager.CreateAsync(user)).Succeeded.ShouldBeTrue();
+            await WithUnitOfWorkAsync(() => GetRequiredService<IPermissionDataSeeder>()
+                .SeedAsync("U", id.ToString(), ["Finance.Ledger.View"], tenant.Id));
+        }
+        await Demo().SeedAsync(new DataSeedContext());
+        (await _userManager.FindByNameAsync("fin-viewer")).ShouldBeNull();
+        using (current.Change(tenant.Id))
+        {
+            (await _roles.FindByNormalizedNameAsync("FIN-OPS")).ShouldBeNull();
+            (await _userManager.FindByNameAsync("fin-boss")).ShouldBeNull();
+            var direct = await GetRequiredService<IPermissionGrantRepository>().GetListAsync("U", id.ToString());
+            direct.Single().Name.ShouldBe("Finance.Ledger.View");
+        }
+    }
+
+    [Fact]
+    public async Task Rerunning_Demo_Does_Not_Restore_Revoked_Finance_Operations()
+    {
+        await SeedTwiceAsync();
+        var repository = GetRequiredService<IPermissionGrantRepository>();
+        string[] operations = ["Finance.Account.Manage", "Finance.Voucher.Reverse"];
+        var initial = await repository.GetListAsync(operations, "R", "fin-accountant");
+        initial.Select(g => g.Name).ShouldBe(operations, ignoreOrder: true);
+        (await repository.GetListAsync(operations, "R", "fin-boss")).ShouldBeEmpty();
+        await repository.DeleteManyAsync(initial, autoSave: true);
+        await SeedTwiceAsync();
+        (await repository.GetListAsync(operations, "R", "fin-accountant")).ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task Org_Tree_And_Ou_Role_Binding_Should_Be_Seeded()
     {
         await SeedTwiceAsync();
@@ -55,10 +246,8 @@ public abstract class DemoOrgComboSeedTests<TStartupModule> : AbpAdminApplicatio
         byName.ContainsKey("研发部").ShouldBeTrue();
 
         var rd = byName["研发部"];
-        // OU 树父子：研发部挂在技术中心下
         rd.ParentId.ShouldBe(byName["技术中心"].Id);
 
-        // 研发部绑定了「普通员工」——李工的权限来源（组合玩法的关键演示点）
         var employee = await _roles.FindByNormalizedNameAsync("EMPLOYEE");
         employee.ShouldNotBeNull();
         var rdRoles = await _ous.GetRolesAsync(rd);
@@ -72,11 +261,6 @@ public abstract class DemoOrgComboSeedTests<TStartupModule> : AbpAdminApplicatio
         var li = await _users.FindByNormalizedUserNameAsync("LI.DEV");
         li.ShouldNotBeNull();
 
-        // 仓储层 includeOURoles:false 只看直接分配——李工确实一个直接角色都没有；
-        // userManager 全量角色含「普通员工」——证明 OU 绑定的角色进了用户的角色解析（教学点的行为证据）
-        // ABP 10.7 仓储/管理器的角色查询都并入了 OU 角色（登录声明解析口径）——「直接分配」
-        // 的判据换成按角色反查直接成员名单（GetUserIdListByRoleIdAsync 只看 UserRoles 表）：
-        // 李工不在「普通员工」直接名单（他的该角色来自研发部 OU 绑定），对照组赵营销在
         var employeeRole = await _roles.FindByNormalizedNameAsync("EMPLOYEE");
         employeeRole.ShouldNotBeNull();
         var directEmployeeUserIds = await _users.GetUserIdListByRoleIdAsync(employeeRole.Id);

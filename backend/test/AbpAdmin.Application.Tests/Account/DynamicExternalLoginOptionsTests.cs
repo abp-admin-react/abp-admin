@@ -9,11 +9,6 @@ using Xunit;
 
 namespace AbpAdmin.Account;
 
-/* 外部登录每租户动态配置集成测试。
- * 覆盖：两个租户各配一套不同的 GitHub 凭据，各自解析出各自值（租户隔离）；
- * ClientSecret 在数据库里是密文（SettingDefinition 标记 isEncrypted），读出时为明文。
- * Host 层的 DynamicExternalLoginOptionsManager 只是读取核心的薄包装。
- */
 public abstract class DynamicExternalLoginOptionsTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -96,7 +91,6 @@ public abstract class DynamicExternalLoginOptionsTests<TStartupModule> : AbpAdmi
         await _settingManager.SetForTenantAsync(
             tenantId, "AbpAdmin.Account.ExternalLogin.GitHub.ClientSecret", plainSecret);
 
-        // 数据库里的原始值必须是密文
         var stored = await WithUnitOfWorkAsync(async () =>
             await _settingRepository.FindAsync(
                 "AbpAdmin.Account.ExternalLogin.GitHub.ClientSecret", "T", tenantId.ToString()));
@@ -105,7 +99,6 @@ public abstract class DynamicExternalLoginOptionsTests<TStartupModule> : AbpAdmi
         stored!.Value.ShouldNotBeNullOrEmpty();
         stored.Value.ShouldNotBe(plainSecret, "ClientSecret 的设置值必须加密存储");
 
-        // 读取侧（ISettingProvider）解密回明文
         using (_currentTenant.Change(tenantId))
         {
             var settings = await _externalLoginSettingsManager.GetProviderSettingsAsync("GitHub");

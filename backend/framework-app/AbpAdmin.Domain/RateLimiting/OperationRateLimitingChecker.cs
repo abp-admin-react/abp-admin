@@ -1,39 +1,29 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Volo.Abp;
 using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.RateLimiting;
 
-/// <summary>
-/// 操作限流检查器主实现。
-/// 多规则 AND 检查顺序：先对所有规则做只读检查，全部通过后才逐个递增。
-/// 注意：这不是跨规则的原子事务，两个并发请求在极端时序下可能都通过只读检查然后都递增，短暂超出限额（有意取舍）。
-/// </summary>
 public class OperationRateLimitingChecker : IOperationRateLimitingChecker
 {
     private readonly IOperationRateLimitingPolicyProvider _policyProvider;
     private readonly IServiceProvider _serviceProvider;
     private readonly ICurrentTenant _currentTenant;
-    private readonly ILogger<OperationRateLimitingChecker> _logger;
     private readonly AbpAdminOperationRateLimitingOptions _options;
 
     public OperationRateLimitingChecker(
         IOperationRateLimitingPolicyProvider policyProvider,
         IServiceProvider serviceProvider,
         ICurrentTenant currentTenant,
-        ILogger<OperationRateLimitingChecker> logger,
         IOptions<AbpAdminOperationRateLimitingOptions> options)
     {
         _policyProvider = policyProvider;
         _serviceProvider = serviceProvider;
         _currentTenant = currentTenant;
-        _logger = logger;
         _options = options.Value;
     }
 
@@ -47,26 +37,22 @@ public class OperationRateLimitingChecker : IOperationRateLimitingChecker
         var policy = GetPolicyOrThrow(policyName);
         var ruleContexts = await BuildRuleContextsAsync(policy, context);
 
-        // 第一步：对所有规则做只读检查
-        var deniedResults = new List<(OperationRateLimitingRuleConfig Config, OperationRateLimitingRuleResult Result)>();
+        (OperationRateLimitingRuleConfig Config, OperationRateLimitingRuleResult Result)? firstDenial = null;
         foreach (var (config, ruleContext, rule) in ruleContexts)
         {
             var result = await rule.CheckAsync(ruleContext);
             if (!result.IsAllowed)
             {
-                deniedResults.Add((config, result));
+                firstDenial ??= (config, result);
             }
         }
 
-        // 第二步：如果有任何规则拒绝，抛异常（不递增任何计数）
-        if (deniedResults.Count > 0)
+        if (firstDenial is { } denied)
         {
-            var (config, result) = deniedResults.First();
-            throw CreateException(policyName, config, result, context);
+            throw CreateException(policyName, denied.Config, denied.Result, context);
         }
 
-        // 第三步：全部通过后，逐个递增
-        foreach (var (config, ruleContext, rule) in ruleContexts)
+        foreach (var (_, ruleContext, rule) in ruleContexts)
         {
             await rule.IncrementAsync(ruleContext);
         }
@@ -98,52 +84,35 @@ public class OperationRateLimitingChecker : IOperationRateLimitingChecker
     {
         if (!_options.IsEnabled)
         {
-            return new OperationRateLimitingStatus
-            {
-                IsAllowed = true,
-                RemainingCount = int.MaxValue,
-                RetryAfter = null,
-                MaxCount = int.MaxValue,
-                CurrentCount = 0
-            };
+            return UnlimitedStatus();
         }
 
         var policy = GetPolicyOrThrow(policyName);
         var ruleContexts = await BuildRuleContextsAsync(policy, context);
 
-        // 聚合所有规则的状态：取最严格的（IsAllowed=false 优先，否则 RemainingCount 最小）
         OperationRateLimitingStatus? mostRestrictive = null;
         foreach (var (config, ruleContext, rule) in ruleContexts)
         {
             var status = await rule.GetStatusAsync(ruleContext);
             status.MaxCount = config.MaxCount;
 
-            if (mostRestrictive == null)
+            if (mostRestrictive == null ||
+                (!status.IsAllowed && mostRestrictive.IsAllowed) ||
+                (status.IsAllowed == mostRestrictive.IsAllowed && status.RemainingCount < mostRestrictive.RemainingCount))
             {
                 mostRestrictive = status;
             }
-            else
-            {
-                if (!status.IsAllowed && mostRestrictive.IsAllowed)
-                {
-                    mostRestrictive = status;
-                }
-                else if (status.IsAllowed == mostRestrictive.IsAllowed && status.RemainingCount < mostRestrictive.RemainingCount)
-                {
-                    mostRestrictive = status;
-                }
-            }
         }
 
-        return mostRestrictive ?? new OperationRateLimitingStatus
-        {
-            IsAllowed = true,
-            RemainingCount = int.MaxValue,
-            RetryAfter = null,
-            MaxCount = int.MaxValue,
-            CurrentCount = 0
-        };
+        return mostRestrictive ?? UnlimitedStatus();
     }
+
+    private static OperationRateLimitingStatus UnlimitedStatus() => new()
+    {
+        IsAllowed = true,
+        RemainingCount = int.MaxValue,
+        MaxCount = int.MaxValue
+    };
 
     public async Task ResetAsync(string policyName, OperationRateLimitingContext context)
     {
@@ -227,17 +196,12 @@ public class OperationRateLimitingChecker : IOperationRateLimitingChecker
 
     private static string GetRuleKey(OperationRateLimitingRuleConfig ruleConfig)
     {
-        // 命名后用名字；不命名时由 Duration+MaxCount+PartitionType 派生
         return ruleConfig.Name
             ?? $"{ruleConfig.Duration.TotalSeconds}:{ruleConfig.MaxCount}:{ruleConfig.PartitionType}";
     }
 
     private async Task<string> BuildCacheKeyAsync(string policyName, string ruleKey, string? partitionKey, bool multiTenancy)
     {
-        // 问题13 修复：分区解析失败（未标 [RateLimitingParameter]、DTO 未实现接口、参数值为 null）
-        // 时回退 ClientIp 分区，避免所有用户/来源共用同一个 "null" 计数桶——攻击者可故意发
-        // 无参/空参请求把该桶配额烧光，造成对正常用户的拒绝服务。IP 也拿不到（非 HTTP 上下文）
-        // 才落到 "unknown"。
         var partition = partitionKey;
         if (partition == null)
         {
@@ -247,9 +211,6 @@ public class OperationRateLimitingChecker : IOperationRateLimitingChecker
             partition ??= "unknown";
         }
 
-        // 键长收口（防内存 DoS 的最后一道）：自定义解析器可能绕过各内置解析器的 Bound，
-        // 在拼键前统一钳到 MaxLength——分区键进 Redis 键，无界用户输入即微软限流文档点名的
-        // "unbounded user-controlled input" 反模式。已界的输入此处为无操作。
         partition = OperationRateLimitingPartitionKeys.Bound(partition);
 
         if (multiTenancy)
@@ -268,7 +229,6 @@ public class OperationRateLimitingChecker : IOperationRateLimitingChecker
     {
         var exception = new AbpAdminOperationRateLimitingException(result.ErrorCode!);
 
-        // 填充 Data 字典（10 个约定键）
         exception.Data["PolicyName"] = policyName;
         exception.Data["MaxCount"] = ruleConfig.MaxCount;
         exception.Data["CurrentCount"] = ruleConfig.MaxCount - result.RemainingCount;
@@ -280,7 +240,6 @@ public class OperationRateLimitingChecker : IOperationRateLimitingChecker
         exception.Data["WindowDescription"] = result.WindowDescription;
         exception.Data["RuleDetails"] = $"{ruleConfig.PartitionType} 分区，{result.WindowDescription}";
 
-        // 复制 ExtraProperties（注意不要放敏感信息）
         foreach (var (key, value) in context.ExtraProperties)
         {
             exception.Data[key] = value;

@@ -2,9 +2,6 @@ using Microsoft.Extensions.Options;
 
 namespace AbpAdmin.RateLimiting;
 
-/// <summary>
-/// 默认策略提供者，从 AbpAdminOperationRateLimitingOptions 读取。
-/// </summary>
 public class DefaultOperationRateLimitingPolicyProvider : IOperationRateLimitingPolicyProvider
 {
     private readonly AbpAdminOperationRateLimitingOptions _options;

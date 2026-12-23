@@ -13,62 +13,23 @@ using Xunit;
 
 namespace AbpAdmin.Authorization;
 
-/// <summary>
-/// 匿名可达端点全量审计（模块五收口的全局化）：把 SettingUi 裸奔事件的教训从
-/// "逐端点补丁"升级为"系统属性"——任何端点要么带授权元数据（[Authorize]），
-/// 要么被宿主 FallbackPolicy（默认拒绝）兜住；[AllowAnonymous] 只允许出现在
-/// 本测试显式声明的白名单里，新增匿名端点不登记即红。
-/// </summary>
-/// <remarks>
-/// <para>
-/// 这不是 HTTP 层的请求回放（宿主级 TestServer 需要 Redis/DB 齐活，本仓库测试纪律
-/// 刻意不启动完整宿主——见 HostInitializationLogTests 的说明）。这里把宿主真的初始化
-/// 到端点表构建完成（InitializeApplicationAsync），然后对 AuthorizationMiddleware 的
-/// 判定输入做静态断言：该中间件的行为由源码钉死（2026-09 核实）——
-/// 无 IAllowAnonymous 时，元数据里有 IAuthorizeData 就按其组合策略，
-/// 没有就取 FallbackPolicy。因此"端点表 + FallbackPolicy 配置"与中间件的实际放行
-/// 判定是同构的，静态断言覆盖的就是真实行为。
-/// </remarks>
-/// <para>
-/// <b>双向断言</b>：只有"已匿名必登记"是不够的——反例实证（10.6.1 的
-/// end-session 控制器类名是 LogoutController，按 GitHub dev 分支写的 EndSessionController
-/// 匹配了个不存在的类，约定静默失配、全套测试照样绿、SPA 登出炸掉）。所以
-/// <see cref="Login_Flow_Endpoints_Must_Actually_Be_Anonymous"/> 反向钉死登录链路端点
-/// 必须真的携带匿名元数据。
-/// </para>
-/// <para>
-/// 宿主由 <see cref="HostTestBed"/> 提供（进程内共享一份、从不 Dispose、初始化写副作用
-/// 隔离在 Testcontainers PG 的专用 schema abp_admin_hosttest）——约束与动机见其类注释；
-/// 本类与 AnonymousSettingTrimTests 共用同一份宿主。
-/// </para>
-/// </remarks>
 public class AnonymousEndpointSweepTests
 {
     private static Task<WebApplication> HostTask => HostTestBed.HostTask;
 
-    /// <summary>
-    /// 一个匿名端点的判定面：路由模板 + 显示名（控制器动作/页面的全名）。
-    /// </summary>
     private sealed record EndpointInfo(string Template, string DisplayName);
 
-    /// <summary>与 PreLoginRazorPagesConvention.AnonymousPageRoutes 同源的页面路径清单。</summary>
-    /// （声明须先于 AllowedAnonymousAreas：后者初始化器里的 lambda 引用本字段，
-    /// 声明顺序靠后会被编译器流分析判为"可能未初始化"（CS8602）。）
     private static readonly HashSet<string> PreLoginPages =
     [
         "Account/Login", "Account/LoginWith2fa", "Account/LoginWithRecoveryCode",
         "Account/TwoFactorVerification", "Account/Lockout",
-        "Account/ForgotPassword", "Account/ForgotPasswordConfirmation",
+        "Account/ForgotPassword", "Account/PasswordResetLinkSent",
+        "Account/ResetPassword", "Account/ResetPasswordConfirmation",
         "Account/Register", "Account/RegisterConfirmation", "Account/ConfirmEmail",
         "Account/LinkLogin", "Account/LinkLoginCallback",
         "Account/Logout", "Account/LoggedOut", "Account/AccessDenied",
     ];
 
-    /// <summary>
-    /// 显式匿名白名单。每条都要写清"为什么它匿名是安全的"——
-    /// 白名单不是法外之地，是逐条决策的台账。匹配一律收窄到端点身份
-    /// （精确模板 / 精确类型前缀 / 非控制器端点），不用"长得像"的宽匹配。
-    /// </summary>
     private static readonly IReadOnlyList<AllowedAnonymousArea> AllowedAnonymousAreas =
     [
         new(
@@ -78,10 +39,6 @@ public class AnonymousEndpointSweepTests
                  or "connect/endsession"),
 
         new(
-            // 匿名只保留 /health-status 探针端点（k8s/lb 探活不带凭据，
-            // NoExceptionDetails 已防异常回显）。UI 面板整组（/health-ui、/health-api 执行历史、
-            // /healthchecks-webhooks 通知注册管理面）改回 FallbackPolicy 要求登录——原匿名清单
-            // 把可写 webhooks 管理面与执行历史一并暴露给未认证调用方。
             "健康检查探针（k8s/lb 探活不带凭据；NoExceptionDetails 已防异常回显）",
             e => e.Template is "health-status"),
 
@@ -109,10 +66,18 @@ public class AnonymousEndpointSweepTests
 
         new(
             "Account 登录链路 Razor Pages（登录/找回密码/注册确认/2FA/登出——认证发生之前就必须可达；"
-            + "由 PreLoginRazorPagesConvention 按 Precise 页面路径豁免，与该约定的列表逐条对应；"
+            + "按实际页面路径登记，覆盖本地约定及 ABP 自带的 AllowAnonymous；"
             + "/Account/Manage 有显式授权，绝不在此列）",
             e => e.Template.StartsWith("Account/", StringComparison.OrdinalIgnoreCase)
                  && PreLoginPages.Contains(e.Template)),
+
+#if DEBUG
+        new(
+            ".NET 11 调试构建的热重载脚本清单，仅匹配宿主的静态文件及指纹、压缩版本。",
+            e => string.IsNullOrEmpty(e.DisplayName) &&
+                 System.Text.RegularExpressions.Regex.IsMatch(
+                     e.Template, @"^AbpAdmin\.HttpApi\.Host(?:\.[a-z0-9]{10})?\.modules\.json(?:\.gz)?$")),
+#endif
 
         new(
             "wwwroot 静态资源（前端脚本/图片/样式，不含运行时数据；MapAbpStaticAssets 显式豁免，"
@@ -161,7 +126,7 @@ public class AnonymousEndpointSweepTests
             + "长得像的宽匹配」——此前整命名空间前缀放行，任何人在 TokenGateway 里新加/加错的 "
             + "[AllowAnonymous] 动作都会被静默豁免。AdminPlansController 走宿主权限位"
             + "（TokenGateway.Plans.Manage），不属于匿名面，不进本白名单。",
-            e => e.DisplayName.StartsWith("AbpAdmin.TokenGateway.Http.AuthController.Login ", StringComparison.Ordinal) // 尾随空格是边界：容 DisplayName 的 "(程序集)" 后缀，又排除 LoginV2 这类前缀同形动作
+            e => e.DisplayName.StartsWith("AbpAdmin.TokenGateway.Http.AuthController.Login ", StringComparison.Ordinal)
                  || e.DisplayName.StartsWith("AbpAdmin.TokenGateway.Http.ChatController.", StringComparison.Ordinal)
                  || e.DisplayName.StartsWith("AbpAdmin.TokenGateway.Http.WalletController.", StringComparison.Ordinal)),
 
@@ -180,29 +145,36 @@ public class AnonymousEndpointSweepTests
 
     ];
 
-    /// <summary>
-    /// 登录链路必须匿名可达的端点（反向断言）：
-    /// connect 三件套（token=登录、authorize=授权码流程、endsession=SPA 登出）+
-    /// Razor 登录页 + application-configuration/application-localization（前端登录页拉基础
-    /// 配置与本地化；开默认拒绝后它们 401（上游 10.6.1 控制器没有
-    /// [AllowAnonymous]，属"事实上匿名"而非显式豁免）。
-    /// 约定失配（ABP 升级改类名/页面路径）时这里先红，而不是等登录/登出在线上炸了才发现。
-    /// </summary>
     private static readonly string[] MustBeAnonymousTemplates =
     [
         "connect/token",
         "connect/authorize",
         "connect/endsession",
         "Account/Login",
+        "Account/ForgotPassword",
+        "Account/PasswordResetLinkSent",
+        "Account/ResetPassword",
+        "Account/ResetPasswordConfirmation",
         "api/abp/application-configuration",
         "api/abp/application-localization",
+        "api/app/captcha-image",
         "api/abp/multi-tenancy/tenants/by-name/{name}",
         "api/abp/multi-tenancy/tenants/by-id/{id}",
-        // 登录页 <script> 引用的三个脚本端点：302 到登录页 = MIME 拒执行
         "Abp/ApplicationConfigurationScript",
         "Abp/ApplicationLocalizationScript",
         "Abp/ServiceProxyScript",
     ];
+
+    [Theory]
+    [InlineData("AuthController.Login", true)]
+    [InlineData("AuthController.LoginV2", false)]
+    [InlineData("AuthController.LoginCallback", false)]
+    [InlineData("AdminPlansController.Login", false)]
+    public void Token_gateway_only_allows_the_registered_login_action(string action, bool allowed)
+    {
+        var endpoint = new EndpointInfo("api/auth/login", $"AbpAdmin.TokenGateway.Http.{action} (AbpAdmin.TokenGateway)");
+        AllowedAnonymousAreas.Any(area => area.Matches(endpoint)).ShouldBe(allowed);
+    }
 
     [RequiresHostDatabaseFact]
     public async Task FallbackPolicy_Should_Require_Authenticated_User()
@@ -288,9 +260,6 @@ public class AnonymousEndpointSweepTests
         var app = await HostTask;
         var templates = AllRouteEndpoints(app).Select(TemplateOf).ToHashSet();
 
-        // 防空洞通过：初始化没跑起来时端点表为空，上面几条测试会假绿。
-        // /health-status 由 ConfigureHealthChecks 经 AbpEndpointRouterOptions 在模块初始化阶段挂载，
-        // 它存在即证明初始化真的执行到了端点构建。
         templates.Count.ShouldBeGreaterThan(200,
             $"端点表只有 {templates.Count} 条，宿主初始化大概率没跑完整（ABP 宿主通常数百条）。");
 

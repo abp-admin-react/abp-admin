@@ -1,5 +1,6 @@
 using Volo.Abp.Application.Dtos;
 using AbpAdmin.Grids;
+using AbpAdmin.Identity;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -15,19 +16,13 @@ namespace AbpAdmin.Account;
 public class IdentityUserDelegationAppService : AbpAdminAppService, IIdentityUserDelegationAppService
 {
     private readonly IdentityUserDelegationManager _delegationManager;
-    private readonly IdentityUserManager _userManager;
-    private readonly IIdentityUserRepository _userRepository;
     private readonly IAccountProAppService _accountProAppService;
 
     public IdentityUserDelegationAppService(
         IdentityUserDelegationManager delegationManager,
-        IdentityUserManager userManager,
-        IIdentityUserRepository userRepository,
         IAccountProAppService accountProAppService)
     {
         _delegationManager = delegationManager;
-        _userManager = userManager;
-        _userRepository = userRepository;
         _accountProAppService = accountProAppService;
     }
 
@@ -78,11 +73,7 @@ public class IdentityUserDelegationAppService : AbpAdminAppService, IIdentityUse
             throw new BusinessException(AbpAdminDomainErrorCodes.Account.InvalidDelegationPeriod);
         }
 
-        var target = await _userManager.FindByIdAsync(input.TargetUserId.ToString());
-        if (target == null)
-        {
-            throw new BusinessException(AbpAdminDomainErrorCodes.Account.ImpersonationTargetUserNotFound);
-        }
+        await LazyServiceProvider.LazyGetRequiredService<EmployeeDirectory>().EnsureVisibleAsync(input.TargetUserId);
 
         await _delegationManager.DelegateNewUserAsync(
             CurrentUser.GetId(),
@@ -137,24 +128,20 @@ public class IdentityUserDelegationAppService : AbpAdminAppService, IIdentityUse
         };
     }
 
-    /// <summary>
-    /// 补用户名：仓储批量接口一次查询取回全部相关用户（替代去重后逐个 FindByIdAsync 的 N+1）。
-    /// 用户已删时用户名为空，不把查找失败抬成 404（列表仍要能看）。
-    /// </summary>
     private async Task FillUserNamesAsync(List<IdentityUserDelegationDto> list)
     {
-        var ids = list
-            .SelectMany(item => new[] { item.SourceUserId, item.TargetUserId })
-            .Distinct()
-            .ToList();
-
-        var users = await _userRepository.GetListByIdsAsync(ids);
-        var names = users.ToDictionary(u => u.Id, u => u.UserName);
+        var ids = list.SelectMany(item => new[] { item.SourceUserId, item.TargetUserId });
+        var names = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>().UserDisplayNamesAsync(ids);
+        names[CurrentUser.GetId()] = CurrentUser.UserName;
 
         foreach (var item in list)
         {
-            item.SourceUserName = names.GetValueOrDefault(item.SourceUserId);
-            item.TargetUserName = names.GetValueOrDefault(item.TargetUserId);
+            if (item.SourceUserId is { } source && names.TryGetValue(source, out var sourceName))
+                item.SourceUserName = sourceName;
+            else item.SourceUserId = null;
+            if (item.TargetUserId is { } target && names.TryGetValue(target, out var targetName))
+                item.TargetUserName = targetName;
+            else item.TargetUserId = null;
         }
     }
 }

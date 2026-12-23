@@ -1,22 +1,22 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
-using AbpAdmin.OpenIddict;
+using AbpAdmin.Grids;
+using AbpAdmin.Identity;
 using Shouldly;
 using Volo.Abp;
+using Volo.Abp.Data;
 using Volo.Abp.Domain.Repositories;
+using Volo.Abp.Identity;
 using Volo.Abp.Modularity;
 using OpenIddict.Abstractions;
 using Volo.Abp.OpenIddict.Applications;
 using Volo.Abp.OpenIddict.Authorizations;
 using Volo.Abp.OpenIddict.Tokens;
-using Volo.Abp.Uow;
 using Xunit;
 
 namespace AbpAdmin.OpenIddict;
 
-/* 令牌/授权管理测试：吊销幂等与级联、按用户吊销对称性、组合过滤（Subject+ApplicationId
- * 同时生效）、Prune 保留期（刚兑换的令牌必须保留供重放检测）。 */
 public abstract class OpenIddictTokenAdminAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -79,11 +79,58 @@ public abstract class OpenIddictTokenAdminAppServiceTests<TStartupModule> : AbpA
     }
 
     [Fact]
+    public async Task Tokens_And_Authorizations_Search_Visible_Names_Without_Replacing_Subject()
+    {
+        var (_, subject, missing) = await SeedAsync();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var user = new IdentityUser(subject, "op-user", "op-user@example.test");
+            user.SetProperty(UserNickname.PropertyName, "令牌测试员工");
+            await GetRequiredService<IRepository<IdentityUser, Guid>>().InsertAsync(user, autoSave: true);
+        });
+
+        var input = new GridQueryInput { Keyword = "令牌测试员工" };
+        var token = (await _appService.QueryTokensAsync(input)).Items.ShouldHaveSingleItem();
+        var authorization = (await _appService.QueryAuthorizationsAsync(input)).Items.ShouldHaveSingleItem();
+        token.Subject.ShouldBe(subject.ToString());
+        token.UserDisplayName.ShouldBe("令牌测试员工");
+        authorization.Subject.ShouldBe(token.Subject);
+        authorization.UserDisplayName.ShouldBe(token.UserDisplayName);
+
+        var byId = await _appService.QueryTokensAsync(new GridQueryInput { Keyword = missing.ToString() });
+        byId.Items.ShouldHaveSingleItem().UserDisplayName.ShouldBeNull();
+        (await _appService.GetAuthorizationsAsync(new() { Subject = token.Subject }))
+            .Items.ShouldHaveSingleItem().UserDisplayName.ShouldBe("令牌测试员工");
+    }
+
+    [Fact]
+    public async Task Subject_Without_A_Visible_Local_Account_Remains_Copyable_But_Unnamed()
+    {
+        var (app, subject, _) = await SeedAsync();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var user = new IdentityUser(subject, "hidden@example.test", "hidden@example.test");
+            await GetRequiredService<IRepository<IdentityUser, Guid>>().InsertAsync(user, autoSave: true);
+            await _tokenRepository.InsertAsync(new OpenIddictToken(Guid.NewGuid())
+            {
+                ApplicationId = app.Id, Subject = "worker-client", Type = "access_token",
+                Status = OpenIddictConstants.Statuses.Valid, CreationDate = DateTime.UtcNow,
+            }, autoSave: true);
+        });
+
+        var rows = await _appService.QueryTokensAsync(new GridQueryInput());
+        rows.TotalCount.ShouldBe(3);
+        rows.Items.ShouldContain(x => x.Subject == "worker-client" && x.UserDisplayName == null);
+        rows.Items.ShouldContain(x => x.Subject == subject.ToString() && x.UserDisplayName == null);
+        (await _appService.QueryAuthorizationsAsync(new GridQueryInput { Keyword = "hidden@example.test" }))
+            .TotalCount.ShouldBe(0);
+    }
+
+    [Fact]
     public async Task GetTokens_Should_Apply_Subject_And_Application_Together()
     {
         var (app, subject1, _) = await SeedAsync();
 
-        // Subject 与 ApplicationId 同传：两者同时生效（回归：曾因 if/else 静默丢弃 ApplicationId）
         var result = await _appService.GetTokensAsync(new OpenIddictTokenListInput
         {
             Subject = subject1.ToString(),
@@ -104,7 +151,7 @@ public abstract class OpenIddictTokenAdminAppServiceTests<TStartupModule> : AbpA
         var token = (await _tokenRepository.GetListAsync(x => x.Subject == subject1.ToString())).Single();
 
         await _appService.RevokeTokenAsync(token.Id);
-        await _appService.RevokeTokenAsync(token.Id); // 二次吊销不抛异常
+        await _appService.RevokeTokenAsync(token.Id);
 
         var after = await _tokenRepository.FindAsync(token.Id);
         after!.Status.ShouldBe(OpenIddictConstants.Statuses.Revoked);
@@ -151,12 +198,11 @@ public abstract class OpenIddictTokenAdminAppServiceTests<TStartupModule> : AbpA
     {
         var (_, subject1, _) = await SeedAsync();
         var token = (await _tokenRepository.GetListAsync(x => x.Subject == subject1.ToString())).Single();
-        token.RedemptionDate = DateTime.UtcNow.AddMinutes(-5); // 刚兑换 5 分钟
+        token.RedemptionDate = DateTime.UtcNow.AddMinutes(-5);
         await WithUnitOfWorkAsync(() => _tokenRepository.UpdateAsync(token, autoSave: true));
 
         var result = await _appService.PruneAsync();
 
-        // 刚兑换的令牌必须保留（14 天保留窗供重放检测），不会被立即清理
         (await _tokenRepository.FindAsync(token.Id)).ShouldNotBeNull();
         _ = result;
     }

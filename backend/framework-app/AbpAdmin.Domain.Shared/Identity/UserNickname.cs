@@ -22,14 +22,15 @@ public static class UserNickname
     public static bool IsMismatchedEmailLogin(string? login, string? email) =>
         login != null && IsEmailAddress(login) && !string.Equals(login, email, StringComparison.OrdinalIgnoreCase);
 
-    // ABP requires a unique login name even when the user signs in with email.
     public static string NewLoginName() => $"user-{Guid.NewGuid():N}";
+
+    public static string? SafeLoginName(string? login, string? phoneNumber) =>
+        login == phoneNumber ? null : SafeLoginName(login);
 
     public static string? SafeLoginName(string? login) =>
         login == null || EmailAddress.IsValid(login) ? null : login;
 }
 
-// Registration accepts an optional extension for older API clients; a supplied nickname follows the same policy as the form.
 [AttributeUsage(AttributeTargets.Property)]
 public sealed class OptionalNicknameAttribute : ValidationAttribute
 {

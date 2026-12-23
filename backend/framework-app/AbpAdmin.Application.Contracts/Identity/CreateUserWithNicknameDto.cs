@@ -1,3 +1,4 @@
+using System;
 using System.ComponentModel.DataAnnotations;
 using Volo.Abp.Auditing;
 using Volo.Abp.Identity;
@@ -19,6 +20,7 @@ public sealed class CreateUserWithNicknameDto
     public bool IsActive { get; set; } = true;
     public bool LockoutEnabled { get; set; } = true;
     public string[]? RoleNames { get; set; }
+    public Guid[]? OrganizationUnitIds { get; set; }
 
     public IdentityUserCreateDto ToIdentityInput()
     {
@@ -34,7 +36,6 @@ public sealed class CreateUserWithNicknameDto
             LockoutEnabled = LockoutEnabled,
             RoleNames = RoleNames,
         };
-        // An empty string distinguishes a missing required nickname on this endpoint from an old API request.
         input.ExtraProperties[UserNickname.PropertyName] = Nickname ?? "";
         return input;
     }

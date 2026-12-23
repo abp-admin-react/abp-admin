@@ -10,19 +10,8 @@ using Volo.Abp.OpenIddict.Applications;
 
 namespace AbpAdmin.OpenIddict;
 
-/// <summary>
-/// 把 Create/Update DTO 应用到 <see cref="AbpApplicationDescriptor"/> 的唯一入口。
-/// 旧实现把一组权限写死、且更新时 Permissions 只 Add 不 Clear（只增不减），
-/// 这里一律 <see cref="HashSet{T}.Clear"/> 后按入参重建。
-///
-/// 三条派生规则在服务端实现（直接调 API 也保证一致，前端只是镜像成 UI 联动）：
-/// 1. 启用 Hybrid → 同时启用 Authorization Code 和 Implicit（grant/response type/endpoint 全套）；
-/// 2. 强制 PAR（require pushed authorization requests）→ 同时启用 Pushed Authorization 端点；
-/// 3. 公共客户端 + 授权码通道 → 强制 PKCE（见 ApplyFlowsEndpointsAndRequirements 尾部）。
-/// </summary>
 public static class OpenIddictApplicationDescriptorBuilder
 {
-    /// <summary>7 种标准 flow 的 grant type 权限（Ciba 未列入），用于从存储权限中反解 extension grant types。</summary>
     public static readonly ImmutableArray<string> StandardGrantTypePermissions =
     [
         OpenIddictConstants.Permissions.GrantTypes.AuthorizationCode,
@@ -34,7 +23,6 @@ public static class OpenIddictApplicationDescriptorBuilder
         OpenIddictConstants.Permissions.GrantTypes.DeviceCode
     ];
 
-    /// <summary>新建：从零构建 descriptor（含凭据校验）。</summary>
     public static AbpApplicationDescriptor Build(CreateOpenIddictApplicationDto input)
     {
         var descriptor = new AbpApplicationDescriptor();
@@ -42,11 +30,6 @@ public static class OpenIddictApplicationDescriptorBuilder
         return descriptor;
     }
 
-    /// <summary>
-    /// 把表单字段应用到 descriptor 上。新建时传入新实例；更新时传入
-    /// 已用 <c>PopulateAsync(descriptor, entity)</c> 填充过的实例
-    /// （此时 descriptor.ClientSecret 是已存哈希，留空保持语义依赖这一点）。
-    /// </summary>
     public static void Apply(AbpApplicationDescriptor descriptor, CreateOpenIddictApplicationDto input)
     {
         descriptor.ClientId = input.ClientId;
@@ -74,41 +57,26 @@ public static class OpenIddictApplicationDescriptorBuilder
         ApplyFlowsEndpointsAndRequirements(descriptor, input);
     }
 
-    /// <summary>
-    /// client secret 只写语义的组合规则（规则 3/4/5 的判定交织在一起，不直观，集中在这一处）：
-    /// 规则 1（管理 API 永不返回 secret 明文/哈希）由输出 DTO 不含凭据字段保证；
-    /// 规则 2：secret 输入 null 或纯空白=保持原值；显式空字符串=显式清空；
-    /// 规则 3：把应用切成 Public 时，同时移除其已存 secret 与 JWKS；
-    /// 规则 4：JWKS 输入 null=保持原值；空/空白字符串=显式移除——secret 与 JWKS 的显式移除
-    ///         是对称的：仅当另一种凭据仍存在时才允许，不能把机密客户端的最后一种凭据也移除掉
-    ///        （「只有 secret 的应用清空 secret 并保存」也会被拒）；
-    /// 规则 5：Public 客户端不能持有 secret 或 JWKS；Confidential 客户端至少要有一种凭据（二选一）。
-    /// </summary>
     private static void ApplyCredentials(AbpApplicationDescriptor descriptor, CreateOpenIddictApplicationDto input)
     {
         if (string.Equals(input.ClientType, OpenIddictConstants.ClientTypes.Public, StringComparison.OrdinalIgnoreCase))
         {
-            // 规则 5a：Public 显式携带凭据 → 直接拒绝（早于规则 3 的静默清除，避免调用方误以为凭据生效）
             if (!input.ClientSecret.IsNullOrWhiteSpace() || !input.JsonWebKeySet.IsNullOrWhiteSpace())
             {
                 throw new BusinessException(AbpAdminDomainErrorCodes.OpenIddict.PublicClientCannotHaveCredentials);
             }
 
-            // 规则 3：切成 Public → 移除已存 secret 与 JWKS（新建时本来就是 null，幂等）
             descriptor.ClientSecret = null;
             descriptor.JsonWebKeySet = null;
             return;
         }
 
-        // 规则 2：secret 为 null/纯空白 → 保持原值（更新时 descriptor.ClientSecret 已被
-        // Populate 填成已存哈希；新建时是 null，保持即无 secret）。显式空字符串=显式清空。
         if (!input.ClientSecret.IsNullOrWhiteSpace())
         {
             descriptor.ClientSecret = input.ClientSecret;
         }
         else if (input.ClientSecret is not null && input.ClientSecret.Length == 0)
         {
-            // 规则 4（对称）：显式清空 secret 仅当 JWKS 仍存在时允许
             if (descriptor.JsonWebKeySet?.Keys is not { Count: > 0 })
             {
                 throw new BusinessException(AbpAdminDomainErrorCodes.OpenIddict.CannotRemoveLastCredential);
@@ -117,12 +85,10 @@ public static class OpenIddictApplicationDescriptorBuilder
             descriptor.ClientSecret = null;
         }
 
-        // JWKS：null=保持原值；空/空白字符串=显式移除；非空=替换
         if (input.JsonWebKeySet != null)
         {
             if (input.JsonWebKeySet.IsNullOrWhiteSpace())
             {
-                // 规则 4：空 JWKS 仅在另一种凭据（secret）仍存在时才显式移除
                 if (descriptor.ClientSecret.IsNullOrEmpty())
                 {
                     throw new BusinessException(AbpAdminDomainErrorCodes.OpenIddict.CannotRemoveLastCredential);
@@ -136,8 +102,6 @@ public static class OpenIddictApplicationDescriptorBuilder
             }
         }
 
-        // 规则 5b：Confidential 至少要有一种凭据（OpenIddict 校验 ID2113/ID2114 也会拦，
-        // 但抛的是 ValidationException；这里先抛中文业务异常）
         if (descriptor.ClientSecret.IsNullOrEmpty() && descriptor.JsonWebKeySet?.Keys is not { Count: > 0 })
         {
             throw new BusinessException(AbpAdminDomainErrorCodes.OpenIddict.ConfidentialClientRequiresCredential);
@@ -147,11 +111,9 @@ public static class OpenIddictApplicationDescriptorBuilder
     private static void ApplyFlowsEndpointsAndRequirements(
         AbpApplicationDescriptor descriptor, CreateOpenIddictApplicationDto input)
     {
-        // 权限不再只增不减的关键：Populate 之后一律 Clear 再按入参重建
         descriptor.Permissions.Clear();
         descriptor.Requirements.Clear();
 
-        // 派生规则 1：启用 Hybrid → 同时启用 Authorization Code 和 Implicit
         var allowAuthorizationCode = input.AllowAuthorizationCodeFlow || input.AllowHybridFlow;
         var allowImplicit = input.AllowImplicitFlow || input.AllowHybridFlow;
 
@@ -179,29 +141,17 @@ public static class OpenIddictApplicationDescriptorBuilder
             descriptor.Permissions.Add(OpenIddictConstants.Permissions.ResponseTypes.CodeIdTokenToken);
         }
 
-        if (input.AllowPasswordFlow)
+        void AddTokenGrant(bool enabled, string grant)
         {
-            descriptor.Permissions.Add(OpenIddictConstants.Permissions.GrantTypes.Password);
+            if (!enabled) return;
+            descriptor.Permissions.Add(grant);
             descriptor.Permissions.Add(OpenIddictConstants.Permissions.Endpoints.Token);
         }
 
-        if (input.AllowClientCredentialsFlow)
-        {
-            descriptor.Permissions.Add(OpenIddictConstants.Permissions.GrantTypes.ClientCredentials);
-            descriptor.Permissions.Add(OpenIddictConstants.Permissions.Endpoints.Token);
-        }
-
-        if (input.AllowRefreshTokenFlow)
-        {
-            descriptor.Permissions.Add(OpenIddictConstants.Permissions.GrantTypes.RefreshToken);
-            descriptor.Permissions.Add(OpenIddictConstants.Permissions.Endpoints.Token);
-        }
-
-        if (input.AllowTokenExchangeFlow)
-        {
-            descriptor.Permissions.Add(OpenIddictConstants.Permissions.GrantTypes.TokenExchange);
-            descriptor.Permissions.Add(OpenIddictConstants.Permissions.Endpoints.Token);
-        }
+        AddTokenGrant(input.AllowPasswordFlow, OpenIddictConstants.Permissions.GrantTypes.Password);
+        AddTokenGrant(input.AllowClientCredentialsFlow, OpenIddictConstants.Permissions.GrantTypes.ClientCredentials);
+        AddTokenGrant(input.AllowRefreshTokenFlow, OpenIddictConstants.Permissions.GrantTypes.RefreshToken);
+        AddTokenGrant(input.AllowTokenExchangeFlow, OpenIddictConstants.Permissions.GrantTypes.TokenExchange);
 
         if (input.AllowDeviceAuthorizationFlow)
         {
@@ -215,17 +165,11 @@ public static class OpenIddictApplicationDescriptorBuilder
             descriptor.Permissions.Add(OpenIddictConstants.Permissions.Endpoints.EndSession);
         }
 
-        // 派生规则 2：强制 PAR → 启用 Pushed Authorization 端点
         if (input.EnablePushedAuthorizationEndpoint || input.RequirePushedAuthorization)
         {
             descriptor.Permissions.Add(OpenIddictConstants.Permissions.Endpoints.PushedAuthorization);
         }
 
-        // 公共客户端 + 授权码通道 → 无条件强制 PKCE。OAuth 2.0 Security
-        // BCP 要求公共客户端（无 client secret）的授权码流程必须携带 code_challenge——被截获
-        // 的授权码没有第二道防线，PKCE 是唯一劫持防线。input.RequirePkce 对机密客户端仍可选
-        // 生效（加固项）。swagger-ui 这类不发 code_challenge 的工具应注册为机密客户端或只存在于
-        // 开发环境（模板自带的 AbpAdmin_Swagger 即后者：生产环境 Swagger 默认关闭）。
         var isPublicClient = string.Equals(
             input.ClientType, OpenIddictConstants.ClientTypes.Public, StringComparison.OrdinalIgnoreCase);
         if (input.RequirePkce || (isPublicClient && allowAuthorizationCode))
@@ -238,24 +182,17 @@ public static class OpenIddictApplicationDescriptorBuilder
             descriptor.Requirements.Add(OpenIddictConstants.Requirements.Features.PushedAuthorizationRequests);
         }
 
-        // 允许的 scopes（scp: 权限，含内置 scope 与托管 scope，重名由 HashSet 去重）
         foreach (var scope in (input.Scopes ?? new List<string>()).Where(x => !x.IsNullOrWhiteSpace()).Distinct())
         {
             descriptor.Permissions.Add(OpenIddictConstants.Permissions.Prefixes.Scope + scope.Trim());
         }
 
-        // extension grant types（gt: 权限）
         foreach (var grantType in (input.ExtensionGrantTypes ?? new List<string>()).Where(x => !x.IsNullOrWhiteSpace()).Distinct())
         {
             descriptor.Permissions.Add(OpenIddictConstants.Permissions.Prefixes.GrantType + grantType.Trim());
         }
     }
 
-    /// <summary>
-    /// 把 8 项 token lifetime 覆盖写入 descriptor.Settings（单位秒，null=移除该项覆盖）。
-    /// 注意：OpenIddict 7.7.0 的 descriptor 只有 8 个 Set*Lifetime 方法（无 Get*、无 State token），
-    /// OpenIddict.Server 也只读取这 8 个 tkn_lft:* 键；State token 没有应用级 lifetime 设置可写。
-    /// </summary>
     public static void ApplyTokenLifetimes(
         OpenIddictApplicationDescriptor descriptor, OpenIddictApplicationTokenLifetimeDto input)
     {
@@ -269,10 +206,6 @@ public static class OpenIddictApplicationDescriptorBuilder
         descriptor.SetIssuedTokenLifetime(ToTimeSpan(input.IssuedTokenLifetime));
     }
 
-    /// <summary>
-    /// 从 GetSettingsAsync 读回 8 项覆盖。descriptor 没有 Get*Lifetime 方法，
-    /// 用官方常量 OpenIddictConstants.Settings.TokenLifetimes.* 读字典（不是手写 JSON key）。
-    /// </summary>
     public static OpenIddictApplicationTokenLifetimeDto ToTokenLifetimeDto(
         IReadOnlyDictionary<string, string> settings)
     {
@@ -312,12 +245,6 @@ public static class OpenIddictApplicationDescriptorBuilder
             return null;
         }
 
-        // 先校验再抛中文业务异常，而不是让 new Uri 抛 UriFormatException 变成 500。
-        // 平台坑（官方文档与 dotnet/runtime#50564/#22718 记载的既有差异）：Unix 上
-        // Uri.TryCreate("/callback", Absolute) 按「隐式文件路径」解析成 file:///callback
-        // 返回 true（Windows 返回 false；文档原话：absolute implicit file path is
-        // indistinguishable from a relative path）——相对 URI 会穿过本校验、落到 OpenIddict
-        // 校验器变框架异常而不是我们的中文错误。IsFile 且原串未显式写 file: 前缀的一律视为非法。
         var trimmed = value.Trim();
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
             || (uri.IsFile && !trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase)))

@@ -3,12 +3,12 @@ using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Grids;
 using AbpAdmin.Linq.DynamicQueryable;
+using AbpAdmin.Permissions;
 using NSubstitute;
 using Shouldly;
 using Volo.Abp;
 using Volo.Abp.Authorization.Permissions;
 using Volo.Abp.DependencyInjection;
-using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Guids;
 using Volo.Abp.Identity;
 using Volo.Abp.Modularity;
@@ -18,10 +18,6 @@ using Xunit;
 
 namespace AbpAdmin.Identity;
 
-/* 用户动态搜索（dynamic-queryable 落地）应用层测试。
- * 核心语义：条件翻译正确（文本/布尔/字段白名单/排序白名单）。
- * 用户名带唯一标记，测试库在 collection 内共享。
- */
 public abstract class IdentityUserSearchAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -75,7 +71,6 @@ public abstract class IdentityUserSearchAppServiceTests<TStartupModule> : AbpAdm
         var marker = $"dynsearch_{_guidGenerator.Create():N}";
         await CreateUserAsync($"{marker}_alice");
 
-        // 新建用户默认 IsActive=true，与 marker 组合应恰好命中
         var result = await _searchAppService.SearchAsync(new IdentityUserDynamicSearchInput
         {
             Conditions = new()
@@ -175,7 +170,7 @@ public abstract class IdentityUserSearchAppServiceTests<TStartupModule> : AbpAdm
         query.SkipCount = 1;
         var second = await _searchAppService.QueryAsync(query);
         second.Items.Single().Status.ShouldBe("locked");
-        second.Items.Single().IsLocked.ShouldBeTrue();
+        second.Items.Single().IsLocked.ShouldBe(true);
         second.Items.Single().ConcurrencyStamp.ShouldBe(betty.ConcurrencyStamp);
         using (GetRequiredService<ICurrentTenant>().Change(Guid.NewGuid()))
         {
@@ -184,12 +179,14 @@ public abstract class IdentityUserSearchAppServiceTests<TStartupModule> : AbpAdm
     }
 
     [Fact]
-    public async Task Grid_should_restrict_contact_and_two_factor_fields_for_read_only_accounts()
+    public async Task Read_only_users_cannot_infer_security_fields_from_the_row_search_or_sort()
     {
         var user = await CreateUserAsync($"private_{_guidGenerator.Create():N}");
+        (await _userManager.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddDays(1))).Succeeded.ShouldBeTrue();
+        (await _userManager.AccessFailedAsync(user)).Succeeded.ShouldBeTrue();
         await WithUnitOfWorkAsync(async () =>
         {
-            var readOnly = new IdentityUserSearchAppService(GetRequiredService<IRepository<IdentityUser, Guid>>(),
+            var readOnly = new IdentityUserSearchAppService(
                 Substitute.For<IPermissionChecker>(), GetRequiredService<IAdminGridProjections>())
             {
                 LazyServiceProvider = GetRequiredService<IAbpLazyServiceProvider>()
@@ -198,9 +195,23 @@ public abstract class IdentityUserSearchAppServiceTests<TStartupModule> : AbpAdm
             (await readOnly.QueryAsync(input)).TotalCount.ShouldBe(0);
             (await _searchAppService.QueryAsync(input)).Items.Single().Id.ShouldBe(user.Id);
             input.Keyword = user.UserName;
-            (await readOnly.QueryAsync(input)).Items.Single().TwoFactorEnabled.ShouldBeNull();
+            var row = (await readOnly.QueryAsync(input)).Items.Single();
+            row.TwoFactorEnabled.ShouldBeNull();
+            row.IsLocked.ShouldBeNull();
+            row.LockoutEnabled.ShouldBeNull();
+            row.LockoutEnd.ShouldBeNull();
+            row.EmailConfirmed.ShouldBeNull();
+            row.PhoneNumberConfirmed.ShouldBeNull();
+            row.AccessFailedCount.ShouldBeNull();
+            row.LastPasswordChangeTime.ShouldBeNull();
+            row.Status.ShouldBe("active");
+            var full = (await _searchAppService.QueryAsync(input)).Items.Single();
+            full.AccessFailedCount.ShouldBe(1);
+            full.Status.ShouldBe("locked");
+            input.Filters = [new() { Field = "status", Conditions = [new() { Op = "eq", Value = "locked" }] }];
+            (await readOnly.QueryAsync(input)).TotalCount.ShouldBe(0);
 
-            foreach (var field in new[] { "email", "phoneNumber", "twoFactorEnabled" })
+            foreach (var field in new[] { "email", "phoneNumber", "twoFactorEnabled", "emailConfirmed", "isLocked", "accessFailedCount" })
             {
                 var filter = new GridQueryInput { Filters = [new() { Field = field, Conditions = [new() { Op = "eq", Value = "true" }] }] };
                 await Should.ThrowAsync<AbpValidationException>(() => readOnly.QueryAsync(filter));
@@ -218,6 +229,91 @@ public abstract class IdentityUserSearchAppServiceTests<TStartupModule> : AbpAdm
     }
 
     [Fact]
+    public async Task Combined_roles_do_not_expose_hidden_contacts_or_security_through_filters_and_sorting()
+    {
+        var suffix = _guidGenerator.Create().ToString("N");
+        var inside = await CreateUserAsync("z_" + suffix);
+        var email = $"a_{suffix}@outside.test";
+        var outside = new IdentityUser(_guidGenerator.Create(), email, email) { Name = "public-" + suffix };
+        outside.SetPhoneNumber("13700009999", true);
+        outside.SetEmailConfirmed(true);
+        (await _userManager.CreateAsync(outside)).Succeeded.ShouldBeTrue();
+        (await _userManager.SetTwoFactorEnabledAsync(outside, true)).Succeeded.ShouldBeTrue();
+        (await _userManager.SetLockoutEndDateAsync(outside, DateTimeOffset.UtcNow.AddDays(1))).Succeeded.ShouldBeTrue();
+
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var users = await GetRequiredService<IAdminGridProjections>().UsersAsync();
+            var grid = Substitute.For<IAdminGridProjections>();
+            grid.UsersAsync().Returns(users.Where(r => r.User.Id == inside.Id || r.User.Id == outside.Id)
+                .Select(r => new UserGridRecord
+                {
+                    User = r.User, Employee = r.Employee, Nickname = r.Nickname,
+                    SafeLoginName = r.SafeLoginName, DisplayName = r.DisplayName,
+                    CanViewContact = r.User.Id == inside.Id,
+                    CanViewSecurity = r.User.Id == inside.Id,
+                    CanUpdate = r.User.Id == inside.Id
+                }));
+            var app = new IdentityUserSearchAppService(GetRequiredService<IPermissionChecker>(), grid)
+            {
+                LazyServiceProvider = GetRequiredService<IAbpLazyServiceProvider>()
+            };
+            var rows = await app.QueryAsync(new GridQueryInput { Sort = [new() { Field = "email" }] });
+            rows.TotalCount.ShouldBe(2);
+            var visible = rows.Items[0];
+            visible.Id.ShouldBe(inside.Id);
+            visible.Email.ShouldBe(inside.Email);
+            visible.CanUpdate.ShouldBeTrue();
+            var hidden = rows.Items[^1];
+            hidden.CanUpdate.ShouldBeFalse();
+            hidden.CanViewContact.ShouldBeFalse();
+            hidden.CanViewSecurity.ShouldBeFalse();
+            hidden.UserName.ShouldBeEmpty();
+            hidden.Email.ShouldBe("a****@outside.test");
+            hidden.PhoneNumber.ShouldBe("137****9999");
+            hidden.TwoFactorEnabled.ShouldBeNull();
+            hidden.EmailConfirmed.ShouldBeNull();
+            hidden.IsLocked.ShouldBeNull();
+            hidden.Status.ShouldBe("active");
+            foreach (var keyword in new[] { outside.Email, outside.PhoneNumber })
+                (await app.QueryAsync(new GridQueryInput { Keyword = keyword })).TotalCount.ShouldBe(0);
+
+            foreach (var (field, op, value) in new[]
+            {
+                ("email", "eq", email), ("phoneNumber", "contains", "9999"), ("email", "ne", inside.Email),
+                ("status", "eq", "locked"), ("twoFactorEnabled", "eq", "true"), ("isLocked", "ne", "false")
+            })
+            {
+                var query = new GridQueryInput { Filters = [new() { Field = field, Conditions = [new() { Op = op, Value = value }] }] };
+                (await app.QueryAsync(query)).TotalCount.ShouldBe(0);
+            }
+
+            var dynamic = new IdentityUserDynamicSearchInput { Sorting = "Email ASC" };
+            var ordered = await app.SearchAsync(dynamic);
+            ordered.Items[0].Id.ShouldBe(inside.Id);
+            var masked = ordered.Items[^1];
+            masked.Email.ShouldBe("a****@outside.test");
+            masked.PhoneNumber.ShouldBe("137****9999");
+            masked.EmailConfirmed.ShouldBeNull();
+            dynamic.Conditions = [new() { Field = "Email", Comparison = DynamicComparison.NotEqual, Value = inside.Email }];
+            (await app.SearchAsync(dynamic)).TotalCount.ShouldBe(0);
+            dynamic.Conditions.Add(new DynamicCondition
+            {
+                Field = "Name", Comparison = DynamicComparison.Equal, Value = outside.Name, Logic = DynamicLogic.Or
+            });
+            (await app.SearchAsync(dynamic)).Items.Single().Id.ShouldBe(outside.Id);
+            dynamic.Conditions = [new() { Field = "EmailConfirmed", Comparison = DynamicComparison.Equal, Value = "true" }];
+            (await app.SearchAsync(dynamic)).TotalCount.ShouldBe(0);
+            dynamic.Conditions = [new() { Field = "PhoneNumber", Comparison = DynamicComparison.Null }];
+            (await app.SearchAsync(dynamic)).Items.Single().Id.ShouldBe(inside.Id);
+            dynamic.Conditions = [new() { Field = "PhoneNumber", Comparison = DynamicComparison.NotNull }];
+            (await app.SearchAsync(dynamic)).TotalCount.ShouldBe(0);
+            dynamic.Conditions = [new() { Field = "UserName", Comparison = DynamicComparison.NotEqual, Value = inside.UserName }];
+            (await app.SearchAsync(dynamic)).TotalCount.ShouldBe(0);
+        });
+    }
+
+    [Fact]
     public async Task Legacy_email_as_login_is_not_searchable_as_nickname_by_read_only_users()
     {
         var mailbox = $"legacy-{Guid.NewGuid():N}@example.test";
@@ -225,7 +321,7 @@ public abstract class IdentityUserSearchAppServiceTests<TStartupModule> : AbpAdm
         await WithUnitOfWorkAsync(async () => (await _userManager.CreateAsync(user)).Succeeded.ShouldBeTrue());
         await WithUnitOfWorkAsync(async () =>
         {
-            var reader = new IdentityUserSearchAppService(GetRequiredService<IRepository<IdentityUser, Guid>>(),
+            var reader = new IdentityUserSearchAppService(
                 Substitute.For<IPermissionChecker>(), GetRequiredService<IAdminGridProjections>())
             {
                 LazyServiceProvider = GetRequiredService<IAbpLazyServiceProvider>()
@@ -238,7 +334,50 @@ public abstract class IdentityUserSearchAppServiceTests<TStartupModule> : AbpAdm
             })).Items.Single();
             row.UserName.ShouldBeEmpty();
             row.Nickname.ShouldBeNull();
+            var legacy = await reader.SearchAsync(new IdentityUserDynamicSearchInput
+            {
+                Conditions = [new() { Field = "UserName", Comparison = DynamicComparison.Contains, Value = mailbox }]
+            });
+            legacy.TotalCount.ShouldBe(0);
             (await _searchAppService.QueryAsync(new GridQueryInput { Keyword = mailbox })).Items.Single().UserName.ShouldBe(mailbox);
+        });
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Contact_and_security_are_separate_read_permissions(bool contact, bool security)
+    {
+        var user = await CreateUserAsync($"separate_{_guidGenerator.Create():N}");
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var permissions = Substitute.For<IPermissionChecker>();
+            permissions.IsGrantedAsync(AbpAdminPermissions.Identity.Users.ViewContact).Returns(contact);
+            permissions.IsGrantedAsync(AbpAdminPermissions.Identity.Users.ViewSecurity).Returns(security);
+            var app = new IdentityUserSearchAppService(permissions, GetRequiredService<IAdminGridProjections>())
+            {
+                LazyServiceProvider = GetRequiredService<IAbpLazyServiceProvider>()
+            };
+            var columns = (await app.GetAvailableFieldsAsync()).Select(x => x.Field).ToList();
+            columns.Contains("Email").ShouldBe(contact);
+            columns.Contains("PhoneNumber").ShouldBe(contact);
+            columns.Contains("EmailConfirmed").ShouldBe(security);
+            var row = (await app.QueryAsync(new GridQueryInput { Keyword = user.UserName })).Items.Single();
+            row.AccessFailedCount.HasValue.ShouldBe(security);
+            row.TwoFactorEnabled.HasValue.ShouldBe(security);
+            (await app.QueryAsync(new GridQueryInput { Keyword = user.Email })).TotalCount.ShouldBe(contact ? 1L : 0L);
+            var search = new IdentityUserDynamicSearchInput
+            {
+                Conditions = [new() { Field = "Email", Comparison = DynamicComparison.Equal, Value = user.Email }]
+            };
+            if (contact)
+                (await app.SearchAsync(search)).Items.Single().EmailConfirmed.ShouldBeNull();
+            else
+            {
+                await Should.ThrowAsync<UserFriendlyException>(() => app.SearchAsync(search));
+                await Should.ThrowAsync<AbpValidationException>(() =>
+                    app.SearchAsync(new IdentityUserDynamicSearchInput { Sorting = "Email ASC" }));
+            }
         });
     }
 }

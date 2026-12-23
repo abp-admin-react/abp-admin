@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Grids;
@@ -6,7 +7,6 @@ using AbpAdmin.IpRegions;
 using AbpAdmin.OperationLogs;
 using AbpAdmin.Permissions;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc;
 using Volo.Abp.Application.Dtos;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Identity;
@@ -30,18 +30,31 @@ public class IdentitySessionAppService : AbpAdminAppService, IIdentitySessionApp
         _ipLocationResolver = ipLocationResolver;
     }
 
+    private sealed class SessionRow
+    {
+        public required IdentitySession Session { get; init; }
+        public string? DisplayName { get; init; }
+    }
+
     public virtual async Task<PagedResultDto<IdentitySessionDto>> QueryAsync(GridQueryInput input)
     {
-        var query = await LazyServiceProvider.LazyGetRequiredService<IReadOnlyRepository<IdentitySession, Guid>>().GetQueryableAsync();
-        var grid = new GridQueryDefinition<IdentitySession>()
-            .SearchableField("userId", x => x.UserId)
-            .SearchableField("device", x => x.Device)
-            .SearchableField("clientId", x => x.ClientId)
-            .SearchableField("sessionId", x => x.SessionId)
-            .SearchableField("ipAddresses", x => x.IpAddresses)
-            .Field("signedIn", x => x.SignedIn)
-            .Field("lastAccessed", x => x.LastAccessed);
-        var page = await grid.ReadPageAsync(query, input, AsyncExecuter, "signedIn", true, x => x.Id, Map);
+        var sessions = await LazyServiceProvider.LazyGetRequiredService<IReadOnlyRepository<IdentitySession, Guid>>().GetQueryableAsync();
+        var users = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>().UsersAsync();
+        var query = from session in sessions
+                    from user in users.Where(x => x.User.Id == session.UserId && x.User.TenantId == session.TenantId)
+                        .DefaultIfEmpty()
+                    select new SessionRow { Session = session, DisplayName = user.DisplayName };
+        var grid = new GridQueryDefinition<SessionRow>()
+            .SearchableField("userDisplayName", x => x.DisplayName)
+            .SearchableField("userId", x => x.Session.UserId)
+            .SearchableField("device", x => x.Session.Device)
+            .SearchableField("clientId", x => x.Session.ClientId)
+            .SearchableField("sessionId", x => x.Session.SessionId)
+            .SearchableField("ipAddresses", x => x.Session.IpAddresses)
+            .Field("signedIn", x => x.Session.SignedIn)
+            .Field("lastAccessed", x => x.Session.LastAccessed);
+        var page = await grid.ReadPageAsync(query, input, AsyncExecuter, "signedIn", true,
+            x => x.Session.Id, x => Map(x.Session, x.DisplayName));
         await AttachRegionsAsync(page.Items);
         return new(page.TotalCount, page.Items);
     }
@@ -57,16 +70,23 @@ public class IdentitySessionAppService : AbpAdminAppService, IIdentitySessionApp
             input.Device,
             input.ClientId);
 
-        var dtos = items.Select(Map).ToList();
+        if (items.Count == 0) return new(count, []);
+        var userIds = items.Select(x => x.UserId).Distinct().ToList();
+        var users = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>().UsersAsync();
+        var names = await AsyncExecuter.ToListAsync(users.Where(x => userIds.Contains(x.User.Id))
+            .Select(x => new { x.User.Id, x.User.TenantId, x.DisplayName }));
+        var byUser = names.ToDictionary(x => (x.TenantId, x.Id), x => x.DisplayName);
+        var dtos = items.Select(x => Map(x, byUser.GetValueOrDefault((x.TenantId, x.UserId)))).ToList();
         await AttachRegionsAsync(dtos);
         return new PagedResultDto<IdentitySessionDto>(count, dtos);
     }
 
-    private static IdentitySessionDto Map(IdentitySession x) => new IdentitySessionDto
+    private static IdentitySessionDto Map(IdentitySession x, string? displayName) => new IdentitySessionDto
     {
         Id = x.Id,
         SessionId = x.SessionId,
         UserId = x.UserId,
+        UserDisplayName = displayName,
         Device = x.Device,
         DeviceInfo = x.DeviceInfo,
         ClientId = x.ClientId,
@@ -75,7 +95,7 @@ public class IdentitySessionAppService : AbpAdminAppService, IIdentitySessionApp
         LastAccessed = x.LastAccessed
     };
 
-    private async Task AttachRegionsAsync(System.Collections.Generic.IReadOnlyList<IdentitySessionDto> dtos)
+    private async Task AttachRegionsAsync(IReadOnlyList<IdentitySessionDto> dtos)
     {
         var lastIps = dtos
             .Select(x => LastIpOf(x.IpAddresses))
@@ -106,10 +126,7 @@ public class IdentitySessionAppService : AbpAdminAppService, IIdentitySessionApp
         await _sessionManager.RevokeAsync(id);
     }
 
-    /// <summary>
-    /// 吊销指定用户的全部会话（强制全端下线）。
-    /// ABP 动态 API 路由：POST /api/app/identity-session/revoke-all-by-user/{userId}
-    /// </summary>
+    /// <summary>吊销指定用户的全部会话。</summary>
     [Authorize(AbpAdminPermissions.Sessions.Revoke)]
     [OperationLog("会话管理", "吊销用户全部会话", BizNo = "{{userId}}", Success = "吊销了用户 {{user(userId)}} 的全部会话")]
     public virtual async Task RevokeAllByUserAsync(Guid userId)

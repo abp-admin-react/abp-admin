@@ -6,16 +6,13 @@ using Microsoft.AspNetCore.Http;
 using OpenIddict.Abstractions;
 using OpenIddict.Server;
 using Volo.Abp.Identity;
+using Volo.Abp.MultiTenancy;
 using Volo.Abp.Security.Claims;
 using Volo.Abp.Uow;
 using static OpenIddict.Server.OpenIddictServerEvents;
 
 namespace AbpAdmin.OpenIddict;
 
-/// <summary>
-/// 在 OpenIddict ProcessSignIn 写入 <see cref="IdentitySession"/>，并把 session_id 放进 principal。
-/// 与 <see cref="TenantActivationOpenIddictServerHandler"/> 同一事件、略晚执行：租户已解析、授权码尚未核销。
-/// </summary>
 public class IdentitySessionOpenIddictServerHandler : IOpenIddictServerHandler<ProcessSignInContext>
 {
     public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
@@ -28,12 +25,14 @@ public class IdentitySessionOpenIddictServerHandler : IOpenIddictServerHandler<P
     private readonly IdentitySessionManager _sessionManager;
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly IUnitOfWorkManager _unitOfWorkManager;
+    private readonly ICurrentTenant _currentTenant;
 
     public IdentitySessionOpenIddictServerHandler(
         IdentitySessionManager sessionManager,
         IHttpContextAccessor httpContextAccessor,
-        IUnitOfWorkManager unitOfWorkManager)
+        ICurrentTenant currentTenant, IUnitOfWorkManager unitOfWorkManager)
     {
+        _currentTenant = currentTenant;
         _sessionManager = sessionManager;
         _httpContextAccessor = httpContextAccessor;
         _unitOfWorkManager = unitOfWorkManager;
@@ -46,34 +45,51 @@ public class IdentitySessionOpenIddictServerHandler : IOpenIddictServerHandler<P
             return;
         }
 
+        if (context.Transaction.Request?.IsClientCredentialsGrantType() == true) return;
         var userIdValue = context.Principal.FindFirstValue(AbpClaimTypes.UserId)
-                          ?? context.Principal.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (userIdValue.IsNullOrWhiteSpace() || !Guid.TryParse(userIdValue, out var userId))
+                          ?? context.Principal.FindFirstValue(ClaimTypes.NameIdentifier)
+                          ?? context.Principal.FindFirstValue(OpenIddictConstants.Claims.Subject);
+        var presentedVersion = context.Principal.FindFirstValue(EmployeeRegistry.VersionClaim);
+        var existingSessionId = context.Principal.FindFirstValue(AbpClaimTypes.SessionId);
+        var refresh = context.Transaction.Request?.IsRefreshTokenGrantType() == true;
+        var http = _httpContextAccessor.HttpContext;
+        if (http == null || !Guid.TryParse(userIdValue, out var userId) ||
+            refresh && (string.IsNullOrEmpty(presentedVersion) || string.IsNullOrWhiteSpace(existingSessionId)) ||
+            await EmployeeTicket.GetVersionAsync(http, context.Principal) is not { } current ||
+            presentedVersion != null && presentedVersion != current.ToString("N"))
         {
+            context.Reject(OpenIddictConstants.Errors.InvalidGrant, "Employee access is unavailable.");
             return;
         }
+        context.Principal.FindFirst(EmployeeRegistry.SourceClaim)?
+            .SetDestinations(OpenIddictConstants.Destinations.AccessToken);
+        context.Principal.FindFirst(EmployeeRegistry.SwitchedAccountClaim)?
+            .SetDestinations(OpenIddictConstants.Destinations.AccessToken);
+        context.Principal.SetClaim(EmployeeRegistry.VersionClaim, current.ToString("N"));
+        context.Principal.FindFirst(EmployeeRegistry.VersionClaim)!
+            .SetDestinations(OpenIddictConstants.Destinations.AccessToken);
 
+        if (EmployeeTicket.Read(context.Principal) is not { } target)
+        {
+            context.Reject(OpenIddictConstants.Errors.InvalidGrant, "Employee identity is unavailable.");
+            return;
+        }
+        using var tenant = _currentTenant.Change(target.TenantId);
         using var uow = _unitOfWorkManager.Begin(requiresNew: true, isTransactional: false);
 
-        var http = _httpContextAccessor.HttpContext;
-        var ip = http?.Connection.RemoteIpAddress?.ToString();
+        var ip = http.Connection.RemoteIpAddress?.ToString();
         var userAgent = http?.Request.Headers.UserAgent.ToString();
         if (userAgent?.Length > 256)
         {
             userAgent = userAgent[..256];
         }
 
-        var existingSessionId = context.Principal.FindFirstValue(AbpClaimTypes.SessionId);
-
-        // 设备类型：客户端在 token/authorize 请求上带可选 device 参数（Mobile 端接约定传
-        // device=Mobile），缺省/未知值回退 Web——这是防并发登录「同类型设备互踢」的区分轴
         var device = IdentitySessionDeviceResolver.Resolve(
             context.Transaction.Request?.GetParameter(IdentitySessionDeviceResolver.DeviceParameterName)?.ToString());
 
         IdentitySession? session;
         if (existingSessionId.IsNullOrWhiteSpace())
         {
-            // 全新登录：建立新会话并执行防并发登录策略
             session = await _sessionManager.CreateAsync(
                 userId,
                 Guid.NewGuid().ToString("N"),
@@ -84,21 +100,12 @@ public class IdentitySessionOpenIddictServerHandler : IOpenIddictServerHandler<P
         }
         else
         {
-            // 刷新类授权（refresh token 等）重放的是旧 sessionId：走续期语义——
-            // 行还在则刷新，行已没了（被吊销/互踢）绝不能重建。否则持有 refresh token
-            // 的客户端被踢后靠静默续期原地复活，吊销与防并发登录全部失效（H1）。
             session = await _sessionManager.RenewAsync(
                 userId,
                 existingSessionId,
                 ip);
             if (session == null)
             {
-                // 会话行已删（登出吊销/管理端吊销/互踢）→ 直接拒绝本次签发（invalid_grant），
-                // 而不是"继续签发携带已死 session_id 的令牌、留给 API 侧会话校验中间件 401"——
-                // 否则被盗的 refresh token 在用户登出后仍能无限次换取新令牌（换出的 access
-                // token 虽过不了中间件，但"令牌铸造机不关机"是持续放大的攻击面）。拒绝把会话
-                // 吊销语义贯彻到令牌端点，持有者只能重新登录；存量 access token 由
-                // IdentitySessionValidationMiddleware 401 session_revoked 即时失效。
                 await uow.CompleteAsync();
                 context.Reject(
                     OpenIddictConstants.Errors.InvalidGrant,
@@ -110,9 +117,7 @@ public class IdentitySessionOpenIddictServerHandler : IOpenIddictServerHandler<P
         var identity = context.Principal.Identity as ClaimsIdentity;
         if (identity != null && !identity.HasClaim(AbpClaimTypes.SessionId, session.SessionId))
         {
-            // destinations 必须显式声明：OpenIddict PrepareAccessTokenPrincipal 会剔除
-            // 无 access-token destination 的 claim（缺失时 password-grant 票不含
-            // session_id，会话吊销/互踢对该类票全部失效）
+            // 外部约束：OpenIddict 会剔除未指定目标的声明。修改风险：缺少 session_id 会使访问令牌无法关联已撤销的会话。
             identity.AddClaim(new Claim(AbpClaimTypes.SessionId, session.SessionId)
                 .SetDestinations(OpenIddictConstants.Destinations.AccessToken,
                                  OpenIddictConstants.Destinations.IdentityToken));

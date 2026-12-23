@@ -10,12 +10,12 @@ using Volo.Abp;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Identity;
 using Volo.Abp.Modularity;
+using Volo.Abp.PermissionManagement;
 using Volo.Abp.Security.Claims;
 using Xunit;
 
 namespace AbpAdmin.Identity;
 
-/// <summary>真实身份服务回归：业务 All 范围不能绕过角色授予边界。</summary>
 public abstract class UserImportConferralGuardTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -130,7 +130,19 @@ public abstract class UserImportConferralGuardTests<TStartupModule> : AbpAdminAp
         var grantedRole = isAdmin ? await EnsureRoleAsync("finance-boss") : ownRole;
         var department = await CreateDepartmentAsync();
         var member = await CreateMemberAsync();
-        using (AsOperator(isAdmin ? "admin" : ownRole.Name))
+        var actor = await CreateMemberAsync();
+        var role = isAdmin ? "admin" : ownRole.Name;
+        await WithUnitOfWorkAsync(async () =>
+        {
+            (await _userManager.AddToRoleAsync(await _userManager.GetByIdAsync(actor.Id), role)).Succeeded.ShouldBeTrue();
+            if (isAdmin) return;
+            await GetRequiredService<IPermissionDataSeeder>().SeedAsync("R", role,
+                [IdentityPermissions.Users.Default, EmployeeDirectoryPermissions.ManageDepartments]);
+            await _scopeRepository.InsertAsync(new RoleDataScope(Guid.NewGuid(), role, DataScopeTypeEnum.All,
+                purpose: DataScopePurposeEnum.Employees));
+        });
+        using (_principal.Change(new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(AbpClaimTypes.UserId, actor.Id.ToString()), new Claim(AbpClaimTypes.Role, role)], "Testing"))))
         {
             await _organizationService.AddRolesAsync(department.Id, [grantedRole.Id]);
             await _organizationService.AddMembersAsync(department.Id, [member.Id]);

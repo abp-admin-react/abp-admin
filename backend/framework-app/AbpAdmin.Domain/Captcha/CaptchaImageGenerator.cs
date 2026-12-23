@@ -1,16 +1,9 @@
-using System;
 using SkiaSharp;
 
 namespace AbpAdmin.Captcha;
 
-/// <summary>
-/// 图形验证码生成器（对标 RuoYi CaptchaController 的数学/字符验证码，取字符方案）。
-/// 纯生成、无状态：4 位无歧义字符（去掉 0O1I 等）+ 干扰线 + 噪点，120x44 PNG。
-/// SkiaSharp 与 图片处理共用同一传递依赖（MIT），不新增包。
-/// </summary>
 public class CaptchaImageGenerator : Volo.Abp.Domain.Services.DomainService
 {
-    /// <summary>无歧义字符集：去掉 0/O、1/I/l 等最易混淆的形近字符（2/Z、5/S 保留）。</summary>
     public const string Alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
     private const int Width = 120;
@@ -28,8 +21,6 @@ public class CaptchaImageGenerator : Volo.Abp.Domain.Services.DomainService
         var chars = new char[CharCount];
         for (var i = 0; i < CharCount; i++)
         {
-            // 问题16 修复：改用密码学安全随机源（无偏、无负值）。
-            // 原实现 Guid 字节取模：256 % 31 != 0 存在模偏差（熵略降，非安全漏洞）。
             chars[i] = Alphabet[System.Security.Cryptography.RandomNumberGenerator.GetInt32(Alphabet.Length)];
         }
 
@@ -117,8 +108,6 @@ public class CaptchaImageGenerator : Volo.Abp.Domain.Services.DomainService
 
     private static int NextInt(int minInclusive, int maxExclusive)
     {
-        // 问题16 修复：RandomNumberGenerator.GetInt32 无偏且恒为正区间值；
-        // 原 Guid.GetHashCode() % range 可为负（颜色分量被 unchecked 截断）且有模偏差。
         return System.Security.Cryptography.RandomNumberGenerator.GetInt32(minInclusive, maxExclusive);
     }
 

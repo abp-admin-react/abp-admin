@@ -6,7 +6,7 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.SignalR;
 
-/// <summary>按发送时的有效读取权限，把资金事件转发到已认证用户的连接。</summary>
+/// <summary>按当前准入与读取权限通知刷新，交易、钱包、金库明细只走受保护的查询接口。</summary>
 public class SignalRChainPushNotifier(IHubContext<ChainStatusHub> hub, IChainPushAudience audience)
     : Contracts.IChainPushNotifier, ITransientDependency
 {
@@ -18,21 +18,21 @@ public class SignalRChainPushNotifier(IHubContext<ChainStatusHub> hub, IChainPus
         PublishAsync(Network, ChainHubGroups.ScanProgressEvent, progress);
 
     public Task PushDepositChangedAsync(Contracts.ChainDepositChangedEto deposit) =>
-        PublishAsync(Operations, ChainHubGroups.DepositChangedEvent, deposit);
+        PublishAsync(Operations, ChainHubGroups.DepositChangedEvent);
 
     public Task PushSweepChangedAsync(Contracts.ChainSweepChangedEto sweep) =>
-        PublishAsync(Operations, ChainHubGroups.SweepChangedEvent, sweep);
+        PublishAsync(Operations, ChainHubGroups.SweepChangedEvent);
 
     public Task PushVaultCheckAsync(Contracts.ChainVaultCheckEto check) =>
-        PublishAsync(Operations, ChainHubGroups.VaultCheckEvent, check);
+        PublishAsync(Operations, ChainHubGroups.VaultCheckEvent);
 
     public Task PushHotWalletChangedAsync(Contracts.ChainHotWalletChangedEto transaction) =>
-        PublishAsync(HotWallet, ChainHubGroups.HotWalletChangedEvent, transaction);
+        PublishAsync(HotWallet, ChainHubGroups.HotWalletChangedEvent);
 
-    private async Task PublishAsync(string[] permissions, string eventName, object payload)
+    private async Task PublishAsync(string[] permissions, string eventName, Contracts.ChainScanProgressEto? progress = null)
     {
         var groups = await audience.GetGroupsAsync(permissions);
         if (groups.Count > 0)
-            await hub.Clients.Groups(groups).SendAsync(eventName, payload);
+            await hub.Clients.Groups(groups).SendCoreAsync(eventName, progress == null ? [] : [progress]);
     }
 }

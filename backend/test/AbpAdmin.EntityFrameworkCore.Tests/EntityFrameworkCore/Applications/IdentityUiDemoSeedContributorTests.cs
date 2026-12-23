@@ -65,7 +65,6 @@ public class IdentityUiDemoSeedContributorTests
             {
                 Name = "外来同名账号",
             };
-            // 故意不打 AbpAdmin.IdentityUiDemo 标记——种子必须 fail-closed，禁止接管。
             (await userManager.CreateAsync(foreign, configuration[PasswordKey]!)).Succeeded.ShouldBeTrue();
         });
 

@@ -53,7 +53,6 @@ public class OpenIddictApplicationDto : EntityDto<Guid>
 
     public string? FrontChannelLogoutUri { get; set; }
 
-    /* 注意：本 DTO 永远不包含 ClientSecret/JsonWebKeySet——管理 API 不返回任何凭据材料。 */
 
     public bool AllowAuthorizationCodeFlow { get; set; }
 
@@ -120,10 +119,7 @@ public class CreateOpenIddictApplicationDto
     [DisableAuditing]
     public string? ClientSecret { get; set; }
 
-    /// <summary>
-    /// 只写：JWKS（JSON）。更新时 null=保持原值；空字符串=显式移除
-    /// （仅在 secret 仍存在时才允许移除，见 secret 只写语义规则 4）。
-    /// </summary>
+    /// <summary>只写的 JWKS。更新时省略保留原值，空串仅在仍有密钥时允许移除。</summary>
     [StringLength(20000)]
     [DisableAuditing]
     public string? JsonWebKeySet { get; set; }
@@ -183,13 +179,7 @@ public class UpdateOpenIddictApplicationDto : CreateOpenIddictApplicationDto
 {
 }
 
-/// <summary>
-/// 按客户端的 token 生命周期覆盖，单位秒；null 表示移除该项覆盖、使用服务器默认值。
-/// 存储在 OpenIddict application 的 Settings 字段（tkn_lft:* 键）。
-/// 注意：OpenIddict 7.7.0 只支持以下 8 项——OpenIddictApplicationDescriptor 仅有 8 个
-/// Set*Lifetime 方法且 OpenIddict.Server 只读取这 8 个 tkn_lft 键；
-/// State token 没有应用级 lifetime 设置（descriptor / server options 均无此 API），故不在本 DTO 中。
-/// </summary>
+/// <summary>客户端令牌有效期，单位为秒。空值表示移除覆盖并使用服务器默认值。</summary>
 public class OpenIddictApplicationTokenLifetimeDto
 {
     [Range(1, int.MaxValue)]

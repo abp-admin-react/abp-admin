@@ -23,7 +23,7 @@ public class LegacyEmailAliasValidationTests
         using var scope = host.Services.CreateScope();
         var services = scope.ServiceProvider;
         using var transaction = services.GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true);
-        var admin = (await services.GetRequiredService<IdentityUserManager>().FindByNameAsync("admin")).ShouldNotBeNull();
+        var admin = (await services.GetRequiredService<IdentityUserManager>().FindByNameAsync("superadmin")).ShouldNotBeNull();
         using var signedIn = services.GetRequiredService<ICurrentPrincipalAccessor>().Change(new ClaimsPrincipal(new ClaimsIdentity([
             new Claim(AbpClaimTypes.UserId, admin.Id.ToString()), new Claim(AbpClaimTypes.UserName, admin.UserName),
             new Claim(AbpClaimTypes.Role, "admin"),
@@ -33,7 +33,6 @@ public class LegacyEmailAliasValidationTests
         var suffix = Guid.NewGuid().ToString("N");
         var alias = $"alias-{suffix}@example.test";
         var email = $"actual-{suffix}@example.test";
-        // Reproduce a row created before new email-shaped login names had to match the account's email.
         db.Users.Add(new Volo.Abp.Identity.IdentityUser(Guid.NewGuid(), alias, email));
         await db.SaveChangesAsync();
 
@@ -52,6 +51,5 @@ public class LegacyEmailAliasValidationTests
             var original = error.InnerException.ShouldBeOfType<AbpIdentityResultException>();
             original.IdentityResult.Errors.Select(e => e.Code).ShouldContain(abpError);
         }
-        // All fixtures belong to this transaction and are rolled back on disposal.
     }
 }

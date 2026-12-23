@@ -51,10 +51,11 @@
             }
             const cred = await navigator.credentials.get({ publicKey });
             const response = cred.response;
-            const assertion = {
+            const assertion = cred.toJSON?.() ?? {
                 id: cred.id,
                 rawId: bufToB64(cred.rawId),
                 type: cred.type,
+                clientExtensionResults: cred.getClientExtensionResults(),
                 response: {
                     clientDataJSON: bufToB64(response.clientDataJSON),
                     authenticatorData: bufToB64(response.authenticatorData),
@@ -68,8 +69,6 @@
             if (turnstile && passkeyTurnstile) {
                 passkeyTurnstile.value = turnstile.value;
             }
-            // 图形验证码模式下由 _AccountCaptcha 分部定义该函数；Turnstile/关闭模式不存在，
-            // 必须经 window 取属性（裸标识符在未声明时会抛 ReferenceError 中断提交）
             window.abpSyncImageCaptchaToPasskey?.();
             document.getElementById('passkey-form').submit();
         }
@@ -88,13 +87,6 @@
     <div class="card-body p-5">
         <h4>@L["Login"]</h4>
         <partial name="_AccountTenantContext" />
-        @if (await SettingProvider.IsTrueAsync(AccountSettingNames.IsSelfRegistrationEnabled))
-        {
-            <strong>
-                @L["AreYouANewUser"]
-                <a href="@Url.Page("./Register", new { __tenant = CurrentTenant.Id, returnUrl = Model.ReturnUrl, returnUrlHash = Model.ReturnUrlHash })" class="text-decoration-none">@L["Register"]</a>
-            </strong>
-        }
         @if (Model.EnableLocalLogin)
         {
             <form method="post" class="mt-4">

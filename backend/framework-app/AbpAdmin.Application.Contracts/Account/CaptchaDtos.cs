@@ -1,9 +1,6 @@
 namespace AbpAdmin.Account;
 
-/// <summary>
-/// 图形验证码 DTO（自 Application 层的 CaptchaImageAppService.cs 归位到 Contracts，
-/// 供客户端与 HttpApi.Client 复用，见重构报告问题 25）。
-/// </summary>
+/// <summary>登录验证码图片及其验证标识。</summary>
 public class CaptchaImageDto
 {
     /// <summary>验证码标识，提交时随答案一起回传。</summary>

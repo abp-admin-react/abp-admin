@@ -9,12 +9,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.Account;
 
-/// <summary>
-/// linked-account 扩展授权的 /connect/token 交换器（关联账号切换）。
-/// 与 ImpersonationTokenExchanger 同构：转发当前访问令牌，grant 内复查
-/// 「当前用户与目标账号存在关联」后为目标签发完整会话（含 refresh token——
-/// 切换是真实登录而非模拟，会话生命周期与普通登录一致）。
-/// </summary>
 public class LinkedAccountTokenExchanger : ITransientDependency
 {
     private readonly IConfiguration _configuration;
@@ -67,19 +61,8 @@ public class LinkedAccountTokenExchanger : ITransientDependency
                 .WithData("reason", response.Result.ReadOAuthError() ?? $"HTTP {(int)response.StatusCode}");
         }
 
-        var payload = response.Result;
-        if (payload?.AccessToken.IsNullOrWhiteSpace() != false)
-        {
-            throw new BusinessException(AbpAdminDomainErrorCodes.Account.LinkedAccountSwitchFailed)
+        return response.Result.ToImpersonationResult()
+            ?? throw new BusinessException(AbpAdminDomainErrorCodes.Account.LinkedAccountSwitchFailed)
                 .WithData("reason", "token 端点响应缺少 access_token");
-        }
-
-        return new ImpersonationResultDto
-        {
-            AccessToken = payload.AccessToken!,
-            TokenType = payload.TokenType.IsNullOrWhiteSpace() ? "Bearer" : payload.TokenType!,
-            ExpiresIn = payload.ExpiresIn ?? 0,
-            RefreshToken = payload.RefreshToken
-        };
     }
 }

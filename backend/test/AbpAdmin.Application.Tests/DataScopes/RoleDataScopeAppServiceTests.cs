@@ -8,23 +8,17 @@ using AbpAdmin.HttpApi.ClientErrors;
 using Microsoft.AspNetCore.Http;
 using Shouldly;
 using Volo.Abp;
-using Volo.Abp.Data;
+using Volo.Abp.Application.Dtos;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Identity;
 using Volo.Abp.Modularity;
 using Volo.Abp.Security.Claims;
-using Volo.Abp.Users;
+using Volo.Abp.Uow;
+using Volo.Abp.Validation;
 using Xunit;
 
 namespace AbpAdmin.DataScopes;
 
-/* 角色数据范围配置（RoleDataScopeAppService）读取与写入侧测试。
- * 重点回归：Create 的唯一性检查必须用规范角色名——
- * 混合大小写输入不得绕过应用层查重、落库成规范名后直撞唯一索引变成原始 500。
- *
- * 防提权（借鉴 Admin.NET GrantDataScope）：持有 Manage 权限但自身快照受限的操作者，
- * 不得授「全部数据」、不得把自定义 OU 授到自身范围之外——否则等于给自己的角色提权。
- */
 public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -50,7 +44,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
         return role.Name!;
     }
 
-    /// <summary>构造 Custom 范围配置（实体构造器不带 OU 列表，子行单独加）。</summary>
     private static RoleDataScope CreateCustomScope(string roleName, params Guid[] ouIds)
     {
         var scope = new RoleDataScope(Guid.NewGuid(), roleName, DataScopeTypeEnum.Custom);
@@ -62,10 +55,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
         return scope;
     }
 
-    /// <summary>
-    /// 以「已认证 + 指定角色」的操作者身份执行。authenticationType 必须显式给值，
-    /// 否则 ClaimsIdentity.IsAuthenticated 恒为 false，防提权校验会按未认证上下文放行。
-    /// </summary>
     private IDisposable AsOperator(params string[] roleNames)
     {
         var claims = new List<Claim>
@@ -79,6 +68,124 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
     }
 
     [Fact]
+    public async Task A_role_keeps_both_scopes_and_legacy_reads_only_see_business()
+    {
+        var role = await EnsureRoleAsync($"dual-{Guid.NewGuid():N}");
+        using var principal = AsOperator("admin");
+        var business = await _appService.CreateAsync(new() { RoleName = role, ScopeType = DataScopeTypeEnum.All });
+        var missing = await Should.ThrowAsync<BusinessException>(() =>
+            _appService.GetByRoleNameAsync(role, DataScopePurposeEnum.Employees));
+        missing.Code.ShouldBe(ClientErrorCodes.NotFound);
+
+        var employee = await _appService.CreateAsync(new()
+        {
+            RoleName = role.ToUpperInvariant(), Purpose = DataScopePurposeEnum.Employees, ScopeType = DataScopeTypeEnum.SelfOnly
+        });
+        employee.Purpose.ShouldBe(DataScopePurposeEnum.Employees);
+        (await _appService.GetByRoleNameAsync(role)).Id.ShouldBe(business.Id);
+        (await _appService.GetByRoleNameAsync(role, DataScopePurposeEnum.Employees)).Id.ShouldBe(employee.Id);
+        (await _appService.GetAsync(employee.Id)).Purpose.ShouldBe(DataScopePurposeEnum.Employees);
+        var list = await _appService.GetListAsync(new PagedAndSortedResultRequestDto { MaxResultCount = 100 });
+        list.Items.Where(x => x.RoleName == role).Single().Id.ShouldBe(business.Id);
+        list.Items.ShouldAllBe(x => x.Purpose == DataScopePurposeEnum.Business);
+
+        await Should.ThrowAsync<AbpValidationException>(() =>
+            _appService.UpdateAsync(employee.Id, new() { RoleName = role, ScopeType = DataScopeTypeEnum.All }));
+        await _appService.DeleteAsync(employee.Id);
+        (await _appService.GetByRoleNameAsync(role)).ScopeType.ShouldBe(DataScopeTypeEnum.All);
+        (await Should.ThrowAsync<BusinessException>(() =>
+            _appService.GetByRoleNameAsync(role, DataScopePurposeEnum.Employees))).Code.ShouldBe(ClientErrorCodes.NotFound);
+    }
+
+    [Fact]
+    public async Task Business_All_cannot_create_override_or_remove_an_unrelated_employee_scope()
+    {
+        var finance = await EnsureRoleAsync($"finance-{Guid.NewGuid():N}");
+        var target = await EnsureRoleAsync($"target-{Guid.NewGuid():N}");
+        var employee = new RoleDataScope(Guid.NewGuid(), target, DataScopeTypeEnum.All, purpose: DataScopePurposeEnum.Employees);
+        await WithUnitOfWorkAsync(async () =>
+        {
+            await _scopeRepository.InsertAsync(new RoleDataScope(Guid.NewGuid(), finance, DataScopeTypeEnum.All));
+            await _scopeRepository.InsertAsync(employee);
+        });
+        using var principal = AsOperator(finance);
+        var create = await Should.ThrowAsync<BusinessException>(() => _appService.CreateAsync(new()
+        {
+            RoleName = finance, Purpose = DataScopePurposeEnum.Employees, ScopeType = DataScopeTypeEnum.All
+        }));
+        var update = await Should.ThrowAsync<BusinessException>(() => _appService.UpdateAsync(employee.Id, new()
+        {
+            RoleName = target, Purpose = DataScopePurposeEnum.Employees, ScopeType = DataScopeTypeEnum.SelfOnly
+        }));
+        var delete = await Should.ThrowAsync<BusinessException>(() => _appService.DeleteAsync(employee.Id));
+        foreach (var error in new[] { create, update, delete })
+            error.Code.ShouldBe(AbpAdminDomainErrorCodes.DataScopes.RoleDataScopeEscalation);
+        (await _appService.GetAsync(employee.Id)).ScopeType.ShouldBe(DataScopeTypeEnum.All);
+    }
+
+    [Fact]
+    public async Task Invalid_purpose_and_scope_types_do_not_create_a_configuration()
+    {
+        Should.Throw<System.Text.Json.JsonException>(() =>
+            System.Text.Json.JsonSerializer.Deserialize<CreateUpdateRoleDataScopeDto>("""{"RoleName":"reader","Purpose":1}"""));
+        var role = await EnsureRoleAsync($"invalid-{Guid.NewGuid():N}");
+        using var principal = AsOperator("admin");
+        await Should.ThrowAsync<AbpValidationException>(() => _appService.GetByRoleNameAsync(role, (DataScopePurposeEnum)99));
+        await Should.ThrowAsync<AbpValidationException>(() => _appService.CreateAsync(new()
+        {
+            RoleName = role, Purpose = (DataScopePurposeEnum)99, ScopeType = DataScopeTypeEnum.All
+        }));
+        await Should.ThrowAsync<AbpValidationException>(() => _appService.CreateAsync(new()
+        {
+            RoleName = role, ScopeType = (DataScopeTypeEnum)99
+        }));
+        await Should.ThrowAsync<AbpValidationException>(() => _appService.CreateAsync(new()
+        {
+            RoleName = role, ScopeType = DataScopeTypeEnum.Custom
+        }));
+        (await WithUnitOfWorkAsync(() => _scopeRepository.CountAsync(scope => scope.RoleName == role))).ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(DataScopePurposeEnum.Business)]
+    [InlineData(DataScopePurposeEnum.Employees)]
+    public async Task Admin_cannot_be_restricted(DataScopePurposeEnum purpose)
+    {
+        using var principal = AsOperator("admin");
+        var exception = await Should.ThrowAsync<BusinessException>(() => _appService.CreateAsync(new()
+        {
+            RoleName = "Admin", Purpose = purpose, ScopeType = DataScopeTypeEnum.SelfOnly
+        }));
+        exception.Code.ShouldBe(ClientErrorCodes.Forbidden);
+    }
+
+    [Fact]
+    public async Task Rename_and_delete_follow_both_scopes()
+    {
+        var roles = GetRequiredService<IIdentityRoleAppService>();
+        var name = await EnsureRoleAsync($"old-{Guid.NewGuid():N}");
+        var role = await _roleRepository.FindByNormalizedNameAsync(name.ToUpperInvariant());
+        role.ShouldNotBeNull();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            await _scopeRepository.InsertAsync(new RoleDataScope(Guid.NewGuid(), name, DataScopeTypeEnum.All));
+            await _scopeRepository.InsertAsync(new RoleDataScope(Guid.NewGuid(), name, DataScopeTypeEnum.SelfOnly,
+                purpose: DataScopePurposeEnum.Employees));
+        });
+        var renamed = $"new-{Guid.NewGuid():N}";
+        await roles.UpdateAsync(role.Id, new() { Name = renamed, ConcurrencyStamp = role.ConcurrencyStamp });
+        (await _appService.GetByRoleNameAsync(renamed)).ScopeType.ShouldBe(DataScopeTypeEnum.All);
+        (await _appService.GetByRoleNameAsync(renamed, DataScopePurposeEnum.Employees)).ScopeType.ShouldBe(DataScopeTypeEnum.SelfOnly);
+        using (var work = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true))
+        {
+            await roles.DeleteAsync(role.Id);
+            await work.CompleteAsync();
+        }
+        (await WithUnitOfWorkAsync(() => _scopeRepository.CountAsync(x => x.RoleName == name || x.RoleName == renamed)))
+            .ShouldBe(0);
+    }
+
+    [Fact]
     public async Task GetByRoleNameAsync_Should_Project_Unconfigured_Role_As_NotFound()
     {
         var roleName = await EnsureRoleAsync($"ds-unconfigured-{Guid.NewGuid():N}");
@@ -88,8 +195,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
             var exception = await Should.ThrowAsync<Exception>(() =>
                 _appService.GetByRoleNameAsync(roleName));
 
-            // 前端只有收到 404 才显示首次配置表单。必须经过生产投影器验证，
-            // 只断言 EntityNotFoundException 会漏掉它被错误管线转换为 500 的回归。
             var projector = new ClientErrorHttpProjector(
                 GetRequiredService<IClientErrorProjectionCore>(),
                 new AdminErrorEligibilityResolver());
@@ -104,7 +209,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
             projection.Body.PublicCode.ShouldBe(ClientErrorCodes.NotFound);
             exception.ShouldBeOfType<BusinessException>().Code.ShouldBe(ClientErrorCodes.NotFound);
 
-            // 读取不能偷偷创建默认 All 配置；无配置仍按既有 fail-closed 规则生效。
             await WithUnitOfWorkAsync(async () =>
                 (await _scopeRepository.CountAsync(x => x.RoleName == roleName)).ShouldBe(0));
         }
@@ -140,7 +244,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
     [Fact]
     public async Task CreateAsync_Should_Store_Canonical_RoleName()
     {
-        // 角色真实名含混合大小写：客户端原样大小写输入时，落库必须是角色的规范 Name
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var roleName = await EnsureRoleAsync($"Ds-Canonical-{suffix}");
 
@@ -170,8 +273,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
                 ScopeType = DataScopeTypeEnum.All
             });
 
-            // 修复前：按客户端原样大写查重查不到既有小写记录 → 插入规范名直撞唯一索引变 500；
-            // 修复后：先归一再查重，抛带错误码的 BusinessException
             var ex = await Should.ThrowAsync<BusinessException>(() => _appService.CreateAsync(
                 new CreateUpdateRoleDataScopeDto
                 {
@@ -185,8 +286,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
     [Fact]
     public async Task CreateAsync_Should_Reject_All_When_Operator_NotAll()
     {
-        // 操作者已认证、非 admin、自身无任何数据范围（快照 fail-closed 空集）：
-        // 授 All 等于给「自己可加入的角色」提权，必须拒绝
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var roleName = await EnsureRoleAsync($"ds-esc-target-{suffix}");
 
@@ -202,11 +301,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
         }
     }
 
-    /// <summary>
-    /// CurrentOu/CurrentOuAndChildren 在解析期从「目标用户自己的
-    /// OU + 子树」展开（CurrentDataScopeProvider.ResolveAsync），与授权人快照无关——挂到树根附近
-    /// 的成员即解析出整棵树，等于变相 All。与 All 同口径：非 IsAll 操作者一律拒绝。
-    /// </summary>
     [Theory]
     [InlineData(DataScopeTypeEnum.CurrentOu)]
     [InlineData(DataScopeTypeEnum.CurrentOuAndChildren)]
@@ -230,8 +324,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
     [Fact]
     public async Task CreateAsync_Should_Allow_All_When_Operator_IsAdmin()
     {
-        // admin 超管豁免：出厂不为 admin 配 RoleDataScope 行（快照为空），
-        // 不豁免会锁死首次配置（自我锁死 paradox）
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var roleName = await EnsureRoleAsync($"ds-admin-target-{suffix}");
 
@@ -250,7 +342,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
     [Fact]
     public async Task CreateAsync_Should_Reject_CustomOu_Outside_Operator_Scope()
     {
-        // 操作者自身 = Custom(OU-A)；目标想授 Custom(OU-A, OU-B)——OU-B 越界，拒绝并给出越界数
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var operatorRoleName = await EnsureRoleAsync($"ds-cu-op-{suffix}");
         var targetRoleName = await EnsureRoleAsync($"ds-cu-target-{suffix}");
@@ -281,7 +372,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
     [Fact]
     public async Task CreateAsync_Should_Allow_CustomOu_Within_Operator_Scope()
     {
-        // 操作者自身 = Custom(OU-A)；授 Custom(OU-A) 是收敛不越权，放行
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var operatorRoleName = await EnsureRoleAsync($"ds-cu-ok-op-{suffix}");
         var targetRoleName = await EnsureRoleAsync($"ds-cu-ok-target-{suffix}");
@@ -309,7 +399,6 @@ public abstract class RoleDataScopeAppServiceTests<TStartupModule> : AbpAdminApp
     [Fact]
     public async Task UpdateAsync_Should_Reject_Escalation_To_All()
     {
-        // 已有 SelfOnly 配置的角色改成 All 同样是提权路径，更新入口同口径拦截
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var roleName = await EnsureRoleAsync($"ds-esc-upd-{suffix}");
 

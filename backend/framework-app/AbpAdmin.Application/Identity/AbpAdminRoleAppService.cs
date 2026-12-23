@@ -1,30 +1,20 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
+using AbpAdmin.DataScopes;
 using AbpAdmin.OperationLogs;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Volo.Abp;
 using Volo.Abp.Data;
 using Volo.Abp.DependencyInjection;
-using Volo.Abp.Domain.Entities;
+using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Identity;
+using Volo.Abp.PermissionManagement;
+using Volo.Abp.Uow;
 
 namespace AbpAdmin.Identity;
 
-/// <summary>
-/// <see cref="IIdentityRoleAppService"/> 的应用服务替换：删除角色前校验「角色下仍有用户则拒绝」。
-/// ABP 原生删除（IdentityRoleManager.DeleteAsync）会静默清掉所有用户-角色关联，
-/// 用户权限无感丢失且无任何提示；借鉴 Admin.NET SysRoleService.DeleteRole（D1025）——
-/// 有人用的角色先改派再删，删除才是显式决定。级联清理（RoleDataScope/PermissionGrants）
-/// 不变，仍由各自的事件处理器负责。
-/// <para>替换方式按 ABP 官方服务替换模式（同 AbpAdminSettingUiAppService 先例）：
-/// [Dependency(ReplaceServices=true)] + [ExposeServices(接口+基类)]，Identity 模块的
-/// 路由（/api/identity/roles）解析到本类。[RemoteService(false)] 防止本程序集的
-/// 常规控制器把本类再暴露一份 /api/app/* 重复端点。</para>
-/// <para>操作日志只能服务内手写（经 <see cref="OperationLogCommitter"/>）：/api/identity/roles
-/// 走的是 Identity 模块自带的 HttpApi 控制器而非自动 API 控制器，[OperationLog] 特性挂在
-/// 应用服务方法上透传不到 MVC Action 的 MethodInfo——与 SettingUi 同一情况同一解法。</para>
-/// </summary>
 [Dependency(ReplaceServices = true)]
 [ExposeServices(typeof(IIdentityRoleAppService), typeof(IdentityRoleAppService))]
 [Volo.Abp.RemoteService(false)]
@@ -48,57 +38,94 @@ public class AbpAdminRoleAppService : IdentityRoleAppService
         _operationLogCommitter = operationLogCommitter;
         _correlationIdProvider = correlationIdProvider;
         _httpContextAccessor = httpContextAccessor;
-        // IHttpContextAccessor 由宿主 ASP.NET Core / 测试基座（AbpAdminApplicationTestModule）注册；
-        // HttpContext 在无请求上下文（后台/测试）时为 null，取值处一律可空处理
+    }
+
+    [Authorize(IdentityPermissions.Roles.Create)]
+    public override async Task<IdentityRoleDto> CreateAsync(IdentityRoleCreateDto input)
+    {
+        await CheckUnusedRoleKeyAsync(input.Name);
+        if (input.IsDefault) throw new BusinessException(ClientErrors.ClientErrorCodes.Forbidden);
+        return await base.CreateAsync(input);
+    }
+
+    private async Task CheckUnusedRoleKeyAsync(string name)
+    {
+        OrganizationUnitRoleConferralGuard.EnsureNotAdminRole(name);
+        var grants = LazyServiceProvider.LazyGetRequiredService<IPermissionGrantRepository>();
+        var scopes = LazyServiceProvider.LazyGetRequiredService<IReadOnlyRepository<RoleDataScope, Guid>>();
+        if ((await grants.GetListAsync(Volo.Abp.Authorization.Permissions.RolePermissionValueProvider.ProviderName, name))
+                .Any(row => row.TenantId == CurrentTenant.Id) ||
+            await AsyncExecuter.AnyAsync((await scopes.GetQueryableAsync()).Where(scope =>
+                scope.TenantId == CurrentTenant.Id && scope.RoleName == name)))
+            throw new UserFriendlyException("当前租户下该名称已有授权或数据范围，请先核对其归属，或换用其他角色名。");
     }
 
     [Authorize(IdentityPermissions.Roles.Update)]
     public override async Task<IdentityRoleDto> UpdateAsync(Guid id, IdentityRoleUpdateDto input)
     {
+        var role = await RoleManager.GetByIdAsync(id);
+        if (role.Name != input.Name)
+        {
+            OrganizationUnitRoleConferralGuard.EnsureNotAdminRole(role.Name);
+            await CheckUnusedRoleKeyAsync(input.Name);
+        }
+        if (input.IsDefault)
+        {
+            OrganizationUnitRoleConferralGuard.EnsureNotAdminRole(role.Name);
+            if (!role.IsDefault) throw new BusinessException(ClientErrors.ClientErrorCodes.Forbidden);
+        }
         var remark = input.GetProperty<string>(RoleRemarkConsts.PropertyName);
         if (remark is null)
         {
-            // 旧客户端省略扩展属性时保留备注；显式传空字符串用于清空。
             input.RemoveProperty(RoleRemarkConsts.PropertyName);
             return await base.UpdateAsync(id, input);
         }
 
-        var role = await RoleManager.GetByIdAsync(id);
         if (input.Name != role.Name || input.IsDefault != role.IsDefault || input.IsPublic != role.IsPublic ||
             input.ExtraProperties.Count != 1)
         {
             return await base.UpdateAsync(id, input);
         }
 
-        // 备注按角色 ID 写入。已有同名角色仍可编辑备注，角色名称和其他属性的修改走 ABP 原流程。
         role.SetConcurrencyStampIfNotNull(input.ConcurrencyStamp);
         role.SetProperty(RoleRemarkConsts.PropertyName, remark);
         await RoleRepository.UpdateAsync(role, autoSave: true);
         return ObjectMapper.Map<IdentityRole, IdentityRoleDto>(role);
     }
 
+    /// <summary>仅删除未绑定用户或部门的角色。已删除的角色可重复提交。</summary>
+    [Authorize(IdentityPermissions.Roles.Delete)]
+    [UnitOfWork(isTransactional: true)]
     public override async Task DeleteAsync(Guid id)
     {
-        // 对齐基类幂等语义：角色不存在直接返回（不抛 404）
-        var role = await RoleRepository.FindAsync(id);
+        var role = await LazyServiceProvider.LazyGetRequiredService<IRolePermissionTarget>().LockForDeletionAsync(id);
         if (role == null)
         {
             return;
         }
+        OrganizationUnitRoleConferralGuard.EnsureNotAdminRole(role.Name);
 
-        var userIds = await _userRepository.GetUserIdListByRoleIdAsync(id);
-        if (userIds.Count > 0)
+        var userCount = await _userRepository.GetCountAsync(roleId: id);
+        if (userCount > 0)
         {
             throw new BusinessException(AbpAdminDomainErrorCodes.Identity.RoleHasUsers)
                 .WithData("RoleName", role.Name)
-                .WithData("Count", userIds.Count);
+                .WithData("Count", userCount);
+        }
+
+        var units = await LazyServiceProvider.LazyGetRequiredService<IReadOnlyRepository<OrganizationUnit, Guid>>()
+            .GetQueryableAsync();
+        var departmentCount = await AsyncExecuter.CountAsync(units.Where(unit => unit.Roles.Any(link => link.RoleId == id)));
+        if (departmentCount > 0)
+        {
+            throw new BusinessException(AbpAdminDomainErrorCodes.Identity.RoleHasDepartments)
+                .WithData("RoleName", role.Name)
+                .WithData("Count", departmentCount);
         }
 
         await base.DeleteAsync(id);
 
-        // 提交后落操作日志（形状对齐 OperationLogActionFilter 写出的记录，
-        // CorrelationId 与审计日志同源可 join）
-        _operationLogCommitter.WriteOnCommit(new OperationLogEntry
+        await _operationLogCommitter.WriteAsync(new OperationLogEntry
         {
             Type = "身份管理",
             SubType = "删除角色",

@@ -19,8 +19,6 @@ public class RolePermissionController(IRolePermissionAppService permissions, IUn
     [UnitOfWork(IsDisabled = true)]
     public async Task<RolePermissionListResultDto> GetAsync(Guid id, [FromQuery, Required] string expectedRoleName)
     {
-        // A GET may already have a non-transactional UoW. Hold the role's shared lock in a new
-        // transaction until ABP finishes reading the permissions keyed by its name.
         using var read = units.Begin(requiresNew: true, isTransactional: true);
         var result = await permissions.GetAsync(id, expectedRoleName);
         await read.CompleteAsync(HttpContext.RequestAborted);
@@ -30,4 +28,15 @@ public class RolePermissionController(IRolePermissionAppService permissions, IUn
     [HttpPut]
     public Task UpdateAsync(Guid id, [FromBody] UpdateRolePermissionsDto input)
         => permissions.UpdateAsync(id, input);
+}
+
+/// <summary>专用入口只接收个人授权差量。旧版整表请求继续走原有的并集语义。</summary>
+[Route("api/identity/users/{id:guid}/direct-permissions")]
+[ClientErrorAudience(ClientErrorAudience.AdminCompatibility)]
+[Authorize(IdentityPermissions.Users.ManagePermissions)]
+public class DirectUserPermissionController(IRolePermissionAppService permissions) : AbpAdminController
+{
+    [HttpPut]
+    public Task UpdateAsync(Guid id, [FromBody] Volo.Abp.PermissionManagement.UpdatePermissionsDto input)
+        => permissions.UpdateDirectUserAsync(id, input);
 }

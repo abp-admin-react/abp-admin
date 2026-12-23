@@ -34,6 +34,24 @@ public class AccountSecurityAppService : AbpAdminAppService, IAccountSecurityApp
         return grid.ReadSnapshot(rows, input, "loginProvider", x => x.LoginProvider + ":" + x.ProviderKey);
     }
 
+    public virtual async Task<LoginMethodsDto> GetLoginMethodsAsync()
+    {
+        var user = await _userManager.GetByIdAsync(CurrentUser.GetId());
+        return new LoginMethodsDto
+        {
+            HasPassword = await _userManager.HasPasswordAsync(user),
+            TwoFactorEnabled = user.TwoFactorEnabled,
+            AuthenticatorEnabled = await IsAuthenticatorEnabledAsync(user),
+            HasConfirmedContact = user.EmailConfirmed || user.PhoneNumberConfirmed,
+            PasskeyCount = (await _userManager.GetPasskeysAsync(user)).Count,
+            ExternalLoginCount = (await _userManager.GetLoginsAsync(user)).Count
+        };
+    }
+
+    private async Task<bool> IsAuthenticatorEnabledAsync(IdentityUser user) =>
+        user.TwoFactorEnabled && (await _userManager.GetValidTwoFactorProvidersAsync(user))
+            .Contains(TokenOptions.DefaultAuthenticatorProvider);
+
     public virtual async Task<List<UserLoginDto>> GetLoginsAsync()
     {
         var user = await _userManager.GetByIdAsync(CurrentUser.GetId());
@@ -67,11 +85,10 @@ public class AccountSecurityAppService : AbpAdminAppService, IAccountSecurityApp
     {
         var user = await _userManager.GetByIdAsync(CurrentUser.GetId());
         var key = await _userManager.GetAuthenticatorKeyAsync(user);
-        var providers = await _userManager.GetValidTwoFactorProvidersAsync(user);
         return new AuthenticatorStatusDto
         {
             HasAuthenticatorKey = !key.IsNullOrWhiteSpace(),
-            Enabled = providers.Contains(TokenOptions.DefaultAuthenticatorProvider) && user.TwoFactorEnabled
+            Enabled = await IsAuthenticatorEnabledAsync(user)
         };
     }
 
@@ -104,7 +121,6 @@ public class AccountSecurityAppService : AbpAdminAppService, IAccountSecurityApp
                 .WithData("Errors", string.Join("; ", enable.Errors.Select(e => e.Description)));
         }
 
-        // 恢复码数量集中定义见 AbpAdminAccountConsts（重构报告问题 22）
         var codes = await _userManager.GenerateNewTwoFactorRecoveryCodesAsync(user, AbpAdminAccountConsts.RecoveryCodeCount);
         return new AuthenticatorRecoveryCodesDto
         {

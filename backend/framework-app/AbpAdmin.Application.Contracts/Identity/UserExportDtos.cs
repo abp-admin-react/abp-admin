@@ -20,19 +20,12 @@ public class UserExportResultDto
     };
 }
 
-/// <summary>
-/// 导出布尔列用的「是/否」。
-/// </summary>
 public static class UserExportBooleanTexts
 {
     public const string Yes = "是";
     public const string No = "否";
 }
 
-/// <summary>
-/// 用户导出列名常量（导出列名）。
-/// 导出行用 Dictionary 承载、以本常量为键，列名变更只改一处。
-/// </summary>
 public static class UserExportColumnNames
 {
     public const string Nickname = "昵称";
@@ -62,19 +55,11 @@ public class AccountStatusDto
     public string? Reason { get; set; }
 }
 
-/// <summary>
-/// 用户导出行的字典渲染载体。
-/// 导出场景没有前端参与，必须在服务端把编码渲染成显示文本，所以这里用
-/// [DictionaryCodeField]/[DictionaryRenderField] 声明式标注，由 UserExcelBuilder 调 Renderer。
-/// 注意取舍：普通列表查询接口不要加这种 XxxText 字段（白增数据量），渲染只用于导出/模板路径。
-/// </summary>
 public class UserExportRenderDto
 {
-    /// <summary>EnabledStatus 字典编码：Enabled / Disabled。</summary>
     [DictionaryCodeField(AbpAdminDictionaryCodes.EnabledStatus)]
     public string? IsActiveCode { get; set; }
 
-    /// <summary>渲染结果：EnabledStatus 字典的显示文本（启用/停用）。</summary>
     [DictionaryRenderField(AbpAdminDictionaryCodes.EnabledStatus)]
     public string? IsActiveText { get; set; }
 }

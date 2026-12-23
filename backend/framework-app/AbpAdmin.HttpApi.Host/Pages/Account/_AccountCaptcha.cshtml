@@ -3,7 +3,6 @@
 @model AbpAdmin.Pages.Account.IAccountCaptchaPageModel
 @inject IHtmlLocalizer<AccountResource> CaptchaLocal
 
-@* Turnstile 与图形验证码的共用渲染分部：标记 + 内联脚本随分部走，页面无需各自维护 *@
 @if (Model.CaptchaProvider == "Turnstile" && !string.IsNullOrWhiteSpace(Model.CaptchaSiteKey))
 {
     <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
@@ -32,7 +31,6 @@
             document.getElementById('CaptchaId').value = dto.id;
             document.getElementById('CaptchaCode').value = '';
         }
-        // Login 页 Passkey 表单同步验证码状态用；其它页面没有这些隐藏域，空实现安全跳过
         function abpSyncImageCaptchaToPasskey() {
             const id = document.getElementById('CaptchaId');
             const code = document.getElementById('CaptchaCode');

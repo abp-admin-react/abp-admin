@@ -5,10 +5,7 @@ using Volo.Abp.Content;
 
 namespace AbpAdmin.Profile;
 
-/// <summary>
-/// 当前用户头像。上传走完整链路：扩展名白名单 → 大小上限 → magic bytes →
-/// 解码前像素上限 → 缩放（Crop 正方形）→ 压缩 → 写 BLOB。
-/// </summary>
+/// <summary>管理当前登录用户的头像。</summary>
 public interface IProfileAvatarAppService : IApplicationService
 {
     /// <summary>上传并替换当前用户头像（multipart/form-data，字段名 file）。</summary>

@@ -7,12 +7,6 @@ using Volo.Abp.Settings;
 
 namespace AbpAdmin.Captcha;
 
-/// <summary>
-/// 登录验证码门面：按设置在 Turnstile（外置行为验证）与 Image（自托管图形验证码）之间分发。
-/// 登录页（AbpAdminLoginModel）只与本类交互，不感知具体实现。
-/// 开关矩阵：Captcha.Enabled=false → 关；Enabled=true 且 Provider=Turnstile → 需 SiteKey
-/// （缺 Key 时视为关，与页面渲染条件一致）；Provider=Image → 无外部依赖，开箱可用。
-/// </summary>
 public class LoginCaptchaManager : DomainService
 {
     public const string ProviderTurnstile = "Turnstile";
@@ -32,7 +26,6 @@ public class LoginCaptchaManager : DomainService
         _settingProvider = settingProvider;
     }
 
-    /// <summary>当前生效的验证码提供者；未启用返回 null。</summary>
     public virtual async Task<string?> GetProviderAsync()
     {
         if (!await _settingProvider.IsTrueAsync(AbpAdminSettings.Account.CaptchaEnabled))
@@ -46,7 +39,6 @@ public class LoginCaptchaManager : DomainService
             return ProviderImage;
         }
 
-        // Turnstile（默认）：没有 SiteKey 时页面渲染不出组件，视为未启用
         var siteKey = await _settingProvider.GetOrNullAsync(AbpAdminSettings.Account.CaptchaSiteKey);
         return string.IsNullOrWhiteSpace(siteKey) ? null : ProviderTurnstile;
     }
@@ -56,16 +48,12 @@ public class LoginCaptchaManager : DomainService
         return await GetProviderAsync() != null;
     }
 
-    /// <summary>
-    /// 校验。Turnstile 走 token；Image 走 (captchaId, captchaCode) 一次性消费。
-    /// 失败抛 <see cref="BusinessException"/>（CaptchaFailed / CaptchaNotConfigured）。
-    /// </summary>
     public virtual async Task ValidateAsync(string? turnstileToken, Guid? captchaId, string? captchaCode)
     {
         var provider = await GetProviderAsync();
         if (provider == null)
         {
-            return; // 未启用 = 直接放行（与原 TurnstileCaptchaValidator 语义一致）
+            return;
         }
 
         if (provider == ProviderImage)

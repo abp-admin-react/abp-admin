@@ -4,5 +4,5 @@
 @inject ICurrentTenant CurrentTenant
 @inject IStringLocalizer<AbpAdminResource> Localizer
 
-<p class="text-muted">@Localizer["Account:CurrentOrganization",
+<p class="text-muted" data-account-tenant="@CurrentTenant.Id">@Localizer["Account:CurrentOrganization",
     CurrentTenant.Name ?? CurrentTenant.Id?.ToString() ?? Localizer["Account:HostOrganization"].Value]</p>

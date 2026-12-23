@@ -1,5 +1,3 @@
-using Volo.Abp.MultiTenancy;
-
 namespace AbpAdmin.Permissions;
 
 public static class AbpAdminPermissions
@@ -18,7 +16,7 @@ public static class AbpAdminPermissions
         public const string Create = Default + ".Create";
         public const string Update = Default + ".Update";
         public const string Delete = Default + ".Delete";
-        public const string ManageMembers = Default + ".ManageMembers";
+        public const string ManageMembers = AbpAdmin.Identity.EmployeeDirectoryPermissions.ManageDepartments;
         public const string ManageRoles = Default + ".ManageRoles";
     }
 
@@ -46,14 +44,9 @@ public static class AbpAdminPermissions
         public const string Default = GroupName + ".AuditLogs";
         public const string Export = Default + ".Export";
         public const string HandleErrors = Default + ".HandleErrors";
-        /// <summary>
-        /// 按实体变更记录回滚实体属性（借鉴 abp-next-admin EntityRestoreAppService）。
-        /// 独立权限：能看变更历史 ≠ 能改写业务数据；此权限实际等价于对受审计实体的写权。
-        /// </summary>
         public const string Restore = Default + ".Restore";
     }
 
-    /// <summary>语义化操作日志（业务人员可读的「谁对谁做了什么」），与审计日志互补。</summary>
     public static class OperationLogs
     {
         public const string Default = GroupName + ".OperationLogs";
@@ -89,7 +82,6 @@ public static class AbpAdminPermissions
             public const string Delete = Default + ".Delete";
         }
 
-        /// <summary>令牌/授权管理：查看、吊销、清理过期（对应芋道"令牌管理"）。</summary>
         public static class Tokens
         {
             public const string Default = OpenIddict.Default + ".Tokens";
@@ -111,26 +103,22 @@ public static class AbpAdminPermissions
     {
         public const string Default = GroupName + ".TextTemplates";
         public const string Update = Default + ".Update";
-        /// <summary>
-        /// 编辑非沙箱模板内容的权限。
-        /// 警告：此权限等同于授予持有者应用服务器的 shell 访问权（非沙箱模板引擎可以在模板里执行任意代码）。
-        /// </summary>
         public const string EditNonSandboxedContents = Default + ".EditNonSandboxedContents";
     }
 
     public static class Languages
     {
         public const string Default = GroupName + ".Languages";
-        public const string Create = Default + ".Create";          // host only
-        public const string Update = Default + ".Update";          // host only
-        public const string Delete = Default + ".Delete";          // host only
-        public const string ChangeDefault = Default + ".ChangeDefault";  // host + tenant
+        public const string Create = Default + ".Create";
+        public const string Update = Default + ".Update";
+        public const string Delete = Default + ".Delete";
+        public const string ChangeDefault = Default + ".ChangeDefault";
     }
 
     public static class LanguageTexts
     {
-        public const string Default = GroupName + ".LanguageTexts";   // host + tenant
-        public const string Edit = Default + ".Edit";                 // host + tenant
+        public const string Default = GroupName + ".LanguageTexts";
+        public const string Edit = Default + ".Edit";
     }
 
     public static class BackgroundJobs
@@ -155,13 +143,11 @@ public static class AbpAdminPermissions
         public const string Default = GroupName + ".VirtualFileExplorer";
     }
 
-    /// <summary>服务监控（Host 专属）：进程/机器/CPU/内存/GC/磁盘只读指标。</summary>
     public static class ServerMonitor
     {
         public const string Default = GroupName + ".ServerMonitor";
     }
 
-    /// <summary>缓存监控（Host 专属）：分布式缓存键浏览、取值、删除。</summary>
     public static class CacheMonitor
     {
         public const string Default = GroupName + ".CacheMonitor";
@@ -181,18 +167,27 @@ public static class AbpAdminPermissions
         public static class Users
         {
             public const string Default = Identity.Default + ".Users";
-            public const string Export = Default + ".Export";
+            public const string ViewContact = AbpAdmin.Identity.EmployeeDirectoryPermissions.ViewContact;
+            public const string ViewSecurity = AbpAdmin.Identity.EmployeeDirectoryPermissions.ViewSecurity;
+            public const string ManageAccess = AbpAdmin.Identity.EmployeeDirectoryPermissions.ManageAccess;
+            public const string Export = AbpAdmin.Identity.EmployeeDirectoryPermissions.Export;
         }
+    }
+
+    public static class Members
+    {
+        public const string Default = GroupName + ".Members";
+        public const string ManageStatus = Default + ".ManageStatus";
+        public const string Unlink = Default + ".Unlink";
     }
 
     public static class Impersonation
     {
         public const string Default = GroupName + ".Impersonation";
         public const string Tenant = Default + ".Tenant";
-        public const string User = Default + ".User";
+        public const string User = AbpAdmin.Identity.EmployeeDirectoryPermissions.Impersonate;
     }
 
-    /// <summary>菜单管理（动态菜单）。租户管理员也可维护本租户菜单树，非 Host-only。</summary>
     public static class Menus
     {
         public const string Default = GroupName + ".Menus";
@@ -201,7 +196,6 @@ public static class AbpAdminPermissions
         public const string Delete = Default + ".Delete";
     }
 
-    /// <summary>租户套餐（Host 专属）：打包全局菜单模板子集，创建租户时按套餐下发菜单。</summary>
     public static class TenantPackages
     {
         public const string Default = GroupName + ".TenantPackages";
@@ -210,18 +204,9 @@ public static class AbpAdminPermissions
         public const string Delete = Default + ".Delete";
     }
 
-    /// <summary>
-    /// SettingUi 写权限（读 = 上游 SettingUi.ShowSettingPage，写 = 本权限）。
-    /// 对齐官方 setting-management 的粒度思路（读写分离）：改 SMTP/短信路由属敏感操作，
-    /// 与"能看到设置页"分开授权。注意持有本权限还需同时持有 ShowSettingPage
-    /// （AbpAdminSettingUiAppService 类级 Authorize 对所有方法生效）。
-    /// </summary>
     public static class SettingUi
     {
         public const string Update = GroupName + ".SettingUi.Update";
     }
 
-    // 问题15 修复：已删除无调用方的 GetAll()——它会把 GroupName（"AbpAdmin"）与
-    // 动态前缀 ViewChangeHistoryPrefix 也当权限名返回，误用即事故。权限定义树的
-    // 一致性校验由权限种子/DefinitionProvider 的测试承担。
 }

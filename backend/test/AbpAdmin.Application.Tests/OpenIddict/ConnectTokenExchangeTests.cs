@@ -12,14 +12,6 @@ using Xunit;
 
 namespace AbpAdmin.OpenIddict;
 
-/* /connect/token 声明式客户端（HttpAgent）迁移的回归锚。
- * 覆盖：client_credentials 成功映射与请求形状（URL 拼接、表单字段、无 Authorization 头）、
- * 标准 OAuth 错误体 → BusinessException reason、非 JSON 错误体 → 回落 HTTP 状态码（原 TryReadTokenError 语义）、
- * 2xx 畸形响应（缺 access_token / 非 JSON 体）→ 显式业务错误、
- * impersonation 的 Bearer 头与 extraParameters 合并、token_type 缺省回落 Bearer、
- * 网络层异常不抑制原样穿透（HttpAgent 默认无 SuppressExceptions 的契约锚）。
- * 出站请求由 RecordingConnectTokenHandler 截停（不真实外呼）。
- */
 public abstract class ConnectTokenExchangeTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -54,7 +46,6 @@ public abstract class ConnectTokenExchangeTests<TStartupModule> : AbpAdminApplic
 
         var request = _handler.RecordedRequests.ShouldHaveSingleItem();
         request.Method.ShouldBe(HttpMethod.Post);
-        // URL = 命名 HttpClient BaseAddress（AuthServer:Authority，.invalid 保留域）+ 相对路径 connect/token 拼接
         request.RequestUri.ToString().ShouldBe("https://authserver-test.invalid/connect/token");
         request.Form["grant_type"].ShouldBe("client_credentials");
         request.Form["client_id"].ShouldBe("cid");
@@ -79,7 +70,6 @@ public abstract class ConnectTokenExchangeTests<TStartupModule> : AbpAdminApplic
     [Fact]
     public async Task Non_json_error_body_falls_back_to_http_status()
     {
-        // 网关错误页等非 JSON 响应：拿不到 OAuth error 字段，回落 "HTTP {status}"（原 TryReadTokenError 行为）
         _handler.Enqueue(HttpStatusCode.BadGateway, "<html>Bad Gateway</html>", "text/html");
 
         var exception = await Should.ThrowAsync<BusinessException>(
@@ -91,7 +81,6 @@ public abstract class ConnectTokenExchangeTests<TStartupModule> : AbpAdminApplic
     [Fact]
     public async Task Success_without_access_token_throws_explicit_business_error()
     {
-        // 2xx 但 JSON 缺 access_token（原版此处抛 KeyNotFoundException，现为显式业务错误——审查锚）
         _handler.Enqueue(HttpStatusCode.OK, """{"token_type":"Bearer","expires_in":3600}""");
 
         var exception = await Should.ThrowAsync<BusinessException>(
@@ -104,7 +93,6 @@ public abstract class ConnectTokenExchangeTests<TStartupModule> : AbpAdminApplic
     [Fact]
     public async Task Success_with_non_json_body_throws_explicit_business_error()
     {
-        // 2xx 但响应体非 JSON（反向代理回 200 登录页等）：容错转换器落 null Result，走同一守卫（覆盖 impersonation 侧）
         _handler.Enqueue(HttpStatusCode.OK, "<html>sign-in page</html>", "text/html");
 
         var exception = await Should.ThrowAsync<BusinessException>(
@@ -117,8 +105,6 @@ public abstract class ConnectTokenExchangeTests<TStartupModule> : AbpAdminApplic
     [Fact]
     public async Task Network_failure_propagates_without_suppression()
     {
-        // HttpAgent 默认不抑制异常（SuppressExceptions 未启用）：网络层异常原样穿透，调用方自行处理。
-        // 该契约未锚定的话，未来升级/配置改动引入默认重试或抑制会静默改变登录链路失败语义。
         _handler.EnqueueException(() => new HttpRequestException("connection refused"));
 
         await Should.ThrowAsync<HttpRequestException>(
@@ -141,7 +127,7 @@ public abstract class ConnectTokenExchangeTests<TStartupModule> : AbpAdminApplic
         result.AccessToken.ShouldBe("imp-1");
         result.ExpiresIn.ShouldBe(120);
         result.RefreshToken.ShouldBe("rt-1");
-        result.TokenType.ShouldBe("Bearer"); // token_type 缺省回落
+        result.TokenType.ShouldBe("Bearer");
 
         var request = _handler.RecordedRequests.ShouldHaveSingleItem();
         request.Authorization.ShouldBe("Bearer access-1");
@@ -163,8 +149,6 @@ public abstract class ConnectTokenExchangeTests<TStartupModule> : AbpAdminApplic
         exception.Data["reason"]?.ToString().ShouldBe("invalid_grant: target user not found");
     }
 
-    // ========== 轮补测：passwordless / linked-account 换票器 ==========
-
     [Fact]
     public async Task Passwordless_exchange_posts_email_and_token_without_authorization()
     {
@@ -175,6 +159,8 @@ public abstract class ConnectTokenExchangeTests<TStartupModule> : AbpAdminApplic
 
         result.AccessToken.ShouldBe("pl-1");
         result.RefreshToken.ShouldBe("rt-1");
+        result.ExpiresIn.ShouldBe(90);
+        result.TokenType.ShouldBe("Bearer");
 
         var request = _handler.RecordedRequests.ShouldHaveSingleItem();
         request.Form["grant_type"].ShouldBe(AbpAdminOpenIddictDefaults.GrantTypes.Passwordless);
@@ -185,18 +171,31 @@ public abstract class ConnectTokenExchangeTests<TStartupModule> : AbpAdminApplic
         (tenantHeader ?? string.Empty).ShouldBe(string.Empty, "host 换票不带租户值");
     }
 
-    [Fact]
-    public async Task Passwordless_exchange_error_is_masked_as_InvalidMagicLink_without_leaking_reason()
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, """{"error":"invalid_grant","error_description":"Too many attempts, please retry later"}""")]
+    [InlineData(HttpStatusCode.OK, """{"access_token":" ","refresh_token":"rt-1"}""")]
+    public async Task Passwordless_exchange_error_is_masked_as_InvalidMagicLink_without_leaking_reason(
+        HttpStatusCode status, string response)
     {
-        _handler.Enqueue(HttpStatusCode.BadRequest,
-            """{"error":"invalid_grant","error_description":"Too many attempts, please retry later"}""");
+        _handler.Enqueue(status, response);
 
         var exception = await Should.ThrowAsync<BusinessException>(
             () => _passwordlessExchanger.ExchangeAsync("u@x.test", code: "123456", magicLinkToken: null, tenantId: null));
 
         exception.Code.ShouldBe(AbpAdminDomainErrorCodes.Account.InvalidMagicLink);
-        // 匿名端点：限流/失败原因只进服务端日志，不随 error.data 下发（防探测限流与部署状态）
         exception.Data.Contains("reason").ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Linked_exchange_preserves_the_token_type_when_optional_fields_are_absent()
+    {
+        _handler.Enqueue(HttpStatusCode.OK, """{"access_token":"lk-1","token_type":"DPoP"}""");
+
+        var result = await _linkedExchanger.ExchangeAsync(Guid.NewGuid(), "access-1");
+
+        result.TokenType.ShouldBe("DPoP");
+        result.ExpiresIn.ShouldBe(0);
+        result.RefreshToken.ShouldBeNull();
     }
 
     [Fact]

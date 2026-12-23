@@ -5,6 +5,7 @@ using AbpAdmin.Permissions;
 using Microsoft.Extensions.Localization;
 using Volo.Abp.DependencyInjection;
 using Volo.Abp.Identity;
+using DictionaryPermissions = EasyAbp.Abp.DataDictionary.Permissions.DataDictionaryPermissions.DataDictionary;
 
 namespace AbpAdmin.Identity;
 
@@ -24,7 +25,20 @@ public sealed class PlatformRolePermissionUsageContributor(IStringLocalizer<AbpA
             new(name, localizer[section], localizer["RoleUsage:" + description], individual, pages);
 
         yield return Use(AbpAdminPermissions.Identity.Users.Default, "Permission:Identity.Users", "UserExtensions", false, users);
+        yield return Use(AbpAdminPermissions.Identity.Users.ViewContact, "Permission:Identity.Users", "ViewEmployeeContact", true, users);
+        yield return Use(AbpAdminPermissions.Identity.Users.ViewSecurity, "Permission:Identity.Users", "ViewEmployeeSecurity", true, users);
         yield return Use(AbpAdminPermissions.Identity.Users.Export, "Permission:Identity.Users", "ExportUsers", true, users);
+        yield return Use(AbpAdminPermissions.Identity.Users.ManageAccess, "Permission:Identity.Users", "ManageEmployeeAccess", true, users);
+        const string members = "/administration/members";
+        yield return Use(AbpAdminPermissions.Members.Default, "Permission:Members", "ViewMembers", false, members);
+        yield return Use(AbpAdminPermissions.Members.ManageStatus, "Permission:Members", "ManageMemberStatus", true, members);
+        yield return Use(AbpAdminPermissions.Members.Unlink, "Permission:Members", "UnlinkMember", true, members);
+        const string dictionary = "/system/data-dictionary";
+        yield return Use(DictionaryPermissions.Default, "RoleUsage:Dictionary", "ViewDictionary", false, dictionary);
+        yield return Use(DictionaryPermissions.Create, "RoleUsage:Dictionary", "CreateDictionary", false, dictionary);
+        yield return Use(DictionaryPermissions.Update, "RoleUsage:Dictionary", "UpdateDictionary", false, dictionary);
+        yield return Use(DictionaryPermissions.Delete, "RoleUsage:Dictionary", "DeleteDictionary", false, dictionary);
+        yield return Use(DictionaryPermissions.Manage, "RoleUsage:Dictionary", "DictionaryCompatibility", false, dictionary);
         yield return Use(AbpAdminPermissions.DataScopes.Default, "Permission:DataScopes", "RoleScopes", false, roles);
         yield return Use(AbpAdminPermissions.DataScopes.Manage, "Permission:DataScopes", "ManageScopes", true, roles);
         yield return Use(AbpAdminPermissions.Impersonation.Default, "Permission:Impersonation", "Impersonation", true, users, tenants);

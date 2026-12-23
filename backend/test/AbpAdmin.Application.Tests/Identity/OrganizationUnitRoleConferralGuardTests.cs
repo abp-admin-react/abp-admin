@@ -5,10 +5,6 @@ using Xunit;
 
 namespace AbpAdmin.Identity;
 
-/// <summary>
-/// OU 角色授予守卫单测（安全审计 run-2 C-2 回归锁）：OU 挂角色 = 给全体成员授该角色
-/// （OU 派生角色并集进完整成员资格）。仅 admin 豁免，其他操作者只能授予己有角色。
-/// </summary>
 public class OrganizationUnitRoleConferralGuardTests
 {
     [Fact]
@@ -29,7 +25,6 @@ public class OrganizationUnitRoleConferralGuardTests
     [Fact]
     public void Restricted_Operator_Can_Attach_Own_Role()
     {
-        // 与 SetRolesAsync「非 admin 只能授己有角色」等价口径
         OrganizationUnitRoleConferralGuard.IsRoleAttachable("operator", ["Operator"])
             .ShouldBeTrue();
         OrganizationUnitRoleConferralGuard.EnsureRoleAttachable("operator", ["Operator"]);
@@ -68,7 +63,6 @@ public class OrganizationUnitRoleConferralGuardTests
     [Fact]
     public void Role_Name_Comparison_Is_Case_Insensitive()
     {
-        // CurrentUser.Roles 与角色名的大小写由规范化层保证；守卫自身按 OrdinalIgnoreCase 比较
         OrganizationUnitRoleConferralGuard.IsRoleAttachable("Finance-Boss", ["operator"])
             .ShouldBeFalse();
         Should.Throw<BusinessException>(() =>

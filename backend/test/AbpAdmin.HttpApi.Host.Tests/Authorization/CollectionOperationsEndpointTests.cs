@@ -8,7 +8,6 @@ using AbpAdmin.Collection.Permissions;
 using AbpAdmin.Collection.Services;
 using AbpAdmin.Grids;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Routing;
@@ -43,7 +42,7 @@ public class CollectionOperationsEndpointTests
     public async Task Network_Configuration_Accepts_A_Body_And_Requires_Authorization()
     {
         var app = await HostTestBed.HostTask;
-        var endpoints = app.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>();
+        var endpoints = app.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().ToArray();
         endpoints.Any(endpoint =>
             endpoint.RoutePattern.RawText?.TrimStart('/') == "api/app/collection-network-admin/api-key" &&
             endpoint.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods.Contains("POST")).ShouldBeFalse();
@@ -106,7 +105,6 @@ public class CollectionOperationsEndpointTests
             {
                 var body = action.Parameters.Single(parameter => parameter.BindingInfo?.BindingSource == BindingSource.Body);
                 body.ParameterType.ShouldBe(typeof(GridQueryInput));
-                // The browser sends scope in the URL alongside the JSON grid body.
                 var scope = action.Parameters.Where(parameter => parameter.BindingInfo?.BindingSource == BindingSource.Query)
                     .Select(parameter => parameter.Name).OrderBy(name => name).ToArray();
                 string[] expectedScope = method switch
@@ -213,7 +211,7 @@ public class CollectionOperationsEndpointTests
                 (await read()).ShouldNotBeNull();
             }
             (await service.GetNetworksAsync()).ShouldNotBeNull();
-            await service.SetChainSwitchesAsync(); // 不传开关值，不写设置。
+            await service.SetChainSwitchesAsync();
         }
 
         using (services.GetRequiredService<ICurrentTenant>().Change(Guid.NewGuid()))

@@ -1,21 +1,28 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using AbpAdmin.Grids;
+using AbpAdmin.Desensitization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
 using Volo.Abp;
+using Volo.Abp.Application.Dtos;
+using Volo.Abp.Authorization;
 using Volo.Abp.Authorization.Permissions;
 using Volo.Abp.DependencyInjection;
 using Volo.Abp.Identity;
 using Volo.Abp.Users;
+using Volo.Abp.Uow;
+using AbpAdmin.Permissions;
+using AbpAdmin.ClientErrors;
 using IdentityUser = Volo.Abp.Identity.IdentityUser;
+using UserFields = AbpAdmin.Permissions.AbpAdminPermissions.Identity.Users;
 
 namespace AbpAdmin.Identity;
 
 /// <summary>
-/// 管理端用户的创建校验与直接角色授权，沿用 ABP 用户管理 API。
+/// ABP 原生员工 API。读取和按 ID 操作沿用员工目录的可见范围，不改变登录使用的身份仓储。
 /// </summary>
 [Dependency(ReplaceServices = true)]
 [ExposeServices(typeof(IIdentityUserAppService), typeof(IdentityUserAppService))]
@@ -23,6 +30,10 @@ namespace AbpAdmin.Identity;
 public class AbpAdminIdentityUserAppService : IdentityUserAppService
 {
     private readonly IUserDirectRoleNameLookup _directRoleNameLookup;
+    private EmployeeDirectory Directory => LazyServiceProvider.LazyGetRequiredService<EmployeeDirectory>();
+
+    private Task<IQueryable<UserGridRecord>> RowsAsync() =>
+        LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>().UsersAsync();
 
     public AbpAdminIdentityUserAppService(
         IdentityUserManager userManager,
@@ -36,9 +47,104 @@ public class AbpAdminIdentityUserAppService : IdentityUserAppService
         _directRoleNameLookup = directRoleNameLookup;
     }
 
+    [Authorize(IdentityPermissions.Users.Default)]
+    public override async Task<IdentityUserDto> GetAsync(Guid id) =>
+        await FindByIdAsync(id) ?? throw new AbpAuthorizationException();
+
+    [Authorize(IdentityPermissions.Users.Default)]
+    public override async Task<IdentityUserDto?> FindByIdAsync(Guid id) =>
+        await FindAsync((await RowsAsync()).Where(r => r.User.Id == id));
+
+    [Authorize(IdentityPermissions.Users.Default)]
+    public override async Task<IdentityUserDto?> FindByUsernameAsync(string userName)
+    {
+        var login = UserManager.NormalizeName(userName);
+        return await FindAsync((await RowsAsync()).Where(r =>
+            r.User.NormalizedUserName == login && (r.CanViewContact || r.SafeLoginName != null)));
+    }
+
+    [Authorize(IdentityPermissions.Users.Default)]
+    [Authorize(UserFields.ViewContact)]
+    public override async Task<IdentityUserDto?> FindByEmailAsync(string email)
+    {
+        var address = UserManager.NormalizeEmail(email);
+        return await FindAsync((await RowsAsync()).Where(r => r.CanViewContact && r.User.NormalizedEmail == address));
+    }
+
+    private async Task<IdentityUserDto?> FindAsync(IQueryable<UserGridRecord> query)
+    {
+        var item = await AsyncExecuter.FirstOrDefaultAsync(query.Select(r => new { r.User, r.CanViewContact, r.CanViewSecurity }));
+        return item == null ? null : ForDisplay(ObjectMapper.Map<IdentityUser, IdentityUserDto>(item.User),
+            item.CanViewContact, item.CanViewSecurity);
+    }
+
+    private static IdentityUserDto ForDisplay(IdentityUserDto dto, bool contact, bool security)
+    {
+        if (!contact)
+        {
+            dto.UserName = UserNickname.SafeLoginName(dto.UserName, dto.PhoneNumber) ?? string.Empty;
+            dto.Email = StringMasker.Email(dto.Email);
+            dto.PhoneNumber = IdentityUserGridQuery.MaskPhone(dto.PhoneNumber);
+        }
+        dto.ExtraProperties[nameof(IdentityUserGridRowDto.CanViewSecurity)] = security;
+        if (!security)
+        {
+            dto.EmailConfirmed = dto.PhoneNumberConfirmed = dto.LockoutEnabled = false;
+            dto.AccessFailedCount = 0;
+            dto.LockoutEnd = null;
+            dto.LastPasswordChangeTime = null;
+        }
+        return dto;
+    }
+
+    [Authorize(IdentityPermissions.Users.Default)]
+    public override async Task<PagedResultDto<IdentityUserDto>> GetListAsync(GetIdentityUsersInput input)
+    {
+        var fields = await EmployeeFields.ReadAsync(PermissionChecker);
+        var users = await RowsAsync();
+        var page = EmployeeListInput.From(input, "creationTime desc", input.Filter);
+        var ordered = IdentityUserGridQuery.Apply(users, page, fields, new DateTimeOffset(Clock.Now));
+        var count = await AsyncExecuter.LongCountAsync(ordered);
+        var rows = await AsyncExecuter.ToListAsync(ordered.Skip(page.SkipCount).Take(page.MaxResultCount)
+            .Select(x => new { x.User, x.CanViewContact, x.CanViewSecurity }));
+        var result = rows.Select(r => ForDisplay(ObjectMapper.Map<IdentityUser, IdentityUserDto>(r.User),
+            r.CanViewContact, r.CanViewSecurity)).ToList();
+        return new(count, result);
+    }
+
+    [Authorize(IdentityPermissions.Users.Default)]
+    public override async Task<ListResultDto<IdentityRoleDto>> GetRolesAsync(Guid id)
+    {
+        await Directory.EnsureVisibleAsync(id);
+        return await base.GetRolesAsync(id);
+    }
+
+    [Authorize(IdentityPermissions.Users.Default)]
     [Authorize(IdentityPermissions.Users.Create)]
+    [UnitOfWork(isTransactional: true)]
     public override Task<IdentityUserDto> CreateAsync(IdentityUserCreateDto input)
-        => WithUserValidationErrorsAsync(() => base.CreateAsync(input));
+        => WithUserValidationErrorsAsync(() => IdentityUserUpdateTransaction.RunAsync(UnitOfWorkManager, async () =>
+        {
+            var created = await base.CreateAsync(input);
+            if (EmployeeSessionGuard.IsDirectSignIn(CurrentUser) &&
+                await PermissionChecker.IsGrantedAsync(IdentityPermissions.Users.Update) &&
+                await PermissionChecker.IsGrantedAsync(AbpAdminPermissions.Identity.Users.ManageAccess))
+                await LazyServiceProvider.LazyGetRequiredService<EmployeeRegistry>().EnrollAsync(created.Id);
+            return await FindByIdAsync(created.Id) ?? ForDisplay(created, false, false);
+        }));
+
+    private Task<bool> IsBuiltInAsync(Guid id) =>
+        LazyServiceProvider.LazyGetRequiredService<EmployeeRegistry>().IsBuiltInAsync(id);
+
+    [Authorize(IdentityPermissions.Users.Delete)]
+    [UnitOfWork(isTransactional: true)]
+    public override Task DeleteAsync(Guid id) =>
+        IdentityUserUpdateTransaction.RunAsync(UnitOfWorkManager, async () =>
+        {
+            await Directory.EnsureVisibleAsync(id, IdentityPermissions.Users.Delete);
+            await LazyServiceProvider.LazyGetRequiredService<EmployeeRegistry>().RemoveForDeletionAsync(id);
+            await base.DeleteAsync(id);
+        });
 
     [Authorize(IdentityPermissions.Users.Update)]
     public override Task<IdentityUserDto> UpdateAsync(Guid id, IdentityUserUpdateDto input)
@@ -48,15 +154,36 @@ public class AbpAdminIdentityUserAppService : IdentityUserAppService
         return WithUserValidationErrorsAsync(() =>
             IdentityUserUpdateTransaction.RunAsync(UnitOfWorkManager, async () =>
             {
+                var rights = await AsyncExecuter.FirstOrDefaultAsync((await RowsAsync())
+                    .Where(r => r.User.Id == id && r.CanUpdate)
+                    .Select(r => new { Contact = r.CanViewContact, Security = r.CanViewSecurity, r.CanManageRoles }));
+                if (rights == null) throw new AbpAuthorizationException();
+                var user = await UserManager.GetByIdAsync(id);
+                var fields = new EmployeeFields(rights.Contact, rights.Security);
+                if (!fields.Security && !string.IsNullOrEmpty(input.Password)) throw new AbpAuthorizationException();
                 var originalStamp = input.ConcurrencyStamp;
+                var submitted = (input.UserName, input.Email, input.PhoneNumber, input.LockoutEnabled, input.RoleNames);
                 try
                 {
+                    if (!fields.Contact)
+                    {
+                        input.Email = user.Email;
+                        input.PhoneNumber = user.PhoneNumber;
+                        if (UserNickname.SafeLoginName(user.UserName, user.PhoneNumber) == null ||
+                            UserNickname.SafeLoginName(input.UserName, user.PhoneNumber) == null)
+                            input.UserName = user.UserName;
+                    }
+                    if (!fields.Security) input.LockoutEnabled = user.LockoutEnabled;
+                    if (!rights.CanManageRoles) input.RoleNames = null;
+                    if (await IsBuiltInAsync(id) && (!input.IsActive || input.UserName != user.UserName || CurrentUser.Id != id))
+                        throw new BusinessException(ClientErrorCodes.Forbidden);
                     input.ConcurrencyStamp = await EmailLoginRename.PrepareAsync(UserManager, IdentityOptions,
                         id, input.UserName, input.Email, originalStamp);
-                    return await base.UpdateAsync(id, input);
+                    return ForDisplay(await base.UpdateAsync(id, input), fields.Contact, fields.Security);
                 }
                 finally
                 {
+                    (input.UserName, input.Email, input.PhoneNumber, input.LockoutEnabled, input.RoleNames) = submitted;
                     input.ConcurrencyStamp = originalStamp;
                 }
             }));
@@ -70,7 +197,6 @@ public class AbpAdminIdentityUserAppService : IdentityUserAppService
         }
         catch (AbpIdentityResultException ex) when (GetUserValidationErrorCode(ex.IdentityResult) is { } code)
         {
-            // ABP 的 Description 含提交值。公开字段提示由目录按内部码生成。
             throw new BusinessException(code, innerException: ex);
         }
     }
@@ -110,13 +236,10 @@ public class AbpAdminIdentityUserAppService : IdentityUserAppService
             }
         }
 
-        // ABP adds InvalidEmail/InvalidUserName for collisions between a login and another account's email.
-        // Collapse that second error only when another validator has identified the correction for the same field.
         if ((invalidEmail && !duplicateEmail) || (invalidUserName && !loginEmailMismatch && !duplicateUserName))
             return null;
         if (loginEmailMismatch)
         {
-            // A mismatched email login and a taken login refer to the same input. Report one correction for it.
             if (invalidNickname)
                 return duplicateEmail ? AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndLoginEmailMismatchAndDuplicateEmail
                     : AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndLoginEmailMismatch;
@@ -140,25 +263,14 @@ public class AbpAdminIdentityUserAppService : IdentityUserAppService
         };
     }
 
-    /// <summary>
-    /// 专用改角色端点与表单 ManageRoles 门对齐；原生仅要求 Users.Update，UI 隐藏后仍可被直调。
-    /// 资料 Create/Update 里带 roleNames 时，基类 <c>UpdateUserByInput</c> 仍先查 ManageRoles 再进本过滤。
-    /// </summary>
+    /// <summary>修改用户角色还需角色管理权限，仅授予资料更新权限无法修改角色。</summary>
     [Authorize(IdentityPermissions.Users.ManageRoles)]
-    public override Task UpdateRolesAsync(Guid id, IdentityUserUpdateRolesDto input)
+    public override async Task UpdateRolesAsync(Guid id, IdentityUserUpdateRolesDto input)
     {
-        return base.UpdateRolesAsync(id, input);
+        await Directory.EnsureVisibleAsync(id, IdentityPermissions.Users.Update, IdentityPermissions.Users.ManageRoles);
+        await base.UpdateRolesAsync(id, input);
     }
 
-    /// <summary>
-    /// 丢掉目标仅经组织单元持有的角色名（含 admin 分支），再按操作者可授集合过滤。
-    /// ABP <c>SetRolesAsync</c> 用有效并集做差集，部门角色名再提交也不会插入 AbpUserRoles；
-    /// 这里先丢掉，是为了不把「勾选部门角色」当成一次直接授予。
-    /// 非 admin 另保留「目标已有、操作者没有」的直接角色；输入只留操作者有效角色内可授项。
-    /// </summary>
-    /// <param name="user">被改角色的用户。</param>
-    /// <param name="inputRoleNames">客户端提交的角色名；null 当空。</param>
-    /// <returns>交给 <c>SetRolesAsync</c> 的直接角色名。</returns>
     protected override async Task<string[]> FilterRolesByCurrentUserAsync(IdentityUser user, string[] inputRoleNames)
     {
         var direct = (await _directRoleNameLookup.GetAsync(user.Id))
@@ -168,19 +280,19 @@ public class AbpAdminIdentityUserAppService : IdentityUserAppService
         var ouOnly = effective.Except(direct, StringComparer.OrdinalIgnoreCase)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        // 回显有效角色不得把 OU 派生名写入 AbpUserRoles；显式新授（目标当前没有的角色）不受影响。
         var submitted = (inputRoleNames ?? Array.Empty<string>())
             .Where(name => !ouOnly.Contains(name))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
+        if (await IsBuiltInAsync(user.Id) && !submitted.Contains(Volo.Abp.Roles.AbpRoleConsts.AdminRoleName, StringComparer.OrdinalIgnoreCase))
+            throw new BusinessException(ClientErrorCodes.Forbidden);
         if (await HasAdminRoleAsync())
         {
             return submitted;
         }
 
         var operatorUser = await UserManager.GetByIdAsync(CurrentUser.GetId());
-        // 操作者侧仍用有效角色：经 OU 持有的角色仍可授予尚未经 OU 获得该角色的他人。
         var operatorRoles = (await UserManager.GetRolesAsync(operatorUser))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 

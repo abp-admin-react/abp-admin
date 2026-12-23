@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Contracts;
 using AbpAdmin.Collection.Permissions;
+using AbpAdmin.Identity;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,15 +16,12 @@ using Shouldly;
 using Volo.Abp.Authorization.Permissions;
 using Volo.Abp.DependencyInjection;
 using Volo.Abp.MultiTenancy;
+using Volo.Abp.Security.Claims;
 using Volo.Abp.Users;
 using Xunit;
 
 namespace AbpAdmin.SignalR;
 
-/// <summary>
-/// Exercises hub admission and all five notifier methods with mutable test grants and a recorded transport.
-/// <see cref="ChainPushAudienceTests"/> covers recipient selection against the database.
-/// </summary>
 public class ChainStatusHubPermissionTests
 {
     [Theory]
@@ -48,7 +47,14 @@ public class ChainStatusHubPermissionTests
 
         await transport.PublishAllAsync();
         transport.Deliveries.Select(x => x.Event).ShouldBe(expectedEvents);
-        transport.Deliveries.ShouldAllBe(x => x.Connection == "reader" && x.Payload != null);
+        transport.Deliveries.ShouldAllBe(x => x.Connection == "reader");
+        foreach (var delivery in transport.Deliveries)
+        {
+            if (delivery.Event == "ChainScanProgress")
+                delivery.Arguments.ShouldHaveSingleItem().ShouldBeOfType<ChainScanProgressEto>().LastScannedBlock.ShouldBe(7);
+            else
+                delivery.Arguments.ShouldBeEmpty();
+        }
     }
 
     [Theory]
@@ -120,8 +126,9 @@ public class ChainStatusHubPermissionTests
         private readonly IHubContext<ChainStatusHub> _context = Substitute.For<IHubContext<ChainStatusHub>>();
         private readonly IChainPushAudience _audience = Substitute.For<IChainPushAudience>();
         private readonly Dictionary<string, Guid> _users = [];
+        private readonly Guid _version = Guid.NewGuid();
         private readonly Dictionary<Guid, string[]> _grants = [];
-        public List<(string Connection, string Event, object Payload)> Deliveries { get; } = [];
+        public List<(string Connection, string Event, object?[] Arguments)> Deliveries { get; } = [];
 
         public RecordedTransport()
         {
@@ -129,7 +136,7 @@ public class ChainStatusHubPermissionTests
             {
                 var permissions = call.Arg<string[]>();
                 return Task.FromResult<IReadOnlyList<string>>(_grants.Where(pair => permissions.Intersect(pair.Value).Any())
-                    .Select(pair => ChainHubGroups.ForRecipient(pair.Key, null)).ToArray());
+                    .Select(pair => ChainHubGroups.ForRecipient(pair.Key, _version, null)).ToArray());
             });
             _groups.AddToGroupAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call =>
             {
@@ -148,7 +155,7 @@ public class ChainStatusHubPermissionTests
                 proxy.SendCoreAsync(Arg.Any<string>(), Arg.Any<object?[]>(), Arg.Any<CancellationToken>()).Returns(send =>
                 {
                     var eventName = send.ArgAt<string>(0);
-                    var payload = send.ArgAt<object?[]>(1).Single()!;
+                    var payload = send.ArgAt<object?[]>(1);
                     foreach (var group in groups)
                         if (_members.TryGetValue(group, out var connections))
                             foreach (var connection in connections) Deliveries.Add((connection, eventName, payload));
@@ -178,6 +185,10 @@ public class ChainStatusHubPermissionTests
             });
             var caller = Substitute.For<HubCallerContext>();
             caller.ConnectionId.Returns(connectionId);
+            caller.User.Returns(new ClaimsPrincipal(new ClaimsIdentity([
+                new Claim(AbpClaimTypes.UserId, _users[connectionId].ToString()),
+                new Claim(EmployeeRegistry.VersionClaim, _version.ToString("N"))
+            ], "Test")));
             return new ChainStatusHub(checker)
             {
                 Context = caller, Groups = _groups, LazyServiceProvider = new AbpLazyServiceProvider(services)

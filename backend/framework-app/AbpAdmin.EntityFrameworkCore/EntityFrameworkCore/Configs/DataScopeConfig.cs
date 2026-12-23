@@ -5,17 +5,14 @@ using Volo.Abp.EntityFrameworkCore.Modeling;
 
 namespace AbpAdmin.EntityFrameworkCore.Configs;
 
-/// <summary>
-/// 角色数据范围与其组织明细实体映射（自 AbpAdminDbContext.OnModelCreating 拆出，模型零差异搬移）。
-/// </summary>
 public class RoleDataScopeConfig : IEntityTypeConfiguration<RoleDataScope>
 {
     public void Configure(EntityTypeBuilder<RoleDataScope> b)
     {
         b.ToTable(AbpAdminConsts.DbTablePrefix + "RoleDataScopes", AbpAdminConsts.DbSchema);
         b.ConfigureByConvention();
-        b.Property(x => x.RoleName).IsRequired().HasMaxLength(256);
-        b.HasIndex(x => new { x.TenantId, x.RoleName }).IsUnique();
+        b.Property(x => x.RoleName).IsRequired().HasMaxLength(RoleDataScopeConsts.MaxRoleNameLength);
+        b.HasIndex(x => new { x.TenantId, x.RoleName, x.Purpose }).IsUnique().AreNullsDistinct(false);
         b.HasMany(x => x.CustomOrganizationUnits)
             .WithOne()
             .HasForeignKey(x => x.RoleDataScopeId)

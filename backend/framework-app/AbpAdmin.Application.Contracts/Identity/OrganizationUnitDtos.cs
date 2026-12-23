@@ -6,7 +6,7 @@ using AbpAdmin.Desensitization;
 using AbpAdmin.Grids;
 using Volo.Abp.Application.Dtos;
 using Volo.Abp.Application.Services;
-using Volo.Abp.Identity;
+using AbpAdmin.Permissions;
 
 namespace AbpAdmin.Identity;
 
@@ -24,10 +24,7 @@ public interface IOrganizationUnitAppService : IApplicationService
 
     Task DeleteAsync(Guid id);
 
-    /// <summary>
-    /// 移动组织单元。ParentId 为空＝移到根级（路由 /move/{id}，父子关系走请求体，
-    /// 可空语义不再受「路由段无法表达 null」的限制）。
-    /// </summary>
+    /// <summary>移动组织单元。请求体中的 ParentId 为空时移到根级。</summary>
     Task MoveAsync(Guid id, MoveOrganizationUnitInput input);
 
     Task<PagedResultDto<OrganizationUnitUserDto>> GetMembersAsync(Guid id, PagedAndSortedResultRequestDto input);
@@ -57,21 +54,18 @@ public class CreateOrganizationUnitDto
     public Guid? ParentId { get; set; }
 
     [Required]
-    [StringLength(128)] // 与 Volo.Abp.Identity.OrganizationUnitConsts.MaxDisplayNameLength 保持一致（非 const，特性内不能引用）
+    [StringLength(128)]
     public string DisplayName { get; set; } = default!;
 }
 
 public class UpdateOrganizationUnitDto
 {
     [Required]
-    [StringLength(128)] // 同上
+    [StringLength(128)]
     public string DisplayName { get; set; } = default!;
 }
 
-/// <summary>
-/// 移动组织单元入参。ParentId 为空＝提升为根级；不为空时服务端做防环校验
-/// （目标父不得在本节点子树内，OU Code 前缀判定）。
-/// </summary>
+/// <summary>目标父节点不能位于当前子树，留空表示移到根级。</summary>
 public class MoveOrganizationUnitInput
 {
     public Guid? ParentId { get; set; }
@@ -79,11 +73,13 @@ public class MoveOrganizationUnitInput
 
 public class OrganizationUnitUserDto : EntityDto<Guid>
 {
+    public bool CanManageDepartments { get; set; }
+
     public string? Nickname { get; set; }
 
     public string UserName { get; set; } = default!;
 
-    [Masked(MaskKindEnum.Email, PlaintextPermission = IdentityPermissions.Users.Update)]
+    [Masked(MaskKindEnum.Email, PlaintextPermission = AbpAdminPermissions.Identity.Users.ViewContact)]
     public string? Email { get; set; }
 }
 

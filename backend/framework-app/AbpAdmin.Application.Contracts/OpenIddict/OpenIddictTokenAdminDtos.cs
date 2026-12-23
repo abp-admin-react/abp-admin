@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading.Tasks;
 using AbpAdmin.Grids;
 using Volo.Abp.Application.Dtos;
@@ -7,11 +6,7 @@ using Volo.Abp.Application.Services;
 
 namespace AbpAdmin.OpenIddict;
 
-/// <summary>
-/// 令牌/授权管理（借鉴芋道"令牌管理"）。Host 专属：OpenIddict 模块不区分租户，
-/// 令牌与授权都存宿主库。吊销语义：把状态置为 revoked——刷新令牌立刻失效；
-/// 引用令牌（reference token）即时失效，自包含访问令牌到期前仍有效（OAuth2 标准行为）。
-/// </summary>
+/// <summary>宿主专用的令牌和授权管理。吊销后刷新令牌和引用令牌失效，自包含访问令牌仍可能有效至到期。</summary>
 public interface IOpenIddictTokenAdminAppService : IApplicationService
 {
     Task<PagedResultDto<OpenIddictAuthorizationDto>> QueryAuthorizationsAsync(GridQueryInput input);
@@ -35,7 +30,7 @@ public interface IOpenIddictTokenAdminAppService : IApplicationService
     Task<OpenIddictPruneResultDto> PruneAsync();
 }
 
-/// <summary>令牌列表输入。不继承 PagedAndSortedResultRequestDto：实现固定按创建时间倒序，不暴露 Sorting（契约与行为一致）。</summary>
+/// <summary>令牌分页查询，按创建时间倒序返回。</summary>
 public class OpenIddictTokenListInput : PagedResultRequestDto
 {
     /// <summary>用户 Id（subject）。</summary>
@@ -72,6 +67,9 @@ public class OpenIddictTokenDto : EntityDto<Guid>
 
     public string? Subject { get; set; }
 
+    /// <summary>可见的本地账户名称。原始 subject 用于精确筛选、复制和吊销。</summary>
+    public string? UserDisplayName { get; set; }
+
     public string? ReferenceId { get; set; }
 
     public string? Status { get; set; }
@@ -92,6 +90,8 @@ public class OpenIddictAuthorizationDto : EntityDto<Guid>
     public string? ApplicationClientId { get; set; }
 
     public string? Subject { get; set; }
+
+    public string? UserDisplayName { get; set; }
 
     public string? Status { get; set; }
 

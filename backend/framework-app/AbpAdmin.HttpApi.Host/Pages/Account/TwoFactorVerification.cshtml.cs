@@ -7,18 +7,12 @@ using AbpAdmin.RateLimiting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Localization;
-using Microsoft.Extensions.Logging;
 using Volo.Abp.Account.Web.Pages.Account;
 using Volo.Abp.Emailing;
-using Volo.Abp.Identity;
 using IdentityUser = Volo.Abp.Identity.IdentityUser;
 
 namespace AbpAdmin.Pages.Account;
 
-/// <summary>
-/// 双因素第二步；Provider 按 GetValidTwoFactorProvidersAsync 动态取自用户可用集合
-/// （Email/短信/Authenticator，LoadProvidersAsync 回退），页面默认选中 Email。
-/// </summary>
 public class TwoFactorVerificationModel : AccountPageModel
 {
     [HiddenInput]
@@ -33,11 +27,6 @@ public class TwoFactorVerificationModel : AccountPageModel
     [BindProperty(SupportsGet = true)]
     public bool RememberMe { get; set; }
 
-    /// <summary>
-    /// 记住此浏览器（Identity 的 RememberBrowser cookie，RememberClient 机制）：
-    /// 勾选后该浏览器在 cookie 有效期内再次登录免二次验证。仅对验证码路径生效；
-    /// 恢复码是紧急路径，不提供记忆（TwoFactorRecoveryCodeSignInAsync 无此参数）。
-    /// </summary>
     [BindProperty]
     public bool RememberBrowser { get; set; }
 
@@ -45,10 +34,6 @@ public class TwoFactorVerificationModel : AccountPageModel
     [Required]
     public string? Code { get; set; }
 
-    /// <summary>
-    /// 恢复码（启用 Authenticator 时一次性生成）。不加 [Required]：与 Code 共用
-    /// BindProperty，验证码表单提交时它为 null 属正常状态，校验收在恢复码 handler 内。
-    /// </summary>
     [BindProperty]
     public string? RecoveryCode { get; set; }
 
@@ -136,41 +121,22 @@ public class TwoFactorVerificationModel : AccountPageModel
             return Page();
         }
 
-        var user = await SignInManager.GetTwoFactorAuthenticationUserAsync();
-        if (user == null)
-        {
-            return RedirectToLogin();
-        }
-
-        await LoadProvidersAsync(user);
-        await _rateLimitingChecker.CheckAsync(OperationRateLimitingPolicyNames.TwoFactorCodeVerify, user.Id.ToString());
-
-        var result = await SignInManager.TwoFactorSignInAsync(Provider, Code!, RememberMe, rememberClient: RememberBrowser);
-        if (!result.Succeeded)
-        {
-            Alerts.Warning(_abpAdminLocalizer[AbpAdminDomainErrorCodes.Account.InvalidTwoFactorCode], null, true);
-            return Page();
-        }
-
-        await _rateLimitingChecker.ResetAsync(OperationRateLimitingPolicyNames.TwoFactorCodeVerify, user.Id.ToString());
-        DropEmbeddedReturnAuthority();
-        return await RedirectSafelyAsync(ReturnUrl ?? "~/", ReturnUrlHash);
+        return await VerifyAsync(useRecoveryCode: false);
     }
 
-    /// <summary>
-    /// 恢复码登录（验证器不可用时的兜底路径）。TwoFactorRecoveryCodeSignInAsync 内部
-    /// Redeem 恢复码（每个一次性）并完成 2FA 登录；失败计入锁定（与验证码失败同口径），防穷举。
-    /// .NET 10 Identity 已移除 TokenOptions.DefaultRecoveryProvider 常量，统一走该专用 API。
-    /// </summary>
     public virtual async Task<IActionResult> OnPostVerifyWithRecoveryCodeAsync()
     {
-        // 不检查 ModelState.IsValid：Code 的 [Required] 与本 handler 无关
         if (string.IsNullOrWhiteSpace(RecoveryCode))
         {
             Alerts.Warning(_abpAdminLocalizer[AbpAdminDomainErrorCodes.Account.InvalidRecoveryCode], null, true);
             return Page();
         }
 
+        return await VerifyAsync(useRecoveryCode: true);
+    }
+
+    private async Task<IActionResult> VerifyAsync(bool useRecoveryCode)
+    {
         var user = await SignInManager.GetTwoFactorAuthenticationUserAsync();
         if (user == null)
         {
@@ -180,25 +146,21 @@ public class TwoFactorVerificationModel : AccountPageModel
         await LoadProvidersAsync(user);
         await _rateLimitingChecker.CheckAsync(OperationRateLimitingPolicyNames.TwoFactorCodeVerify, user.Id.ToString());
 
-        var result = await SignInManager.TwoFactorRecoveryCodeSignInAsync(RecoveryCode!);
+        var result = useRecoveryCode
+            ? await SignInManager.TwoFactorRecoveryCodeSignInAsync(RecoveryCode!)
+            : await SignInManager.TwoFactorSignInAsync(Provider, Code!, RememberMe, rememberClient: RememberBrowser);
         if (!result.Succeeded)
         {
-            Alerts.Warning(_abpAdminLocalizer[AbpAdminDomainErrorCodes.Account.InvalidRecoveryCode], null, true);
+            var error = useRecoveryCode
+                ? AbpAdminDomainErrorCodes.Account.InvalidRecoveryCode
+                : AbpAdminDomainErrorCodes.Account.InvalidTwoFactorCode;
+            Alerts.Warning(_abpAdminLocalizer[error], null, true);
             return Page();
         }
 
         await _rateLimitingChecker.ResetAsync(OperationRateLimitingPolicyNames.TwoFactorCodeVerify, user.Id.ToString());
-        DropEmbeddedReturnAuthority();
+        (ReturnUrl, ReturnUrlHash) = ReturnUrlAuthorityGuard.Sanitize(ReturnUrl, ReturnUrlHash);
         return await RedirectSafelyAsync(ReturnUrl ?? "~/", ReturnUrlHash);
-    }
-
-    private void DropEmbeddedReturnAuthority()
-    {
-        var url = ReturnUrl;
-        var hash = ReturnUrlHash;
-        ReturnUrlAuthorityGuard.Sanitize(ref url, ref hash);
-        ReturnUrl = url;
-        ReturnUrlHash = hash;
     }
 
     private async Task LoadProvidersAsync(IdentityUser user)

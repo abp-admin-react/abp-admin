@@ -42,8 +42,6 @@ public class ClaimTypeAppService : AbpAdminAppService, IClaimTypeAppService
 
     public virtual async Task<PagedResultDto<ClaimTypeDto>> GetListAsync(PagedAndSortedResultRequestDto input)
     {
-        // 双保险（安全审计 run-3）：目录是 host 全局表，权限侧已钉 Host；此处再加运行时断言，
-        // 未来侧注册回归（或存量租户授权行未清理）时 fail-closed 而不是静默放行。
         EnsureHostSide();
         var count = await _claimTypeRepository.GetCountAsync();
         var items = await _claimTypeRepository.GetListAsync(
@@ -125,4 +123,3 @@ public class ClaimTypeAppService : AbpAdminAppService, IClaimTypeAppService
         };
     }
 }
-// IdentityClaimAppService（用户/角色声明管理）已拆分到独立文件 IdentityClaimAppService.cs（重构报告问题 26）

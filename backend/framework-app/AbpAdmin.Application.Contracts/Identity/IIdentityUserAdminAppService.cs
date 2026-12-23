@@ -12,16 +12,10 @@ public interface IIdentityUserAdminAppService : IApplicationService
 
     Task UnlockAsync(Guid id);
 
-    /// <summary>
-    /// 直接角色名（AbpUserRoles），不含组织单元派生。
-    /// 编辑表单的已选值走这里。官方 GET /api/identity/users/{id}/roles 是有效并集，只用来标出部门授予。
-    /// </summary>
+    /// <summary>查询用户直接获得的角色名，不含部门继承的角色。</summary>
     Task<ListResultDto<string>> GetDirectRoleNamesAsync(Guid id);
 
-    /// <summary>
-    /// 异步导出用户。转后台作业，完成后发邮件通知。
-    /// 同步导出请走 Controller 的 GET /api/app/identity-user-admin/export。
-    /// </summary>
+    /// <summary>后台导出用户，完成后发送邮件通知。</summary>
     Task<UserExportResultDto> EnqueueExportAsync(string? filter);
 
     /// <summary>
@@ -39,9 +33,7 @@ public interface IIdentityUserAdminAppService : IApplicationService
     /// </summary>
     Task RequireChangePasswordOnNextLoginAsync(Guid id);
 
-    /// <summary>
-    /// 管理端按用户启用/禁用双因素认证（对标 ABP Identity Pro 用户页的 2FA 开关）。
-    /// </summary>
+    /// <summary>管理员按用户启用或禁用双因素认证。</summary>
     Task SetTwoFactorEnabledAsync(Guid id, SetUserTwoFactorEnabledDto input);
 }
 

@@ -9,18 +9,13 @@ using Xunit;
 
 namespace AbpAdmin.OpenIddict;
 
-/// <summary>
-/// 回归锁：限流器路径门的归一化语义。OpenIddict 受理判定（对本地缓存程序集
-/// InferEndpointType 的反编译口径）= 路径 OrdinalIgnoreCase 等值 + 恰好一个尾斜杠；
-/// 门限必须与受理同口径（修复），不得更宽（漏计）也不必更窄（误放）。
-/// </summary>
 public class TokenEndpointPathGateTests
 {
     [Theory]
     [InlineData("/connect/token", true)]
-    [InlineData("/CONNECT/TOKEN", true)]      // OpenIddict 大小写不敏感
-    [InlineData("/connect/token/", true)]     // 恰好一个尾斜杠：OpenIddict 同样受理（修复前旁路半区）
-    [InlineData("/connect/token//", false)]   // 双尾斜杠：OpenIddict 不受理，门不放大计数面
+    [InlineData("/CONNECT/TOKEN", true)]
+    [InlineData("/connect/token/", true)]
+    [InlineData("/connect/token//", false)]
     [InlineData("/connect/authorize", false)]
     [InlineData("/connect/tokenx", false)]
     [InlineData("/api/connect/token", false)]

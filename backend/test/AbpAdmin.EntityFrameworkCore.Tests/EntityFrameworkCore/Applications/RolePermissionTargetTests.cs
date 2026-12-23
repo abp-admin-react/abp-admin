@@ -3,7 +3,10 @@ using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Identity;
 using AbpAdmin.Menus;
+using AbpAdmin.Notifications;
 using AbpAdmin.Tenants;
+using EasyAbp.NotificationService.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Volo.Abp;
 using Volo.Abp.Data;
@@ -21,6 +24,110 @@ namespace AbpAdmin.EntityFrameworkCore.Applications;
 [Collection(AbpAdminTestConsts.CollectionDefinitionName)]
 public class RolePermissionTargetTests : AbpAdminEntityFrameworkCoreTestBase
 {
+    [Fact]
+    public async Task Direct_user_writes_require_a_live_target_in_the_current_tenant_even_without_query_filters()
+    {
+        using var work = GetRequiredService<UnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true);
+        var db = await GetRequiredService<IDbContextProvider<AbpAdminDbContext>>().GetDbContextAsync();
+        var tenantId = Guid.NewGuid();
+        var host = new IdentityUser(Guid.NewGuid(), "host-target", "host-target@test.local");
+        var foreign = new IdentityUser(Guid.NewGuid(), "other-target", "other-target@test.local", tenantId);
+        db.Users.AddRange(host, foreign);
+        await db.SaveChangesAsync();
+        var target = GetRequiredService<IDirectUserPermissionTarget>();
+        using var noFilter = GetRequiredService<IDataFilter<IMultiTenant>>().Disable();
+        await target.LockAsync(host.Id);
+        await Should.ThrowAsync<EntityNotFoundException>(() => target.LockAsync(foreign.Id));
+        using (GetRequiredService<ICurrentTenant>().Change(tenantId))
+        {
+            await target.LockAsync(foreign.Id);
+            await Should.ThrowAsync<EntityNotFoundException>(() => target.LockAsync(host.Id));
+        }
+        await db.Users.Where(user => user.Id == host.Id).ExecuteUpdateAsync(
+            setter => setter.SetProperty(user => user.IsDeleted, true));
+        await Should.ThrowAsync<EntityNotFoundException>(() => target.LockAsync(host.Id));
+        await work.RollbackAsync();
+    }
+
+    [Fact]
+    public async Task Advisory_locks_require_an_active_transaction()
+    {
+        using var work = GetRequiredService<UnitOfWorkManager>().Begin(requiresNew: true, isTransactional: false);
+        var seed = GetRequiredService<IAdminRoleSeedLock>();
+        var menu = GetRequiredService<IMenuTreeWriteLock>();
+        var retry = GetRequiredService<INotificationRetryLock>();
+
+        (await Should.ThrowAsync<InvalidOperationException>(() => seed.AcquireAsync()))
+            .Message.ShouldBe("Administrator initialization requires an active transaction.");
+        (await Should.ThrowAsync<InvalidOperationException>(() => menu.AcquireAsync()))
+            .Message.ShouldBe("Menu structure changes require an active transaction.");
+        (await Should.ThrowAsync<InvalidOperationException>(() => retry.AcquireAsync(Guid.NewGuid())))
+            .Message.ShouldBe("Retrying a notification requires an active transaction.");
+    }
+
+    [Fact]
+    public async Task Menu_structure_writes_serialize_per_tenant_until_transaction_ends()
+    {
+        var units = GetRequiredService<UnitOfWorkManager>();
+        var tenant = GetRequiredService<ICurrentTenant>();
+        using var owner = tenant.Change(Guid.NewGuid());
+        var gate = GetRequiredService<IMenuTreeWriteLock>();
+        var provider = GetRequiredService<IDbContextProvider<AbpAdminDbContext>>();
+        using (var writer = units.Begin(requiresNew: true, isTransactional: true))
+        {
+            await gate.AcquireAsync();
+            using (var concurrent = units.Begin(requiresNew: true, isTransactional: true))
+            {
+                var db = await provider.GetDbContextAsync();
+                await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '250ms'");
+                await GetRequiredService<IAdminRoleSeedLock>().AcquireAsync();
+                using (tenant.Change(Guid.NewGuid()))
+                {
+                    await gate.AcquireAsync();
+                }
+                var rejected = await Should.ThrowAsync<Npgsql.PostgresException>(() => gate.AcquireAsync());
+                rejected.SqlState.ShouldBe(Npgsql.PostgresErrorCodes.LockNotAvailable);
+                await concurrent.RollbackAsync();
+            }
+            await writer.CompleteAsync();
+        }
+        using var next = units.Begin(requiresNew: true, isTransactional: true);
+        await gate.AcquireAsync();
+        await next.CompleteAsync();
+    }
+
+    [Fact]
+    public async Task Notification_retries_only_block_the_same_root_in_the_same_tenant_until_rollback()
+    {
+        var units = GetRequiredService<UnitOfWorkManager>();
+        var tenant = GetRequiredService<ICurrentTenant>();
+        var retry = GetRequiredService<INotificationRetryLock>();
+        var rootId = Guid.NewGuid();
+        using var owner = tenant.Change(Guid.NewGuid());
+        using (var writer = units.Begin(requiresNew: true, isTransactional: true))
+        {
+            await retry.AcquireAsync(rootId);
+            using (var concurrent = units.Begin(requiresNew: true, isTransactional: true))
+            {
+                var db = await GetRequiredService<IDbContextProvider<INotificationServiceDbContext>>().GetDbContextAsync();
+                await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '250ms'");
+                await retry.AcquireAsync(Guid.NewGuid());
+                using (tenant.Change(Guid.NewGuid()))
+                {
+                    await retry.AcquireAsync(rootId);
+                }
+                var rejected = await Should.ThrowAsync<Npgsql.PostgresException>(() => retry.AcquireAsync(rootId));
+                rejected.SqlState.ShouldBe(Npgsql.PostgresErrorCodes.LockNotAvailable);
+                await concurrent.RollbackAsync();
+            }
+            await writer.RollbackAsync();
+        }
+
+        using var next = units.Begin(requiresNew: true, isTransactional: true);
+        await retry.AcquireAsync(rootId);
+        await next.CompleteAsync();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -54,7 +161,6 @@ public class RolePermissionTargetTests : AbpAdminEntityFrameworkCoreTestBase
             await read.CompleteAsync();
         }
 
-        // Verify that the sidebar still provisions valid packages and rejects dangling references.
         var sidebar = GetRequiredService<IMyMenuAppService>();
         if (danglingPackage)
         {
@@ -104,7 +210,8 @@ public class RolePermissionTargetTests : AbpAdminEntityFrameworkCoreTestBase
             result.Groups.SelectMany(group => group.Permissions).ShouldContain(p => p.Name == IdentityPermissions.Roles.Default);
             var item = result.MenuTree.ShouldHaveSingleItem();
             item.Id.ShouldBe(visible.Id);
-            item.PermissionNames.ShouldBe(new[] { IdentityPermissions.Roles.Default });
+            item.Visibility.RequiredPermissionName.ShouldBe(IdentityPermissions.Roles.Default);
+            item.PermissionNames.ShouldBeEmpty();
             item.Children.ShouldBeEmpty();
             await read.CompleteAsync();
         }
@@ -115,8 +222,6 @@ public class RolePermissionTargetTests : AbpAdminEntityFrameworkCoreTestBase
     [InlineData(true)]
     public async Task Rejects_A_Stale_Name_Foreign_Tenant_And_Legacy_Duplicates(bool forUpdate)
     {
-        // The shared test manager disables transactions. Its underlying ABP manager still
-        // links the identity and grant DbContexts to the same production-style transaction.
         using var uow = GetRequiredService<UnitOfWorkManager>().Begin(
             new AbpUnitOfWorkOptions { IsTransactional = true }, requiresNew: true);
         var db = await GetRequiredService<IDbContextProvider<AbpAdminDbContext>>().GetDbContextAsync();
@@ -126,6 +231,9 @@ public class RolePermissionTargetTests : AbpAdminEntityFrameworkCoreTestBase
         await db.SaveChangesAsync();
 
         var service = GetRequiredService<IRolePermissionAppService>();
+        var target = GetRequiredService<IRolePermissionTarget>();
+        (await target.LockForDeletionAsync(foreign.Id)).ShouldBeNull();
+        (await target.LockForDeletionAsync(role.Id)).ShouldNotBeNull().Name.ShouldBe(role.Name);
         Task Access(Guid id, string name) => forUpdate
             ? service.UpdateAsync(id, new UpdateRolePermissionsDto { ExpectedRoleName = name, Permissions = [] })
             : service.GetAsync(id, name);

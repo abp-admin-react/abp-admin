@@ -14,6 +14,8 @@ public interface IAccountSecurityAppService : IApplicationService
 
     Task<List<UserLoginDto>> GetLoginsAsync();
 
+    Task<LoginMethodsDto> GetLoginMethodsAsync();
+
     Task RemoveLoginAsync(RemoveUserLoginInput input);
 
     Task<AuthenticatorStatusDto> GetAuthenticatorStatusAsync();
@@ -23,6 +25,17 @@ public interface IAccountSecurityAppService : IApplicationService
     Task<AuthenticatorRecoveryCodesDto> EnableAuthenticatorAsync(EnableAuthenticatorInput input);
 
     Task DisableAuthenticatorAsync(DisableAuthenticatorInput input);
+}
+
+/// <summary>仅返回本人登录方式摘要，凭据和第三方标识不随摘要下发。</summary>
+public sealed class LoginMethodsDto
+{
+    public bool HasPassword { get; init; }
+    public bool TwoFactorEnabled { get; init; }
+    public bool AuthenticatorEnabled { get; init; }
+    public bool HasConfirmedContact { get; init; }
+    public int PasskeyCount { get; init; }
+    public int ExternalLoginCount { get; init; }
 }
 
 public class UserLoginDto
@@ -93,9 +106,9 @@ public interface IIdentityUserDelegationAppService : IApplicationService
 
 public class IdentityUserDelegationDto : EntityDto<Guid>
 {
-    public Guid SourceUserId { get; set; }
+    public Guid? SourceUserId { get; set; }
 
-    public Guid TargetUserId { get; set; }
+    public Guid? TargetUserId { get; set; }
 
     public string? SourceUserName { get; set; }
 

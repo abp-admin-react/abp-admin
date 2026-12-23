@@ -7,17 +7,10 @@ using Shouldly;
 using Volo.Abp;
 using Volo.Abp.Modularity;
 using Volo.Abp.SettingManagement;
-using Volo.Abp.Settings;
 using Xunit;
 
 namespace AbpAdmin.Captcha;
 
-/* Turnstile siteverify 声明式客户端（HttpAgent）迁移的回归锚。
- * 覆盖：成功响应放行且请求形状正确（siteverify URL / secret / response 表单）、
- * success=false 抛 CaptchaFailed 并记录 error-codes、5xx 非 JSON 错误体同样 fail-closed
- * （不裸抛）、开关关闭时不发任何 HTTP 请求。
- * 出站请求由 RecordingTurnstileHandler 截停（不真实外呼）。
- */
 public abstract class TurnstileValidatorTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -70,7 +63,6 @@ public abstract class TurnstileValidatorTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task Server_error_fails_closed_without_raw_exception()
     {
-        // Cloudflare 5xx 返回非 JSON 体：不裸抛解析异常，同样按校验失败处理（fail-closed）
         await EnableCaptchaAsync();
         _handler.Enqueue(HttpStatusCode.InternalServerError, "upstream error", "text/plain");
 
@@ -82,7 +74,6 @@ public abstract class TurnstileValidatorTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task Enabled_without_secret_throws_not_configured_and_skips_http()
     {
-        // 开了开关但没配 secret：CaptchaNotConfigured（而非 CaptchaFailed），且不发任何请求
         await _settingManager.SetGlobalAsync(AbpAdminSettings.Account.CaptchaEnabled, "true");
         await _settingManager.SetGlobalAsync(AbpAdminSettings.Account.CaptchaSecretKey, null);
 
@@ -95,7 +86,6 @@ public abstract class TurnstileValidatorTests<TStartupModule> : AbpAdminApplicat
     [Fact]
     public async Task Enabled_with_blank_token_throws_captcha_failed_and_skips_http()
     {
-        // 开关开启但 token 为空：CaptchaFailed
         await EnableCaptchaAsync();
 
         var exception = await Should.ThrowAsync<BusinessException>(() => _validator.ValidateAsync(" "));
@@ -109,7 +99,7 @@ public abstract class TurnstileValidatorTests<TStartupModule> : AbpAdminApplicat
     {
         await _settingManager.SetGlobalAsync(AbpAdminSettings.Account.CaptchaEnabled, "false");
 
-        await _validator.ValidateAsync(null); // 开关关闭：token 为空也不校验、不发请求
+        await _validator.ValidateAsync(null);
 
         _handler.RecordedRequests.ShouldBeEmpty();
     }

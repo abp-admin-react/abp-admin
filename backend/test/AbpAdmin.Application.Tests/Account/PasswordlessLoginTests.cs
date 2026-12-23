@@ -7,7 +7,6 @@ using Volo.Abp;
 using Volo.Abp.Caching;
 using Volo.Abp.Identity;
 using Volo.Abp.Modularity;
-using Volo.Abp.MultiTenancy;
 using Volo.Abp.TenantManagement;
 using Volo.Abp.SettingManagement;
 using Volo.Abp.Timing;
@@ -17,12 +16,6 @@ using Xunit;
 
 namespace AbpAdmin.Account;
 
-/* 无密码登录集成测试。
- * 覆盖：一次性语义（码成功则链接失效、反之亦然）、重发使旧凭据失效、
- * 重发重置校验侧限流、token 有效期钳制（设 10 → 生效 30）、邮件内容随模式变化、
- * 并发重放同一验证码恰好消费一次（分布式锁内「读-验-删」原子化）。
- * 校验/消费逻辑在 Domain 层 PasswordlessLoginManager（grant 也走它），可直接测试。
- */
 public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -49,13 +42,11 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
         _connectTokenHandler = GetRequiredService<HttpStubs.RecordingConnectTokenHandler>();
         _tenantManager = GetRequiredService<TenantManager>();
         _tenantRepository = GetRequiredService<ITenantRepository>();
-        _currentTenant = GetRequiredService<ICurrentTenant>();
     }
 
     private readonly HttpStubs.RecordingConnectTokenHandler _connectTokenHandler;
     private readonly TenantManager _tenantManager;
     private readonly ITenantRepository _tenantRepository;
-    private readonly ICurrentTenant _currentTenant;
 
     private static int _userSequence;
 
@@ -64,10 +55,10 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
         var email = $"passwordless-{Guid.NewGuid():N}@test.local";
         var userName = $"pl-user-{System.Threading.Interlocked.Increment(ref _userSequence)}";
         var user = new IdentityUser(Guid.NewGuid(), userName, email);
-        // 免密登录要求已确认邮箱（硬化后未确认邮箱静默拒绝），测试用户与真实场景对齐
         user.SetEmailConfirmed(true);
         var result = await _userManager.CreateAsync(user, "Test@123456");
         result.Succeeded.ShouldBeTrue(string.Join("; ", result.Errors));
+        await WithUnitOfWorkAsync(() => GetRequiredService<AbpAdmin.Identity.EmployeeRegistry>().EnrollAsync(user.Id));
         return email;
     }
 
@@ -85,7 +76,6 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
     {
         var email = await CreateTestUserAsync();
 
-        // 用码登录成功 → 同一封邮件里的 Magic Link 立即失效
         var first = await SendAndGetCredentialsAsync(email);
         var user = await _passwordlessLoginManager.ValidateAndConsumeAsync(email, first.Code, null);
         user.ShouldNotBeNull();
@@ -94,7 +84,6 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
         (await _passwordlessLoginManager.ValidateAndConsumeAsync(email, null, first.MagicLinkToken))
             .ShouldBeNull("用码登录成功后，同一记录的 Magic Link 必须失效");
 
-        // 反向：点链接登录成功 → 验证码立即失效
         var second = await SendAndGetCredentialsAsync(email);
         user = await _passwordlessLoginManager.ValidateAndConsumeAsync(email, null, second.MagicLinkToken);
         user.ShouldNotBeNull();
@@ -109,11 +98,6 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
         var email = await CreateTestUserAsync();
         var credentials = await SendAndGetCredentialsAsync(email);
 
-        // 并发重放同一验证码（与 GDPR DownloadAsync_Concurrent_Replay 同型场景）：
-        // ValidateAndConsumeAsync 把「读缓存-比对-删除」收进分布式锁临界区，
-        // 先拿到锁的请求命中缓存条目并整条删除（等锁期间 DbContext 也只有赢家在碰），
-        // 释放后后来者必然读到缓存未命中。（无锁的 TOCTOU 写法下
-        // 两个请求都能通过比对各自换取登录令牌（一次性凭据被消费两次）。
         var first = _passwordlessLoginManager.ValidateAndConsumeAsync(email, credentials.Code, null);
         var second = _passwordlessLoginManager.ValidateAndConsumeAsync(email, credentials.Code, null);
         await Task.WhenAll(first, second);
@@ -145,7 +129,6 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
     [Fact]
     public async Task Resend_resets_verify_side_rate_limit()
     {
-        // 校验侧收紧到 3 次/小时，便于快速打满
         RateLimitingOptions.AddPolicy("EmailVerificationCodeVerify", p => p
             .AddRule(r => r.PartitionByEmail()
                 .WithFixedWindow(TimeSpan.FromHours(1), 3)
@@ -154,18 +137,15 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
         var email = await CreateTestUserAsync();
         await SendAndGetCredentialsAsync(email);
 
-        // 连续输错 3 次（"000000" 不可能是生成的 6 位码，生成范围 100000-999999）
         for (var i = 0; i < 3; i++)
         {
             (await _passwordlessLoginManager.ValidateAndConsumeAsync(email, "000000", null))
                 .ShouldBeNull();
         }
 
-        // 第 4 次触发限流
         await Assert.ThrowsAsync<AbpAdminOperationRateLimitingException>(
             () => _passwordlessLoginManager.ValidateAndConsumeAsync(email, "000000", null));
 
-        // 重发后校验侧限流被重置，可以再次尝试
         await SendAndGetCredentialsAsync(email);
         (await _passwordlessLoginManager.ValidateAndConsumeAsync(email, "000000", null))
             .ShouldBeNull("重发后应允许再次尝试（返回凭据无效而不是限流异常）");
@@ -200,7 +180,6 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
 
         try
         {
-            // 默认 OtpAndMagicLink：一封邮件同时含 6 位验证码与登录链接
             _emailSender.Clear();
             var item = await SendAndGetCredentialsAsync(email);
             _emailSender.SentMessages.Count.ShouldBe(1);
@@ -208,7 +187,6 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
             body.ShouldContain(item.Code);
             body.ShouldContain(item.MagicLinkToken);
 
-            // OtpOnly：只有验证码，没有链接
             await _settingManager.SetGlobalAsync(modeSetting, "OtpOnly");
             _emailSender.Clear();
             item = await SendAndGetCredentialsAsync(email);
@@ -216,8 +194,6 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
             body.ShouldContain(item.Code);
             body.ShouldNotContain(item.MagicLinkToken);
 
-            // MagicLinkOnly：只有链接，没有验证码。
-            // 注意：链接 token 是 32 位 hex，理论上可能恰好包含 6 位数字码子串（概率约十万分之三），撞上时重跑即可。
             await _settingManager.SetGlobalAsync(modeSetting, "MagicLinkOnly");
             _emailSender.Clear();
             item = await SendAndGetCredentialsAsync(email);
@@ -234,8 +210,6 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
     [Fact]
     public async Task Inactive_User_Credentials_Should_Be_Rejected_At_Exchange()
     {
-        // fail closed：管理员停用账户后，已送达邮箱的 OTP/magic link 在有效期内
-        // 不得再换票——发码侧只查锁定不查 IsActive，状态复核必须发生在消费时刻
         var email = await CreateTestUserAsync();
         var credentials = await SendAndGetCredentialsAsync(email);
 
@@ -251,7 +225,6 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
     [Fact]
     public async Task Locked_User_Credentials_Should_Be_Rejected_At_Exchange()
     {
-        // fail closed：发码后才发生的锁定（如密码侧爆破触发）不应被仍有效的 OTP 绕过
         var email = await CreateTestUserAsync();
         var credentials = await SendAndGetCredentialsAsync(email);
 
@@ -266,8 +239,6 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
         (await _passwordlessLoginManager.ValidateAndConsumeAsync(email, credentials.Code, null))
             .ShouldBeNull("锁定账户不得凭有效 OTP 换票");
     }
-
-    // ========== 轮补测：LoginWithMagicLinkAsync 端点 ==========
 
     [Fact]
     public async Task LoginWithMagicLink_Without_Credentials_Throws_InvalidMagicLink()
@@ -293,16 +264,12 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
                 }));
 
         exception.Code.ShouldBe(AbpAdminDomainErrorCodes.Account.InvalidMagicLink);
-        // fail-closed：租户未解析成功时不得发起换票
         _connectTokenHandler.RecordedRequests.ShouldBeEmpty();
     }
 
     [Fact]
     public async Task LoginWithMagicLink_Forwards_Tenant_Header_And_Credentials_To_Connect_Token()
     {
-        // 租户上下文自包含于链接：服务端解析租户名 → 内层 /connect/token 请求必须携带
-        // __tenant 头 + grant_type=passwordless + email/magic_link_token（grant 凭此解析
-        // 租户级凭据缓存键）
         _connectTokenHandler.Reset();
         var tenant = await _tenantManager.CreateAsync($"pl-t1-{Guid.NewGuid():N}".Substring(0, 20));
         await WithUnitOfWorkAsync(async () => { await _tenantRepository.InsertAsync(tenant); });
@@ -332,7 +299,6 @@ public abstract class PasswordlessLoginTests<TStartupModule> : AbpAdminApplicati
     [Fact]
     public async Task LoginWithMagicLink_Exchange_Failure_Masks_As_InvalidMagicLink_Without_Reason()
     {
-        // 匿名端点不得透传 OAuth error / 基础设施状态（error.data 会序列化给客户端）
         _connectTokenHandler.Reset();
         _connectTokenHandler.Enqueue(
             System.Net.HttpStatusCode.BadRequest,

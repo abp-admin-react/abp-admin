@@ -1,8 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Threading.Tasks;
-using Volo.Abp;
 using Volo.Abp.Application.Services;
 
 namespace AbpAdmin.Account;
@@ -12,8 +10,6 @@ namespace AbpAdmin.Account;
 /// </summary>
 public interface IAccountProAppService : IApplicationService
 {
-    // ========== 1. 邮箱与手机号验证 ==========
-
     /// <summary>
     /// 发送邮箱确认验证码。防枚举：对未知/锁定账户返回相同形状响应但不发邮件。
     /// </summary>
@@ -34,20 +30,13 @@ public interface IAccountProAppService : IApplicationService
     /// </summary>
     Task ConfirmPhoneNumberAsync(ConfirmPhoneNumberInput input);
 
-    // ========== 2. 无密码登录（验证码 / Magic Link） ==========
-
-    /// <summary>
-    /// 发送无密码登录凭据（验证码 + Magic Link，或仅其一，由 PasswordlessLoginMode 设置控制）。
-    /// 防枚举：对未知/锁定账户返回相同形状响应但不发邮件。
-    /// </summary>
+    /// <summary>按配置发送验证码、邮件登录链接或两者。未知或锁定账户返回相同响应，防止账号枚举。</summary>
     Task SendPasswordlessLoginCodeAsync(SendPasswordlessLoginCodeInput input);
 
     /// <summary>
     /// 消费邮件中的 Magic Link（或兜底验证码）换取登录令牌。匿名端点，凭据一次性。
     /// </summary>
     Task<ImpersonationResultDto> LoginWithMagicLinkAsync(LoginWithMagicLinkInput input);
-
-    // ========== 3. 双因素认证 ==========
 
     /// <summary>
     /// 获取当前用户的双因素认证状态。
@@ -69,8 +58,6 @@ public interface IAccountProAppService : IApplicationService
     /// </summary>
     Task VerifyTwoFactorCodeAsync(VerifyTwoFactorCodeInput input);
 
-    // ========== 4. 模拟登录 ==========
-
     /// <summary>
     /// 以指定租户身份模拟登录（host 管理员专用）。
     /// </summary>
@@ -91,15 +78,9 @@ public interface IAccountProAppService : IApplicationService
     /// </summary>
     Task<ImpersonationResultDto> StartDelegationAsync(Guid delegationId);
 
-    // ========== 5. 自助注册开关 ==========
-
-    /// <summary>
-    /// 检查当前是否允许自助注册。由框架设置 AccountSettingNames.IsSelfRegistrationEnabled 控制。
-    /// </summary>
+    /// <summary>查询是否允许自助注册。</summary>
     Task<bool> IsSelfRegistrationEnabledAsync();
 }
-
-// ========== DTOs ==========
 
 public class SendEmailConfirmationCodeInput
 {
@@ -148,8 +129,7 @@ public class LoginWithMagicLinkInput
     [EmailAddress]
     public string Email { get; set; } = string.Empty;
 
-    /// <summary>邮件链接携带的一次性 magic link token，与 Code 二选一（缺省校验在服务端方法内，
-    /// 复用 InvalidMagicLink 错误码，避免 Contracts 层硬编码校验文案绕开本地化）。</summary>
+    /// <summary>邮件链接中的一次性登录令牌，与 Code 二选一。</summary>
     public string? MagicLinkToken { get; set; }
 
     /// <summary>邮件正文中的 6 位验证码，与 MagicLinkToken 二选一（链接过期/换设备时的兜底路径）。</summary>
@@ -161,18 +141,11 @@ public class LoginWithMagicLinkInput
 
 public class SendTwoFactorCodeInput
 {
-    /// <summary>
-    /// 发送目标：Email 或 Phone。为空时优先 Email，其次 Phone。
-    /// 收件人固定为当前登录用户（服务端取 CurrentUser），入参不携带 UserId，防止越权给他人发码。
-    /// </summary>
+    /// <summary>发给当前用户的验证通道，可选 Email 或 Phone。省略时优先使用邮箱。</summary>
     public string? Provider { get; set; }
 }
 
-/// <summary>
-/// 双因素状态。注意：EmailConfirmed/PhoneNumberConfirmed 同时是「联系方式确认状态」的唯一
-/// 客户端出口（个人中心确认闭环消费）——确认概念暂寄居本 DTO，2FA 端点若收紧权限或收窄字段
-/// 会影响确认闭环（前端 abp/account.ts 有对应注释）；拆分归属留待契约轮。
-/// </summary>
+/// <summary>双因素认证及邮箱、手机号确认状态。</summary>
 public class TwoFactorStatusDto
 {
     public bool TwoFactorEnabled { get; set; }
@@ -182,13 +155,9 @@ public class TwoFactorStatusDto
 
 public class SetTwoFactorEnabledInput
 {
-    // bool 是不可空值类型，[Required] 永远通过，属无效特性，已移除（见重构报告问题 24）
     public bool Enabled { get; set; }
 
-    /// <summary>
-    /// 关闭 2FA 时必填：当前有效的双因素验证码（与 DisableAuthenticatorAsync 验码语义对齐，
-    /// 防止会话被劫持后保护被直接关闭）。启用时不需要。
-    /// </summary>
+    /// <summary>关闭双因素认证时须提供有效验证码，启用时无需填写。</summary>
     public string? Code { get; set; }
 
     /// <summary>验证码通道：Email 或 Phone。为空时优先 Email，其次 Phone。</summary>
@@ -200,22 +169,17 @@ public class VerifyTwoFactorCodeInput
     [Required]
     public string Code { get; set; } = string.Empty;
 
-    /// <summary>
-    /// 发送目标：Email 或 Phone。为空时优先 Email，其次 Phone。
-    /// 校验对象固定为当前登录用户（服务端取 CurrentUser），入参不携带 UserId。
-    /// </summary>
+    /// <summary>当前用户的验证通道，省略时优先使用邮箱。</summary>
     public string? Provider { get; set; }
 }
 
 public class ImpersonateTenantInput
 {
-    // Guid 是不可空值类型，[Required] 永远通过，属无效特性，已移除（见重构报告问题 24）
     public Guid TenantId { get; set; }
 }
 
 public class ImpersonateUserInput
 {
-    // Guid 是不可空值类型，[Required] 永远通过，属无效特性，已移除
     public Guid UserId { get; set; }
 }
 

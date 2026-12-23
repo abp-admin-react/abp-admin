@@ -1,6 +1,5 @@
 using System;
 using System.Threading.Tasks;
-using AbpAdmin.Account;
 using Shouldly;
 using Volo.Abp;
 using Volo.Abp.Identity;
@@ -33,6 +32,24 @@ public abstract class AccountSecurityAndDelegationTests<TStartupModule> : AbpAdm
         var service = GetRequiredService<IAccountSecurityAppService>();
         var logins = await service.GetLoginsAsync();
         logins.ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task Login_methods_report_only_current_user_status_without_creating_a_key()
+    {
+        await EnsureHostAdminExistsAsync();
+        var service = GetRequiredService<IAccountSecurityAppService>();
+        var manager = GetRequiredService<IdentityUserManager>();
+        var me = await manager.GetByIdAsync(AdminUserId);
+        var before = await service.GetAuthenticatorStatusAsync();
+        var summary = await service.GetLoginMethodsAsync();
+        summary.HasPassword.ShouldBe(await manager.HasPasswordAsync(me));
+        summary.TwoFactorEnabled.ShouldBe(me.TwoFactorEnabled);
+        summary.AuthenticatorEnabled.ShouldBe(before.Enabled);
+        summary.HasConfirmedContact.ShouldBe(me.EmailConfirmed || me.PhoneNumberConfirmed);
+        summary.PasskeyCount.ShouldBe(await WithUnitOfWorkAsync(async () => (await manager.GetPasskeysAsync(me)).Count));
+        summary.ExternalLoginCount.ShouldBe((await service.GetLoginsAsync()).Count);
+        (await service.GetAuthenticatorStatusAsync()).HasAuthenticatorKey.ShouldBe(before.HasAuthenticatorKey);
     }
 
     [Fact]

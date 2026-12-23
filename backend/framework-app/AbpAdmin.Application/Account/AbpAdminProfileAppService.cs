@@ -22,7 +22,6 @@ public class AbpAdminProfileAppService(IdentityUserManager users, IOptions<Ident
 {
     public override async Task<ProfileDto> UpdateAsync(UpdateProfileDto input)
     {
-        // ABP initializes omitted account DTO extensions to null; a legacy client must preserve the saved nickname.
         if (!input.ExtraProperties.TryGetValue(UserNickname.PropertyName, out var nickname) || nickname == null)
             input.ExtraProperties.Remove(UserNickname.PropertyName);
         var originalStamp = input.ConcurrencyStamp;

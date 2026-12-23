@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using OpenIddict.Abstractions;
@@ -13,11 +12,6 @@ using Xunit;
 
 namespace AbpAdmin.OpenIddict;
 
-/// <summary>
-/// OpenIddict Pro 缺口。断言要点：
-/// 权限不再只增不减（更新时 Clear 重建）、写死的权限已移除、Hybrid/强制 PAR 两条派生规则、
-/// client secret 只写语义五条规则、内置 scope 名拒绝、token lifetime 读写（Settings 字段）。
-/// </summary>
 public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
@@ -67,8 +61,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Not_Add_Unselected_Flow_Permissions()
     {
-        // 验收：只勾选 Client Credentials flow 的应用，Permissions 不含
-        // Authorization Code / Implicit / Refresh Token 等未勾选项（写死权限已移除）
         var input = NewInput(NewClientId());
         input.ClientType = OpenIddictConstants.ClientTypes.Confidential;
         input.ClientSecret = "secret-123";
@@ -92,7 +84,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Remove_Permission_When_Flow_Unchecked()
     {
-        // 验收：取消勾选 Refresh Token 保存后该项确实消失（权限不再只增不减）
         var input = NewInput(NewClientId());
         input.ClientType = OpenIddictConstants.ClientTypes.Confidential;
         input.ClientSecret = "secret-123";
@@ -123,7 +114,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Derive_AuthorizationCode_And_Implicit_When_Hybrid_Enabled()
     {
-        // 验收：勾选 Hybrid 保存后 Authorization Code 与 Implicit 被自动启用
         var input = NewInput(NewClientId());
         input.AllowHybridFlow = true;
         input.RedirectUris = "https://example.com/callback";
@@ -144,7 +134,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Enable_PushedAuthorization_Endpoint_When_Required()
     {
-        // 验收：勾选「强制 PAR」保存后 Pushed Authorization 端点被自动启用
         var input = NewInput(NewClientId());
         input.AllowAuthorizationCodeFlow = true;
         input.RequirePushedAuthorization = true;
@@ -163,7 +152,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Reject_Relative_Redirect_Uri_With_BusinessException()
     {
-        // 验收：相对路径 redirect URI 返回中文业务异常而不是 500
         var input = NewInput(NewClientId());
         input.AllowAuthorizationCodeFlow = true;
         input.RedirectUris = "/callback";
@@ -176,7 +164,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Hash_Secret_And_Keep_When_Left_Empty()
     {
-        // 规则 1/2：落库的是哈希不是明文；更新时留空（null）保持原值
         var input = NewInput(NewClientId());
         input.ClientType = OpenIddictConstants.ClientTypes.Confidential;
         input.ClientSecret = "plain-secret-1";
@@ -194,7 +181,7 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
             ClientType = input.ClientType,
             ApplicationType = input.ApplicationType,
             ConsentType = input.ConsentType,
-            ClientSecret = null, // 留空保持
+            ClientSecret = null,
             AllowClientCredentialsFlow = true
         };
         await _applicationAppService.UpdateAsync(created.Id, update);
@@ -205,7 +192,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Reject_Public_Client_With_Credentials()
     {
-        // 规则 5：Public 客户端不能持有 secret
         var input = NewInput(NewClientId());
         input.ClientSecret = "not-allowed";
 
@@ -217,7 +203,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Reject_Confidential_Without_Any_Credential()
     {
-        // 规则 5：Confidential 客户端至少要有一种凭据
         var input = NewInput(NewClientId());
         input.ClientType = OpenIddictConstants.ClientTypes.Confidential;
         input.AllowClientCredentialsFlow = true;
@@ -230,7 +215,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Remove_Credentials_When_Switching_To_Public()
     {
-        // 规则 3：Confidential 切成 Public，其 secret 与 JWKS 被移除
         var input = NewInput(NewClientId());
         input.ClientType = OpenIddictConstants.ClientTypes.Confidential;
         input.ClientSecret = "plain-secret-1";
@@ -258,7 +242,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Reject_Clearing_Last_Credential()
     {
-        // 规则 4（对称）：只有 secret 的 Confidential 应用显式清空 secret（空字符串）被拒
         var input = NewInput(NewClientId());
         input.ClientType = OpenIddictConstants.ClientTypes.Confidential;
         input.ClientSecret = "plain-secret-1";
@@ -272,28 +255,25 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
             ClientType = input.ClientType,
             ApplicationType = input.ApplicationType,
             ConsentType = input.ConsentType,
-            ClientSecret = string.Empty, // 显式清空，最后一种凭据 → 拒绝
+            ClientSecret = string.Empty,
             AllowClientCredentialsFlow = true
         };
         var exception = await Should.ThrowAsync<BusinessException>(
             () => _applicationAppService.UpdateAsync(created.Id, update));
         exception.Code.ShouldBe(AbpAdminDomainErrorCodes.OpenIddict.CannotRemoveLastCredential);
 
-        // secret 仍在
         (await GetEntityAsync(created.Id)).ClientSecret.ShouldNotBeNull();
     }
 
     [Fact]
     public async Task Should_Write_And_Read_Token_Lifetimes()
     {
-        // token lifetime 读写：存 Settings（tkn_lft:* 键），单位秒，留空=移除覆盖
         var input = NewInput(NewClientId());
         input.ClientType = OpenIddictConstants.ClientTypes.Confidential;
         input.ClientSecret = "plain-secret-1";
         input.AllowClientCredentialsFlow = true;
         var created = await _applicationAppService.CreateAsync(input);
 
-        // 初始无任何覆盖
         var initial = await _applicationAppService.GetTokenLifetimeAsync(created.Id);
         initial.AccessTokenLifetime.ShouldBeNull();
         initial.RefreshTokenLifetime.ShouldBeNull();
@@ -307,7 +287,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
         saved.AccessTokenLifetime.ShouldBe(300);
         saved.RefreshTokenLifetime.ShouldBe(3600);
 
-        // 读回 + 直接验证 Settings 里确实是 tkn_lft:* 键（不是 Properties）
         var read = await _applicationAppService.GetTokenLifetimeAsync(created.Id);
         read.AccessTokenLifetime.ShouldBe(300);
         read.RefreshTokenLifetime.ShouldBe(3600);
@@ -318,7 +297,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
         entity.Settings.ShouldContain("tkn_lft:reft");
         (entity.Properties ?? string.Empty).ShouldNotContain("tkn_lft");
 
-        // 留空=移除该项覆盖，其它项保留
         var cleared = await _applicationAppService.UpdateTokenLifetimeAsync(created.Id,
             new UpdateOpenIddictApplicationTokenLifetimeDto
             {
@@ -333,7 +311,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task GetAll_Should_Include_Managed_And_BuiltIn_Scopes()
     {
-        // 验收：5 个内置 scope 的 IsBuiltIn 为 true 且不在 OpenIddictScopes 表中
         var managedName = "t29-scope-" + Guid.NewGuid().ToString("N")[..8];
         await _scopeAppService.CreateAsync(new CreateOpenIddictScopeDto { Name = managedName });
 
@@ -343,7 +320,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
         foreach (var name in new[] { "address", "email", "phone", "profile", "roles" })
         {
             all.Items.ShouldContain(x => x.Name == name && x.IsBuiltIn);
-            // 内置 scope 不是数据库记录
             (await WithUnitOfWorkAsync(() => _scopeRepository.FindByNameAsync(name))).ShouldBeNull();
         }
     }
@@ -374,8 +350,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Update_And_Delete_Scope()
     {
-        // manager 泛型实参是 OpenIddictScopeModel 而非 EF 实体，
-        // Update/Delete 必须经 FindByIdAsync 拿 Model（防 InvalidCastException 回归）
         var created = await _scopeAppService.CreateAsync(
             new CreateOpenIddictScopeDto { Name = "t29-scope-" + Guid.NewGuid().ToString("N")[..8] });
 
@@ -398,7 +372,6 @@ public abstract class OpenIddictApplicationAppServiceTests<TStartupModule>
     [Fact]
     public async Task Should_Delete_Application()
     {
-        // manager 泛型实参是 OpenIddictApplicationModel 而非 EF 实体（防 InvalidCastException 回归）
         var input = NewInput(NewClientId());
         var created = await _applicationAppService.CreateAsync(input);
 

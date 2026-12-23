@@ -1,7 +1,10 @@
 using AbpAdmin.Grids;
 using System;
 using System.Linq;
+using System.Security.Claims;
+using Volo.Abp.Security.Claims;
 using System.Threading.Tasks;
+using AbpAdmin.ClientErrors;
 using AbpAdmin.DataScopes;
 using Microsoft.AspNetCore.Identity;
 using Shouldly;
@@ -12,18 +15,13 @@ using Volo.Abp.Domain.Entities;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Identity;
 using Volo.Abp.Modularity;
+using Volo.Abp.MultiTenancy;
 using Volo.Abp.PermissionManagement;
+using Volo.Abp.Uow;
 using Xunit;
 
 namespace AbpAdmin.Identity;
 
-/* 角色管理自研扩展的应用服务级测试：
- * 1. 删除保护（AbpAdminRoleAppService 替换 IdentityRoleAppService）：角色下仍有用户时拒绝删除；
- * 2. 角色重命名级联（RoleRenamedCascadeHandler 订阅 IdentityRoleNameChangedEto）：
- *    RoleDataScope.RoleName 跟随新名，旧行不残留；
- * 3. 删除级联（RoleDeletedCascadeHandler）：无人使用的角色删除后自定义数据范围同步清理；
- * 4. 角色下用户只读查询（RoleUserAdminAppService）：分页/总数/非成员排除。
- */
 public abstract class RoleAdminTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -136,7 +134,6 @@ public abstract class RoleAdminTests<TStartupModule> : AbpAdminApplicationTestBa
         };
         var otherRole = new Volo.Abp.Identity.IdentityRole(Guid.NewGuid(), roleName) { IsStatic = true };
         otherRole.SetProperty(RoleRemarkConsts.PropertyName, "另一角色的备注");
-        // 模拟存量数据中宿主侧同名的系统角色，绕过创建新角色时的名称检查。
         await WithUnitOfWorkAsync(async () =>
         {
             await _roleRepository.InsertAsync(selectedRole, autoSave: true);
@@ -163,21 +160,87 @@ public abstract class RoleAdminTests<TStartupModule> : AbpAdminApplicationTestBa
             .ShouldBe("另一角色的备注");
     }
 
+    private async Task DeleteInTransactionAsync(Guid id)
+    {
+        using var work = GetRequiredService<UnitOfWorkManager>().Begin(
+            new AbpUnitOfWorkOptions { IsTransactional = true }, requiresNew: true);
+        await _roleAppService.DeleteAsync(id);
+        await work.CompleteAsync();
+    }
+
+    [Fact]
+    public async Task Admin_name_is_reserved_in_an_empty_tenant_and_a_legacy_default_can_only_be_cleared()
+    {
+        var tenantId = Guid.NewGuid();
+        using var tenant = GetRequiredService<ICurrentTenant>().Change(tenantId);
+        const string reservedName = "AdMiN";
+        var createError = await Should.ThrowAsync<BusinessException>(() =>
+            _roleAppService.CreateAsync(new IdentityRoleCreateDto { Name = reservedName }));
+        createError.Code.ShouldBe(ClientErrorCodes.Forbidden);
+
+        var ordinary = await _roleAppService.CreateAsync(new IdentityRoleCreateDto { Name = "reader" });
+        var renameError = await Should.ThrowAsync<BusinessException>(() => _roleAppService.UpdateAsync(ordinary.Id,
+            new IdentityRoleUpdateDto { Name = reservedName, ConcurrencyStamp = ordinary.ConcurrencyStamp }));
+        renameError.Code.ShouldBe(ClientErrorCodes.Forbidden);
+        (await _roleAppService.GetAsync(ordinary.Id)).Name.ShouldBe(ordinary.Name);
+
+        var admin = new Volo.Abp.Identity.IdentityRole(Guid.NewGuid(), reservedName, tenantId) { IsDefault = true };
+        await WithUnitOfWorkAsync(() => _roleRepository.InsertAsync(admin, autoSave: true));
+        var cleared = await _roleAppService.UpdateAsync(admin.Id, new IdentityRoleUpdateDto
+        {
+            Name = admin.Name, IsDefault = false, ConcurrencyStamp = admin.ConcurrencyStamp
+        });
+        cleared.IsDefault.ShouldBeFalse();
+        var setDefault = await Should.ThrowAsync<BusinessException>(() => _roleAppService.UpdateAsync(admin.Id,
+            new IdentityRoleUpdateDto { Name = admin.Name, IsDefault = true, ConcurrencyStamp = cleared.ConcurrencyStamp }));
+        setDefault.Code.ShouldBe(ClientErrorCodes.Forbidden);
+        var renameAdmin = await Should.ThrowAsync<BusinessException>(() => _roleAppService.UpdateAsync(admin.Id,
+            new IdentityRoleUpdateDto { Name = "renamed", ConcurrencyStamp = cleared.ConcurrencyStamp }));
+        renameAdmin.Code.ShouldBe(ClientErrorCodes.Forbidden);
+        (await Should.ThrowAsync<BusinessException>(() => DeleteInTransactionAsync(admin.Id)))
+            .Code.ShouldBe(ClientErrorCodes.Forbidden);
+        (await _roleAppService.GetAsync(admin.Id)).IsDefault.ShouldBeFalse();
+    }
+
     [Fact]
     public async Task DeleteAsync_Should_Reject_When_Role_Has_Users()
     {
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var role = await CreateRoleAsync($"del-guard-{suffix}");
-        await CreateUsersInRoleAsync(role.Name!, suffix, 1);
+        await CreateUsersInRoleAsync(role.Name!, suffix, 3);
 
-        // 修复前：ABP 原生删除静默清掉用户-角色关联，用户权限无感丢失
-        var ex = await Should.ThrowAsync<BusinessException>(() => _roleAppService.DeleteAsync(role.Id));
+        var ex = await Should.ThrowAsync<BusinessException>(() => DeleteInTransactionAsync(role.Id));
         ex.Code.ShouldBe(AbpAdminDomainErrorCodes.Identity.RoleHasUsers);
         ex.Data["RoleName"]!.ToString().ShouldBe(role.Name);
-        ex.Data["Count"]!.ToString().ShouldBe("1");
+        ex.Data["Count"]!.ToString().ShouldBe("3");
 
-        // 角色仍在（删除被拒绝，不是删了再报错）
         (await WithUnitOfWorkAsync(() => _roleRepository.FindAsync(role.Id))).ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task DeleteAsync_preserves_department_bindings_until_explicitly_detached()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var role = await CreateRoleAsync($"dept-role-{suffix}");
+        var departments = GetRequiredService<IOrganizationUnitAppService>();
+        var unit = await departments.CreateAsync(new CreateOrganizationUnitDto { DisplayName = $"部门-{suffix}" });
+        await WithUnitOfWorkAsync(() => GetRequiredService<OrganizationUnitManager>()
+            .AddRoleToOrganizationUnitAsync(role.Id, unit.Id));
+        var second = await departments.CreateAsync(new CreateOrganizationUnitDto { DisplayName = $"二部-{suffix}" });
+        await WithUnitOfWorkAsync(() => GetRequiredService<OrganizationUnitManager>()
+            .AddRoleToOrganizationUnitAsync(role.Id, second.Id));
+        var denied = await Should.ThrowAsync<BusinessException>(() => DeleteInTransactionAsync(role.Id));
+        denied.Code.ShouldBe(AbpAdminDomainErrorCodes.Identity.RoleHasDepartments);
+        denied.Data["Count"].ShouldBe(2);
+        await departments.RemoveRoleAsync(second.Id, role.Id);
+        denied = await Should.ThrowAsync<BusinessException>(() => DeleteInTransactionAsync(role.Id));
+        denied.Code.ShouldBe(AbpAdminDomainErrorCodes.Identity.RoleHasDepartments);
+        denied.Data["Count"].ShouldBe(1);
+        (await departments.GetRolesAsync(unit.Id)).Items.ShouldContain(item => item.Id == role.Id);
+        await departments.RemoveRoleAsync(unit.Id, role.Id);
+        await DeleteInTransactionAsync(role.Id);
+        await DeleteInTransactionAsync(role.Id);
+        (await WithUnitOfWorkAsync(() => _roleRepository.FindAsync(role.Id))).ShouldBeNull();
     }
 
     [Fact]
@@ -188,13 +251,47 @@ public abstract class RoleAdminTests<TStartupModule> : AbpAdminApplicationTestBa
         await WithUnitOfWorkAsync(() => _roleDataScopeRepository.InsertAsync(
             new RoleDataScope(Guid.NewGuid(), role.Name!, DataScopeTypeEnum.SelfOnly), autoSave: true));
 
-        await _roleAppService.DeleteAsync(role.Id);
+        await DeleteInTransactionAsync(role.Id);
 
         await WithUnitOfWorkAsync(async () =>
         {
             (await _roleRepository.FindAsync(role.Id)).ShouldBeNull();
             (await _roleDataScopeRepository.FirstOrDefaultAsync(x => x.RoleName == role.Name!)).ShouldBeNull();
         });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reusing_a_name_must_not_attach_abandoned_grants_or_scopes(bool grant)
+    {
+        var name = $"unused-{Guid.NewGuid():N}";
+        if (grant)
+            await WithUnitOfWorkAsync(() => GetRequiredService<IPermissionGrantRepository>().InsertAsync(
+                new PermissionGrant(Guid.NewGuid(), IdentityPermissions.Users.Default, "R", name), autoSave: true));
+        else
+            await WithUnitOfWorkAsync(() => _roleDataScopeRepository.InsertAsync(
+                new RoleDataScope(Guid.NewGuid(), name, DataScopeTypeEnum.SelfOnly), autoSave: true));
+        await Should.ThrowAsync<UserFriendlyException>(() =>
+            _roleAppService.CreateAsync(new IdentityRoleCreateDto { Name = name }));
+        var original = await CreateRoleAsync($"old-{Guid.NewGuid():N}");
+        await Should.ThrowAsync<UserFriendlyException>(() => _roleAppService.UpdateAsync(original.Id,
+            new IdentityRoleUpdateDto { Name = name, ConcurrencyStamp = original.ConcurrencyStamp }));
+        (await _roleRepository.GetAsync(original.Id)).Name.ShouldBe(original.Name);
+        (await _roleRepository.FindByNormalizedNameAsync(name.ToUpperInvariant())).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Other_tenant_and_user_grants_do_not_reserve_a_host_role_name()
+    {
+        var name = Guid.NewGuid().ToString();
+        var grants = GetRequiredService<IPermissionGrantRepository>();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            await grants.InsertAsync(new PermissionGrant(Guid.NewGuid(), IdentityPermissions.Users.Default, "R", name, Guid.NewGuid()), autoSave: true);
+            await grants.InsertAsync(new PermissionGrant(Guid.NewGuid(), IdentityPermissions.Users.Default, "U", name), autoSave: true);
+        });
+        (await _roleAppService.CreateAsync(new IdentityRoleCreateDto { Name = name })).Name.ShouldBe(name);
     }
 
     [Fact]
@@ -213,10 +310,8 @@ public abstract class RoleAdminTests<TStartupModule> : AbpAdminApplicationTestBa
 
         await WithUnitOfWorkAsync(async () =>
         {
-            // Invoke the same grant-key update as ABP's role rename handler.
             await manager.UpdateProviderKeyAsync(await grants.GetAsync(grant.Id), newName);
             (await cache.GetAsync(key, considerUow: false)).ShouldBeNull();
-            // Simulate a concurrent reader caching the old grant before the rename commits.
             await cache.SetAsync(key, new PermissionGrantCacheItem(true), considerUow: false);
             (await cache.GetAsync(key, considerUow: false))!.IsGranted.ShouldBeTrue();
         });
@@ -234,7 +329,6 @@ public abstract class RoleAdminTests<TStartupModule> : AbpAdminApplicationTestBa
         await WithUnitOfWorkAsync(() => _roleDataScopeRepository.InsertAsync(
             new RoleDataScope(Guid.NewGuid(), oldName, DataScopeTypeEnum.SelfOnly), autoSave: true));
 
-        // 走真实应用服务入口重命名（SetRoleNameAsync → ChangeName → IdentityRoleNameChangedEto）
         await _roleAppService.UpdateAsync(role.Id, new IdentityRoleUpdateDto
         {
             Name = newName,
@@ -243,7 +337,6 @@ public abstract class RoleAdminTests<TStartupModule> : AbpAdminApplicationTestBa
             ConcurrencyStamp = role.ConcurrencyStamp
         });
 
-        // 以角色名为键的数据范围跟随新名，旧行不残留
         await WithUnitOfWorkAsync(async () =>
         {
             var renamedScope = await _roleDataScopeRepository.FirstOrDefaultAsync(x => x.RoleName == newName);
@@ -286,6 +379,67 @@ public abstract class RoleAdminTests<TStartupModule> : AbpAdminApplicationTestBa
     }
 
     [Fact]
+    public async Task Role_usage_deduplicates_sources_and_keeps_empty_departments_and_unfiltered_counts()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var role = await CreateRoleAsync($"usage-{suffix}");
+        var departments = GetRequiredService<IOrganizationUnitAppService>();
+        var people = Enumerable.Range(0, 4).Select(i => new Volo.Abp.Identity.IdentityUser(
+            Guid.NewGuid(), $"usage-{suffix}-{i}", $"usage-{suffix}-{i}@test.example")).ToArray();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            foreach (var person in people) (await _userManager.CreateAsync(person)).CheckErrors();
+            foreach (var person in people.Take(2)) (await _userManager.AddToRoleAsync(person, role.Name)).CheckErrors();
+            await GetRequiredService<IPermissionDataSeeder>().SeedAsync("R", role.Name,
+                [IdentityPermissions.Users.Default, EmployeeDirectoryPermissions.ManageDepartments]);
+            await _roleDataScopeRepository.InsertAsync(new RoleDataScope(Guid.NewGuid(), role.Name,
+                DataScopeTypeEnum.All, purpose: DataScopePurposeEnum.Employees));
+        });
+        using var current = GetRequiredService<ICurrentPrincipalAccessor>().Change(new ClaimsPrincipal(
+            new ClaimsIdentity([new Claim(AbpClaimTypes.UserId, people[0].Id.ToString()),
+                new Claim(AbpClaimTypes.Role, role.Name)], "Testing")));
+        var first = await departments.CreateAsync(new CreateOrganizationUnitDto { DisplayName = $"设计-{suffix}" });
+        var second = await departments.CreateAsync(new CreateOrganizationUnitDto { DisplayName = $"研发-{suffix}" });
+        var empty = await departments.CreateAsync(new CreateOrganizationUnitDto { DisplayName = $"空部门-{suffix}" });
+        var direct = await _roleUserAppService.QueryUsageAsync(role.Id, new GridQueryInput { MaxResultCount = 1 });
+        direct.TotalCount.ShouldBe(2);
+        direct.DirectCount.ShouldBe(2);
+        direct.HolderCount.ShouldBe(2);
+        direct.Items.ShouldHaveSingleItem().IsDirect.ShouldBeTrue();
+        direct.Items[0].DepartmentIds.ShouldBeEmpty();
+        var noMatch = await _roleUserAppService.QueryUsageAsync(role.Id, new GridQueryInput { Keyword = "no-such-employee" });
+        noMatch.TotalCount.ShouldBe(0);
+        noMatch.HolderCount.ShouldBe(2);
+        noMatch.DirectCount.ShouldBe(2);
+
+        foreach (var unit in new[] { first, second, empty })
+            await WithUnitOfWorkAsync(() => GetRequiredService<OrganizationUnitManager>()
+                .AddRoleToOrganizationUnitAsync(role.Id, unit.Id));
+        await departments.AddMembersAsync(first.Id, [people[0].Id, people[2].Id]);
+        await departments.AddMembersAsync(second.Id, [people[0].Id]);
+
+        var usage = await _roleUserAppService.QueryUsageAsync(role.Id, new GridQueryInput { MaxResultCount = 10 });
+        usage.DirectCount.ShouldBe(2);
+        usage.HolderCount.ShouldBe(3);
+        usage.TotalCount.ShouldBe(3);
+        usage.Departments.Length.ShouldBe(3);
+        usage.Departments.ShouldContain(item => item.Id == empty.Id);
+        var both = usage.Items.Single(item => item.Id == people[0].Id);
+        both.IsDirect.ShouldBeTrue();
+        both.DepartmentIds.Order().ShouldBe(new[] { first.Id, second.Id }.Order());
+        usage.Items.Single(item => item.Id == people[1].Id).DepartmentIds.ShouldBeEmpty();
+        usage.Items.Single(item => item.Id == people[2].Id).IsDirect.ShouldBeFalse();
+        usage.Items.ShouldNotContain(item => item.Id == people[3].Id);
+        var filtered = await _roleUserAppService.QueryUsageAsync(role.Id,
+            new GridQueryInput { Keyword = people[2].UserName, MaxResultCount = 1 });
+        filtered.TotalCount.ShouldBe(1);
+        filtered.HolderCount.ShouldBe(3);
+        filtered.Items.Single().DepartmentIds.ShouldBe(new[] { first.Id });
+        await Should.ThrowAsync<EntityNotFoundException>(() =>
+            _roleUserAppService.QueryUsageAsync(Guid.NewGuid(), new GridQueryInput()));
+    }
+
+    [Fact]
     public async Task GetRoleUsersAsync_Should_Return_Only_Members_Paged()
     {
         var suffix = Guid.NewGuid().ToString("N")[..8];
@@ -314,7 +468,6 @@ public abstract class RoleAdminTests<TStartupModule> : AbpAdminApplicationTestBa
 
         page2.Items.Count.ShouldBe(1);
 
-        // 角色不存在返回 404（EntityNotFoundException），不静默给空列表
         await Should.ThrowAsync<EntityNotFoundException>(() => _roleUserAppService.GetListAsync(
             Guid.NewGuid(), new Volo.Abp.Application.Dtos.PagedAndSortedResultRequestDto()));
     }

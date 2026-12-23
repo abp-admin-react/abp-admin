@@ -1,5 +1,11 @@
 using System;
 using System.Threading.Tasks;
+using System.Text.Json;
+using AbpAdmin.DataScopes;
+using AbpAdmin.Grids;
+using AbpAdmin.Permissions;
+using Volo.Abp.Authorization.Permissions;
+using Volo.Abp.Security.Claims;
 using AbpAdmin.Localization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Localization;
@@ -12,104 +18,90 @@ using Volo.Abp.Guids;
 using Volo.Abp.Identity;
 using Volo.Abp.MultiTenancy;
 using Volo.Abp.Timing;
+using Volo.Abp.Uow;
 
 namespace AbpAdmin.Identity;
 
-public class UserExportJob : AsyncBackgroundJob<UserExportJobArgs>, ITransientDependency
+public class UserExportJob(
+    IUserExcelBuilder excelBuilder,
+    IIdentityUserRepository users,
+    EmployeeRegistry registry,
+    Microsoft.AspNetCore.Identity.IUserClaimsPrincipalFactory<IdentityUser> principalFactory,
+    ICurrentPrincipalAccessor principal,
+    IPermissionChecker permissions,
+    ICurrentDataScopeProvider scopes,
+    ICurrentTenant currentTenant,
+    IRepository<UserExcelFile, Guid> files,
+    IBlobContainer<UserExportBlobContainer> blobs,
+    IEmailSender emailSender,
+    IStringLocalizer<AbpAdminResource> localizer,
+    ILogger<UserExportJob> logger,
+    IGuidGenerator guidGenerator,
+    IClock clock) : AsyncBackgroundJob<UserExportJobArgs>, ITransientDependency
 {
-    /// <summary>
-    /// 后台导出行数硬上限：替代原 int.MaxValue——超大租户全量导出会把用户实体、Excel 行、
-    /// byte[] 同时钉在内存里（OOM 风险）。超限导出前 N 行并在作业日志留警告，
-    /// 需要完整数据时应按筛选条件分批导出。
-    /// </summary>
     public const int MaxExportRows = 50_000;
 
-    private readonly IUserExcelBuilder _excelBuilder;
-    private readonly IIdentityUserRepository _userRepository;
-    private readonly ICurrentTenant _currentTenant;
-    private readonly IRepository<UserExcelFile, Guid> _excelFileRepository;
-    private readonly IBlobContainer<UserExportBlobContainer> _blobContainer;
-    private readonly IEmailSender _emailSender;
-    private readonly IStringLocalizer<AbpAdminResource> _localizer;
-    private readonly ILogger<UserExportJob> _logger;
-    private readonly IGuidGenerator _guidGenerator;
-    private readonly IClock _clock;
-
-    public UserExportJob(
-        IUserExcelBuilder excelBuilder,
-        IIdentityUserRepository userRepository,
-        ICurrentTenant currentTenant,
-        IRepository<UserExcelFile, Guid> excelFileRepository,
-        IBlobContainer<UserExportBlobContainer> blobContainer,
-        IEmailSender emailSender,
-        IStringLocalizer<AbpAdminResource> localizer,
-        ILogger<UserExportJob> logger,
-        IGuidGenerator guidGenerator,
-        IClock clock)
-    {
-        _excelBuilder = excelBuilder;
-        _userRepository = userRepository;
-        _currentTenant = currentTenant;
-        _excelFileRepository = excelFileRepository;
-        _blobContainer = blobContainer;
-        _emailSender = emailSender;
-        _localizer = localizer;
-        _logger = logger;
-        _guidGenerator = guidGenerator;
-        _clock = clock;
-    }
-
+    [UnitOfWork(isTransactional: false)]
     public override async Task ExecuteAsync(UserExportJobArgs args)
     {
-        using (_currentTenant.Change(args.TenantId))
+        using (currentTenant.Change(args.TenantId))
         {
-            // 超限先记警告再截断导出（COUNT 走筛选索引，后台作业可承受）
-            var totalCount = args.GridQuery == null
-                ? await _userRepository.GetCountAsync(args.Filter)
-                : await _excelBuilder.CountGridAsync(args.GridQuery, args.MaskSensitive, args.StatusAsOf);
+            if (await registry.CurrentVersionAsync(args.UserId, args.TenantId) == null) return;
+            var user = await users.FindAsync(args.UserId);
+            if (user == null || user.TenantId != args.TenantId) return;
+            using var identity = principal.Change(await principalFactory.CreateAsync(user));
+            if (!await permissions.IsGrantedAsync(IdentityPermissions.Users.Default) ||
+                !await permissions.IsGrantedAsync(AbpAdminPermissions.Identity.Users.Export)) return;
+            if (args.AccessDigest == null || args.AccessDigest != await UserExportJobArgs.GetAccessDigestAsync(scopes))
+            {
+                logger.LogInformation("Employee export cancelled because its original scope is unavailable or changed.");
+                return;
+            }
+
+            var fields = new EmployeeFields(!args.MaskSensitive, args.IncludeSecurity);
+            var current = await EmployeeFields.ReadAsync(permissions);
+            if ((fields.Contact && !current.Contact) || (fields.Security && !current.Security)) return;
+
+            var query = args.GridQuery ?? new GridQueryInput { Keyword = args.Filter };
+            var asOf = args.StatusAsOf == default ? new DateTimeOffset(clock.Now) : args.StatusAsOf;
+            var totalCount = await excelBuilder.CountGridAsync(query, fields, asOf);
             if (totalCount > MaxExportRows)
             {
-                _logger.LogWarning(
+                logger.LogWarning(
                     "User export matched {TotalCount} rows which exceeds the export cap of {MaxExportRows}; only the first {MaxExportRows} rows will be exported.",
                     totalCount, MaxExportRows, MaxExportRows);
             }
 
-            var bytes = args.GridQuery == null
-                ? await _excelBuilder.BuildAsync(args.Filter, MaxExportRows, args.MaskSensitive)
-                : await _excelBuilder.BuildGridAsync(args.GridQuery, MaxExportRows, args.MaskSensitive, args.StatusAsOf);
-
-            var fileName = $"users-{_clock.Now:yyyyMMdd-HHmmss}.xlsx";
-            var excelFileId = _guidGenerator.Create();
+            var content = await excelBuilder.BuildGridAsync(query, MaxExportRows, fields, asOf);
+            var fileName = $"users-{clock.Now:yyyyMMdd-HHmmss}.xlsx";
+            var excelFileId = guidGenerator.Create();
             var blobName = excelFileId.ToString();
 
-            // 用户导出文件记录走 Identity 模块自有的 UserExcelFile（不再借用审计模块实体）
             var excelFile = new UserExcelFile(
                 excelFileId,
                 fileName,
                 args.TenantId,
-                args.UserId);
+                args.UserId,
+                JsonSerializer.Serialize(content.Access));
 
-            // 记录先落库（autoSave）→ blob 后存：blob 先存而插记录失败会留下永远清不掉的
-            // 孤儿 blob（清理作业按 DB 记录找 blob 删）。与 AuditLogExportJob 同一模式。
-            await _excelFileRepository.InsertAsync(excelFile, autoSave: true);
+            await files.InsertAsync(excelFile, autoSave: true);
 
             try
             {
-                await _blobContainer.SaveAsync(blobName, bytes);
+                await blobs.SaveAsync(blobName, content.Bytes);
             }
             catch (Exception ex)
             {
-                // 补偿：blob 写失败回删已落库记录，重试完整重建"记录 + blob"
-                Logger.LogWarning(ex,
+                logger.LogWarning(ex,
                     "Saving user export blob {BlobName} failed, compensating by deleting the inserted record {RecordId}.",
                     blobName, excelFileId);
                 try
                 {
-                    await _excelFileRepository.DeleteAsync(excelFile, autoSave: true);
+                    await files.DeleteAsync(excelFile, autoSave: true);
                 }
                 catch (Exception compensateEx)
                 {
-                    Logger.LogWarning(compensateEx,
+                    logger.LogWarning(compensateEx,
                         "Compensating delete of user export record {RecordId} also failed; it may need manual cleanup.",
                         excelFileId);
                 }
@@ -117,17 +109,16 @@ public class UserExportJob : AsyncBackgroundJob<UserExportJobArgs>, ITransientDe
                 throw;
             }
 
-            // 邮件单独兜底：文件已生成并可下载，SMTP 抖动不应判整个作业失败（与 AuditLogExportJob 同策略）
             try
             {
-                await _emailSender.SendAsync(
-                    args.Email,
-                    _localizer["UserExport:EmailSubject"],
-                    _localizer["UserExport:EmailBody", fileName]);
+                await emailSender.SendAsync(
+                    user.Email!,
+                    localizer["UserExport:EmailSubject"],
+                    localizer["UserExport:EmailBody", fileName]);
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex,
+                logger.LogWarning(ex,
                     "User export succeeded but the notification email failed. File {FileName} is still downloadable from the export list.",
                     fileName);
             }

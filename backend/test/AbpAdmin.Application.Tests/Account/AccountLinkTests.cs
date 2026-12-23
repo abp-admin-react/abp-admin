@@ -1,6 +1,5 @@
 using System;
-using System.Linq;
-using System.Security.Claims;
+using AbpAdmin.Identity;
 using System.Threading.Tasks;
 using Shouldly;
 using Volo.Abp;
@@ -13,15 +12,6 @@ using Xunit;
 
 namespace AbpAdmin.Account;
 
-/* Linked Accounts 服务侧集成测试（轮补测——此前零覆盖）。
- * 覆盖：绑定成功链路、跨租户目标拒绝（host 上下文租户过滤器关闭，必须显式断言，
- * 否则 host 账号可绑定并切换进租户账号——提权）、自关联/重复绑定拒绝、
- * 错误密码计入目标账号锁定（防跨账号爆破）、未知/停用/密码错统一错误码（防枚举）、
- * 删除他人关联被拒、列表解析对端用户。
- * 切换取票的 grant 侧复查在 /connect/token 内（公开端点），由 LinkedAccountExtensionGrant
- * 实现；其直接单测依赖 OpenIddict 请求上下文构造成本高，关联一致性不变量由本文件钉住。
- * 测试环境 FakeCurrentPrincipalAccessor 固定当前用户为 host admin（Id: 2e701e62-…）。
- */
 public abstract class AccountLinkTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -50,26 +40,12 @@ public abstract class AccountLinkTests<TStartupModule> : AbpAdminApplicationTest
         var user = new IdentityUser(Guid.NewGuid(), $"link-user-{seq}", $"link-user-{seq}@test.local");
         var result = await _userManager.CreateAsync(user, "Test@123456");
         result.Succeeded.ShouldBeTrue(string.Join("; ", result.Errors));
+        await WithUnitOfWorkAsync(() => GetRequiredService<EmployeeRegistry>().EnrollAsync(user.Id));
         return user;
     }
 
-    /// <summary>测试默认主体是库中不存在的固定 host admin；服务调用必须包在真实用户的
-    /// Change 作用域内，且 Change 作用域不能跨 await 边界创建（AsyncLocal 在异步方法返回时还原）。</summary>
-    private IDisposable AsUser(IdentityUser user)
-    {
-        return ChangeCurrentUser(user.Id, user.UserName, user.Email!);
-    }
-
-    /// <summary>以指定用户身份执行操作（跨用户越权场景用）。</summary>
-    private IDisposable ChangeCurrentUser(Guid userId, string userName, string email)
-    {
-        return _currentPrincipalAccessor.Change(new ClaimsPrincipal(new ClaimsIdentity(new[]
-        {
-            new Claim(AbpClaimTypes.UserId, userId.ToString()),
-            new Claim(AbpClaimTypes.UserName, userName),
-            new Claim(AbpClaimTypes.Email, email)
-        })));
-    }
+    private IDisposable AsUser(IdentityUser user) =>
+        ChangeTestUser(_currentPrincipalAccessor, user.Id, user.UserName, user.Email!);
 
     [Fact]
     public async Task LinkAsync_Creates_Link_And_Returns_Peer()
@@ -94,9 +70,6 @@ public abstract class AccountLinkTests<TStartupModule> : AbpAdminApplicationTest
     [Fact]
     public async Task LinkAsync_Cross_Tenant_Target_Is_Rejected_With_Unified_Error()
     {
-        // 关键安全不变量：host 上下文的租户过滤器是关闭的，FindByName 能解析到租户用户；
-        // 服务必须显式拒绝跨租户绑定，否则 host 账号可经 linked-account grant 切换进
-        // 租户账号（绕过模拟登录权限门禁与 impersonator 审计）
         var tenantName = $"link-t1-{Guid.NewGuid():N}".Substring(0, 20);
         var tenantAdminName = $"tadmin-{Guid.NewGuid():N}".Substring(0, 16);
         var tenant = await _tenantManager.CreateAsync(tenantName);
@@ -106,7 +79,6 @@ public abstract class AccountLinkTests<TStartupModule> : AbpAdminApplicationTest
         {
             await WithUnitOfWorkAsync(async () =>
             {
-                // 用户名必须唯一：host 库种子了 admin 账号，重名会被 host 侧先解析到（同租户直通）
                 var tenantUser = new IdentityUser(
                     Guid.NewGuid(), tenantAdminName,
                     $"tadmin-{Guid.NewGuid():N}@t.local", tenant.Id);
@@ -170,7 +142,6 @@ public abstract class AccountLinkTests<TStartupModule> : AbpAdminApplicationTest
 
         using (AsUser(me))
         {
-        // 默认 MaxFailedAccessAttempts = 5：错 5 次密码后目标账号必须被锁定
         for (var attempt = 0; attempt < 5; attempt++)
         {
             var exception = await Should.ThrowAsync<BusinessException>(
@@ -187,7 +158,6 @@ public abstract class AccountLinkTests<TStartupModule> : AbpAdminApplicationTest
     [Fact]
     public async Task LinkAsync_Unknown_And_Disabled_Targets_Share_Error_Code()
     {
-        // 防枚举：未知账号与停用账号（以及密码错误）必须返回同一错误码
         var me = await CreateTestUserAsync();
         var disabled = await CreateTestUserAsync();
         disabled.SetIsActive(false);
@@ -219,16 +189,14 @@ public abstract class AccountLinkTests<TStartupModule> : AbpAdminApplicationTest
             var dto = await _accountLinkAppService.LinkAsync(
                 new LinkAccountInput { UserNameOrEmail = peer.UserName, Password = "Test@123456" });
 
-            // 第三个用户尝试删除 me↔peer 的关联：必须 LinkedAccountNotFound（防越权）
             var stranger = await CreateTestUserAsync();
-            using (ChangeCurrentUser(stranger.Id, stranger.UserName, stranger.Email))
+            using (AsUser(stranger))
             {
                 var exception = await Should.ThrowAsync<BusinessException>(
                     () => _accountLinkAppService.DeleteAsync(dto.LinkId));
                 exception.Code.ShouldBe(AbpAdminDomainErrorCodes.Account.LinkedAccountNotFound);
             }
 
-            // 关联仍在：me 视角仍可见
             var list = await _accountLinkAppService.GetListAsync();
             list.ShouldContain(x => x.LinkId == dto.LinkId);
         }

@@ -5,17 +5,13 @@ using System.Threading.Tasks;
 using AbpAdmin.Desensitization;
 using AbpAdmin.Grids;
 using AbpAdmin.Linq.DynamicQueryable;
+using AbpAdmin.Permissions;
 using Volo.Abp.Application.Dtos;
 using Volo.Abp.Application.Services;
 
 namespace AbpAdmin.Identity;
 
-/// <summary>
-/// 用户动态搜索（dynamic-queryable 的落地示例与公共能力，借鉴 abp-next-admin 的
-/// DynamicQueryableAppService 思路）：前端传「字段+操作符+值」条件组，后端翻译成
-/// 表达式树在数据库侧过滤。字段必须来自 GetAvailableFieldsAsync 的白名单，
-/// 白名单外字段在构建表达式前即被拒绝（fail-closed，字段名无法注入）。
-/// </summary>
+/// <summary>在当前用户可见的员工范围内按动态条件搜索。</summary>
 public interface IIdentityUserSearchAppService : IApplicationService
 {
     Task<PagedResultDto<IdentityUserGridRowDto>> QueryAsync(GridQueryInput input);
@@ -29,17 +25,32 @@ public interface IIdentityUserSearchAppService : IApplicationService
     Task<PagedResultDto<IdentityUserSearchItemDto>> SearchAsync(IdentityUserDynamicSearchInput input);
 }
 
-/// <summary>用户管理列表和编辑表单共用的行。明文字段沿用搜索结果的序列化脱敏。</summary>
+/// <summary>员工列表和编辑表单共用的行。字段按行脱敏，操作权限仅用于展示，提交时仍由服务端复核。</summary>
 public class IdentityUserGridRowDto : IdentityUserSearchItemDto
 {
+    public bool CanViewContact { get; set; }
+    public bool CanViewSecurity { get; set; }
+    public bool CanUpdate { get; set; }
+    public bool CanExport { get; set; }
+    public bool CanDelete { get; set; }
+    public bool CanManageAccess { get; set; }
+    public bool CanManageDepartments { get; set; }
+    public bool CanManageRoles { get; set; }
+    public bool CanManagePermissions { get; set; }
+    public bool CanImpersonate { get; set; }
     public string? Nickname { get; set; }
-    public bool PhoneNumberConfirmed { get; set; }
-    public bool LockoutEnabled { get; set; }
+    /// <summary>pending 表示历史账号尚未核实。账号已激活、未锁定与后台准入是独立条件。</summary>
+    public string Admission { get; set; } = "pending";
+    public Guid? EmployeeVersion { get; set; }
+    public Guid? MemberId { get; set; }
+    public bool IsBuiltIn { get; set; }
+    public bool? PhoneNumberConfirmed { get; set; }
+    public bool? LockoutEnabled { get; set; }
     public DateTimeOffset? LockoutEnd { get; set; }
-    public bool IsLocked { get; set; }
-    public string Status => !IsActive ? "inactive" : IsLocked ? "locked" : "active";
+    public bool? IsLocked { get; set; }
+    public string Status => !IsActive ? "inactive" : IsLocked == true ? "locked" : "active";
     public bool? TwoFactorEnabled { get; set; }
-    public int AccessFailedCount { get; set; }
+    public int? AccessFailedCount { get; set; }
     public DateTimeOffset? LastPasswordChangeTime { get; set; }
     public string ConcurrencyStamp { get; set; } = default!;
 }
@@ -47,15 +58,11 @@ public class IdentityUserGridRowDto : IdentityUserSearchItemDto
 /// <summary>动态搜索请求：条件组 + 分页 + 排序（白名单校验）。</summary>
 public class IdentityUserDynamicSearchInput : PagedResultRequestDto
 {
-    /// <summary>
-    /// 条件组上限 32（防条件爆炸拖慢表达式构建与 SQL 长度）。
-    /// 注意：DataAnnotations 的 MaxLength 对 List 不生效，该上限由
-    /// <c>SearchAsync</c> 显式校验（AbpValidationException → 400），此处仅作文档契约。
-    /// </summary>
+    /// <summary>最多允许 32 个搜索条件。</summary>
     [MaxLength(32)]
     public List<DynamicCondition> Conditions { get; set; } = new();
 
-    /// <summary>排序串（Dynamic LINQ，白名单见实现 SortingWhitelist）。</summary>
+    /// <summary>排序字段须在可搜索字段的白名单内。</summary>
     public string? Sorting { get; set; }
 }
 
@@ -82,20 +89,19 @@ public class IdentityUserSearchItemDto
 
     public string UserName { get; set; } = default!;
 
-    /// <summary>与 IdentityUserDto 同口径脱敏：明文需 Identity.Users.Update（防新读面旁路字段权限）。</summary>
-    [Masked(MaskKindEnum.Email, PlaintextPermission = Volo.Abp.Identity.IdentityPermissions.Users.Update)]
+    [Masked(MaskKindEnum.Email, PlaintextPermission = AbpAdminPermissions.Identity.Users.ViewContact)]
     public string Email { get; set; } = default!;
 
     public string? Name { get; set; }
 
     public string? Surname { get; set; }
 
-    [Masked(MaskKindEnum.Mobile, PlaintextPermission = Volo.Abp.Identity.IdentityPermissions.Users.Update)]
+    [Masked(MaskKindEnum.Mobile, PlaintextPermission = AbpAdminPermissions.Identity.Users.ViewContact)]
     public string? PhoneNumber { get; set; }
 
     public bool IsActive { get; set; }
 
-    public bool EmailConfirmed { get; set; }
+    public bool? EmailConfirmed { get; set; }
 
     public DateTime CreationTime { get; set; }
 }

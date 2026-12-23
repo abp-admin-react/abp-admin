@@ -8,10 +8,6 @@ using Volo.Abp.Settings;
 
 namespace AbpAdmin.Captcha;
 
-/// <summary>
-/// 校验 Cloudflare Turnstile。开关关闭时直接通过。
-/// HTTP 调用走 ITurnstileSiteVerifyApi 声明式客户端（HttpAgent，绑定 "Turnstile" 命名 HttpClient）。
-/// </summary>
 public class TurnstileCaptchaValidator : DomainService
 {
     public const string FormFieldName = "cf-turnstile-response";
@@ -56,7 +52,6 @@ public class TurnstileCaptchaValidator : DomainService
             ["response"] = token!
         });
 
-        // 非 2xx 视为校验失败（Cloudflare 5xx 时响应体非标准 JSON，不解析错误码）
         var payload = result.IsSuccessStatusCode ? result.Result : null;
         if (payload?.Success != true)
         {

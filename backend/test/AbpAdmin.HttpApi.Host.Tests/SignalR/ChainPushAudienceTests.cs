@@ -3,11 +3,13 @@ using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Permissions;
 using AbpAdmin.EntityFrameworkCore;
+using AbpAdmin.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Identity;
+using Volo.Abp.MultiTenancy;
 using Volo.Abp.PermissionManagement;
 using Volo.Abp.Uow;
 
@@ -43,6 +45,11 @@ public class ChainPushAudienceTests
         var disabled = User("disabled");
         disabled.SetIsActive(false);
         var foreign = User("tenant", Guid.NewGuid());
+        var pending = User("pending");
+        var registered = new[] { member, inherited, direct, other, disabled, foreign };
+        var versions = new System.Collections.Generic.Dictionary<Guid, Guid>();
+        string Group(IdentityUser user, string? appId = null) =>
+            ChainHubGroups.ForRecipient(user.Id, versions[user.Id], appId);
         var roleGrant = new PermissionGrant(Guid.NewGuid(), permission, "R", role.Name);
         var directGrant = new PermissionGrant(Guid.NewGuid(), permission, "U", direct.Id.ToString());
         var clientGrant = new PermissionGrant(Guid.NewGuid(), permission, "C", client);
@@ -58,25 +65,52 @@ public class ChainPushAudienceTests
         await WriteAsync(async db =>
         {
             await services.GetRequiredService<OrganizationUnitManager>().CreateAsync(unit);
-            db.AddRange(role, member, inherited, direct, other, disabled, foreign, roleGrant, directGrant, clientGrant);
+            db.AddRange(role, member, inherited, direct, other, disabled, foreign, pending, roleGrant, directGrant, clientGrant);
+            await db.SaveChangesAsync();
+            foreach (var user in registered)
+            {
+                using var tenant = services.GetRequiredService<ICurrentTenant>().Change(user.TenantId);
+                await services.GetRequiredService<EmployeeRegistry>().EnrollAsync(user.Id);
+                versions[user.Id] = (await db.EmployeeAccess.IgnoreQueryFilters().SingleAsync(e => e.Id == user.Id)).SessionVersion;
+            }
         });
         try
         {
             var before = await audience.GetGroupsAsync([permission]);
             foreach (var user in new[] { member, inherited, direct })
             {
-                before.ShouldContain(ChainHubGroups.ForRecipient(user.Id, null));
-                before.ShouldNotContain(ChainHubGroups.ForRecipient(user.Id, client));
+                before.ShouldContain(Group(user));
+                before.ShouldNotContain(Group(user, client));
             }
-            before.ShouldContain(ChainHubGroups.ForRecipient(other.Id, client));
-            before.ShouldNotContain(ChainHubGroups.ForRecipient(other.Id, null));
+            before.ShouldContain(Group(other, client));
+            before.ShouldNotContain(Group(other));
+            before.ShouldNotContain(group => group.Contains(pending.Id.ToString("N")));
             foreach (var user in new[] { disabled, foreign })
             {
-                before.ShouldNotContain(ChainHubGroups.ForRecipient(user.Id, client));
-                before.ShouldNotContain(ChainHubGroups.ForRecipient(user.Id, null));
+                before.ShouldNotContain(Group(user, client));
+                before.ShouldNotContain(Group(user));
             }
 
-            // The old role name now belongs to a different role ID. Members retain only their actual bindings.
+            var readers = new[] { member.Id, inherited.Id, direct.Id, other.Id };
+            async Task ChangeAdmission(bool enabled) => await WriteAsync(async db =>
+            {
+                foreach (var employee in await db.EmployeeAccess.Where(e => readers.Contains(e.Id)).ToListAsync())
+                {
+                    employee.ChangeAdmission(enabled);
+                    versions[employee.Id] = employee.SessionVersion;
+                }
+            });
+            var oldGroups = new[] { Group(member), Group(inherited), Group(direct), Group(other, client) };
+            await ChangeAdmission(false);
+            var revoked = await audience.GetGroupsAsync([permission]);
+            foreach (var id in readers)
+                revoked.ShouldNotContain(group => group.Contains(id.ToString("N")));
+            await ChangeAdmission(true);
+            var restored = await audience.GetGroupsAsync([permission]);
+            foreach (var old in oldGroups) restored.ShouldNotContain(old);
+            foreach (var user in new[] { member, inherited, direct }) restored.ShouldContain(Group(user));
+            restored.ShouldContain(Group(other, client));
+
             await WriteAsync(async db =>
             {
                 await db.Roles.Where(r => r.Id == role.Id).ExecuteUpdateAsync(update =>
@@ -89,19 +123,20 @@ public class ChainPushAudienceTests
                 await db.Set<PermissionGrant>().Where(g => g.Id == clientGrant.Id).ExecuteDeleteAsync();
             });
             var after = await audience.GetGroupsAsync([permission]);
-            after.ShouldContain(ChainHubGroups.ForRecipient(other.Id, null));
+            after.ShouldContain(Group(other));
             foreach (var user in new[] { member, inherited, direct, other })
-                after.ShouldNotContain(ChainHubGroups.ForRecipient(user.Id, client));
+                after.ShouldNotContain(Group(user, client));
             foreach (var user in new[] { member, inherited, direct })
-                after.ShouldNotContain(ChainHubGroups.ForRecipient(user.Id, null));
+                after.ShouldNotContain(Group(user));
         }
         finally
         {
             await WriteAsync(async db =>
             {
-                var userIds = new[] { member.Id, inherited.Id, direct.Id, other.Id, disabled.Id, foreign.Id };
+                var userIds = registered.Append(pending).Select(u => u.Id).ToArray();
                 await db.Set<PermissionGrant>().Where(g => g.Id == roleGrant.Id || g.Id == directGrant.Id || g.Id == clientGrant.Id)
                     .ExecuteDeleteAsync();
+                await db.EmployeeAccess.IgnoreQueryFilters().Where(e => userIds.Contains(e.Id)).ExecuteDeleteAsync();
                 await db.Users.IgnoreQueryFilters().Where(u => userIds.Contains(u.Id)).ExecuteDeleteAsync();
                 await db.OrganizationUnits.Where(u => u.Id == unit.Id).ExecuteDeleteAsync();
                 await db.Roles.Where(r => r.Id == role.Id || r.Id == replacement.Id).ExecuteDeleteAsync();

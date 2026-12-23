@@ -25,6 +25,7 @@ public class IdentityUiDemoSeedContributor(
     IdentityRoleManager roleManager,
     IIdentityUserRepository users,
     IdentityUserManager userManager,
+    EmployeeRegistry employees,
     IIdentityClaimTypeRepository claimTypes,
     IdentityClaimTypeManager claimTypeManager,
     IPermissionDataSeeder permissionSeeder) : IDataSeedContributor, ITransientDependency
@@ -43,7 +44,6 @@ public class IdentityUiDemoSeedContributor(
         }
 
         using var host = currentTenant.Change(null);
-        // DbMigrator 的外层种子工作单元默认不启事务，单独开启事务以原子地创建整组演示数据。
         using var uow = unitOfWorkManager.Begin(new AbpUnitOfWorkOptions { IsTransactional = true }, requiresNew: true);
         var developer = await EnsureUserAsync("ou-demo-dev", "演示小林");
         var operatorUser = await EnsureUserAsync("ou-demo-ops", "演示小周");
@@ -92,6 +92,7 @@ public class IdentityUiDemoSeedContributor(
         var user = new IdentityUser(guids.Create(), userName, userName + "@example.test") { Name = name };
         user.SetProperty(DemoMarker, true);
         (await userManager.CreateAsync(user, password)).CheckErrors();
+        await employees.EnrollAsync(user.Id);
         return user;
     }
 
@@ -123,7 +124,6 @@ public class IdentityUiDemoSeedContributor(
         var department = new OrganizationUnit(guids.Create(), name, parentId);
         department.SetProperty(DemoMarker, true);
         await departmentManager.CreateAsync(department);
-        // ABP 为子节点和兄弟节点分配编码时，会先从数据库读取已创建的节点。
         await unitOfWorkManager.Current!.SaveChangesAsync();
         return department;
     }

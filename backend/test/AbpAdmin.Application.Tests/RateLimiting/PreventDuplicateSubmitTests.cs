@@ -2,7 +2,6 @@ using System;
 using System.Linq;
 using System.Security.Claims;
 using System.Threading.Tasks;
-using AbpAdmin.RateLimiting;
 using Shouldly;
 using Volo.Abp;
 using Volo.Abp.Application.Services;
@@ -15,20 +14,6 @@ using Xunit;
 
 namespace AbpAdmin.RateLimiting;
 
-/* 防重复提交测试：窗口语义对标 RuoYi @RepeatSubmit，抢占/释放机制对标 ruoyi-vue-pro @Idempotent。
- * 使用独立 PreventDuplicateSubmitTestService 夹具，不耦合具体业务模块。
- * 覆盖：同参数窗口内二次提交被拒（错误码 + 窗口秒数值）、不同参数不受影响、
- * 业务异常默认立即释放窗口（可马上重试，且首抛错误码被断言）、
- * DeleteKeyOnException=false 回到"进入即标记"、
- * Argument 作用域只认业务键参数（含 null 业务键当场失败、ArgumentName 反向误配当场失败）、
- * Global 作用域跨用户互斥 / User 作用域跨用户放行（端到端走拦截器，ICurrentPrincipalAccessor 切换身份）、
- * Global 指纹不含用户 / User 指纹含用户（纯函数断言）、
- * 并发首拍只放一个（Task.Run 门闩并发，回归 check-then-set 竞态）、
- * 锁被外部持有时抛基础设施 AbpException 而非业务 DuplicateSubmit、
- * 窗口 TTL 到期后放行（真实等待 2.5s）。
- * 引擎级缓存跨用例存活，所有用例都用随机参数隔离；
- * 锁超时与 TTL 用例各引入数秒真实等待（5s / 2.5s），是套件仅有的两个慢用例。
- */
 public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -45,7 +30,6 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
 
     private static string RandomArg() => Guid.NewGuid().ToString("N")[..8];
 
-    /// <summary>以指定用户身份执行操作（与 GdprRequestAppServiceTests 同款跨用户测试手法）。</summary>
     private IDisposable ChangeCurrentUser(Guid userId) =>
         _currentPrincipalAccessor.Change(new ClaimsPrincipal(new ClaimsIdentity(new[]
         {
@@ -65,7 +49,6 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
 
         var second = await Should.ThrowAsync<BusinessException>(() => _testService.CreateAsync(input));
         second.Code.ShouldBe(AbpAdminDomainErrorCodes.RateLimiting.DuplicateSubmit);
-        // 窗口秒数值与特性配置（默认 5）一致，防止报给客户端的等待时间与实际窗口脱节
         second.Data["IntervalSeconds"].ShouldBe(5);
     }
 
@@ -85,11 +68,9 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
     {
         var arg = RandomArg();
 
-        // 第一次业务失败（模拟异常），窗口标记应立即释放；错误码断言防止被误挂的 DuplicateSubmit 混过
         var first = await Should.ThrowAsync<BusinessException>(() => _testService.FailOnceAsync(arg));
         first.Code.ShouldBe(SimulatedFailureCode);
 
-        // 同参数立刻重试应放行，而不是被窗口拒绝（对标 yudao deleteKeyWhenException）
         await _testService.FailOnceAsync(arg);
     }
 
@@ -101,7 +82,6 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
         var first = await Should.ThrowAsync<BusinessException>(() => _testService.FailAlwaysKeepsWindowAsync(arg));
         first.Code.ShouldBe(SimulatedFailureCode);
 
-        // 关闭异常释放后回到 RuoYi "进入即标记"：失败也占满窗口
         var second = await Should.ThrowAsync<BusinessException>(() => _testService.FailAlwaysKeepsWindowAsync(arg));
         second.Code.ShouldBe(AbpAdminDomainErrorCodes.RateLimiting.DuplicateSubmit);
     }
@@ -111,13 +91,11 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
     {
         var orderNo = RandomArg();
 
-        // 同业务键、不同其他参数 → 拒绝
         await _testService.ByOrderNoAsync(orderNo, "first");
         var duplicate = await Should.ThrowAsync<BusinessException>(
             () => _testService.ByOrderNoAsync(orderNo, "second"));
         duplicate.Code.ShouldBe(AbpAdminDomainErrorCodes.RateLimiting.DuplicateSubmit);
 
-        // 不同业务键、相同其他参数 → 放行
         await _testService.ByOrderNoAsync(RandomArg(), "first");
     }
 
@@ -128,7 +106,6 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
 
         await _testService.GlobalOkAsync(arg);
 
-        // Global 不含用户段：换一个用户同参数提交仍被拒（端到端走拦截器，验证 Scope 真被读取）
         var otherUser = Guid.NewGuid();
         using (ChangeCurrentUser(otherUser))
         {
@@ -144,7 +121,6 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
 
         await _testService.UserOkAsync(arg);
 
-        // User 指纹含用户段：另一个用户同参数是独立窗口，应放行
         using (ChangeCurrentUser(Guid.NewGuid()))
         {
             await _testService.UserOkAsync(arg);
@@ -156,8 +132,6 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
     {
         var arg = RandomArg();
         const int attempts = 8;
-        // 门闩让所有任务同时起跑，Task.Run 提供真并发（原 Select+WhenAll 的 lambda 是顺序枚举，
-        // 同步完成的管道下根本不交叠，旧竞态实现也能通过——那样就没有回归价值了）
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var tasks = Enumerable.Range(0, attempts)
@@ -179,7 +153,6 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
 
         var outcomes = await Task.WhenAll(tasks);
 
-        // 原子抢占回归：并发相同请求恰好一个放行（原 check-then-set 实现可能全放行）
         outcomes.Count(o => o == "ok").ShouldBe(1);
         outcomes.Count(o => o == "rejected").ShouldBe(attempts - 1);
     }
@@ -194,8 +167,6 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
             GetRequiredService<ICurrentUser>().Id?.ToString(), method, new object?[] { arg });
         var lockKey = $"{key}:lock:{GetRequiredService<ICurrentTenant>().Id?.ToString() ?? "host"}";
 
-        // 外部长期持有同指纹的锁：拦截器等锁 LockTimeout(5s) 后应抛基础设施异常，
-        // 绝不能误报成业务拒绝 DuplicateSubmit（基础设施故障与业务防重的口径区分）
         await using (await GetRequiredService<IAbpDistributedLock>().TryAcquireAsync(lockKey, TimeSpan.FromSeconds(30)))
         {
             var ex = await Should.ThrowAsync<AbpException>(() => _testService.OkAsync(arg));
@@ -211,7 +182,6 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
         await _testService.OkAsync(arg);
         await Should.ThrowAsync<BusinessException>(() => _testService.OkAsync(arg));
 
-        // 夹具窗口 2 秒：TTL 到期后同参数放行（窗口必须会结束——这是防重语义的另一半）
         await Task.Delay(2500);
         await _testService.OkAsync(arg);
     }
@@ -236,8 +206,6 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
     [Fact]
     public async Task Argument_Scope_Misconfiguration_Should_Fail_Fast()
     {
-        // ArgumentName 缺失/写错/反向误配（设了名字没切作用域）、业务键实参为 null，
-        // 都是编码或上游数据错误：当场抛 ArgumentException 优于静默按错误口径分桶
         await Should.ThrowAsync<ArgumentException>(() => _testService.MissingArgumentNameAsync(RandomArg()));
         await Should.ThrowAsync<ArgumentException>(() => _testService.WrongArgumentNameAsync(RandomArg()));
         await Should.ThrowAsync<ArgumentException>(() => _testService.MisconfiguredScopeAsync(RandomArg()));
@@ -245,9 +213,6 @@ public abstract class PreventDuplicateSubmitTests<TStartupModule> : AbpAdminAppl
     }
 }
 
-/* 防重复提交定向夹具（与 OperationRateLimitingInterceptorTests 的 RateLimitingTestAppService 同款组织方式）。
- * 业务失败用固定错误码的 BusinessException 模拟，测试不渲染本地化文案，无需语言资源。
- */
 public class PreventDuplicateSubmitTestService : ApplicationService
 {
     private int _failCalls;
@@ -264,7 +229,6 @@ public class PreventDuplicateSubmitTestService : ApplicationService
         return Task.CompletedTask;
     }
 
-    /// <summary>首次调用抛业务异常，之后放行——用于验证异常释放后可立即重试。</summary>
     [PreventDuplicateSubmit(2)]
     public virtual Task FailOnceAsync(string arg)
     {
@@ -277,7 +241,6 @@ public class PreventDuplicateSubmitTestService : ApplicationService
         return Task.CompletedTask;
     }
 
-    /// <summary>始终失败且不释放窗口——对应 RuoYi "进入即标记"语义。</summary>
     [PreventDuplicateSubmit(2, DeleteKeyOnException = false)]
     public virtual Task FailAlwaysKeepsWindowAsync(string arg)
     {
@@ -314,7 +277,6 @@ public class PreventDuplicateSubmitTestService : ApplicationService
         return Task.CompletedTask;
     }
 
-    /// <summary>反向误配：设了 ArgumentName 但没有切 Scope=Argument。</summary>
     [PreventDuplicateSubmit(2, ArgumentName = "arg")]
     public virtual Task MisconfiguredScopeAsync(string arg)
     {
