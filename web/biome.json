@@ -13,15 +13,11 @@
       "!**/.umi-production",
       "!**/.umi-test",
       "!**/.umi-test-production",
-      "!**/src/services",
-      "!**/mock",
       "!**/dist",
-      "!**/server",
-      "!**/public",
+      "!**/public/**/*.svg",
       "!**/coverage",
       "!**/node_modules",
       "!biome.json",
-      "!tailwind.css",
       "!package-lock.json",
       "!pnpm-lock.yaml",
       "!**/.worktrees"
@@ -35,11 +31,64 @@
     "enabled": true,
     "rules": {
       "preset": "recommended",
+      "complexity": {
+        "noFlatMapIdentity": "error",
+        "noRedundantDefaultExport": "error",
+        "noUselessCatch": "error",
+        "noUselessCatchBinding": "error",
+        "noUselessConstructor": "error",
+        "noUselessContinue": "error",
+        "noUselessEmptyExport": "error",
+        "noUselessFragments": "error",
+        "noUselessLabel": "error",
+        "noUselessLoneBlockStatements": "error",
+        "noUselessRename": "error",
+        "noUselessReturn": "error",
+        "noUselessStringConcat": "error",
+        "noUselessStringRaw": "error",
+        "noUselessSwitchCase": "error",
+        "noUselessTernary": "error",
+        "noUselessThisAlias": "error",
+        "noUselessTypeConstraint": "error",
+        "noUselessUndefinedInitialization": "error"
+      },
+      "nursery": {
+        "noDuplicateSelectors": "error",
+        "noIdenticalTestTitle": "error",
+        "noMeaninglessVoidOperator": "error",
+        "noMisusedPromises": "error",
+        "noPlaywrightMissingAwait": "error",
+        "noPlaywrightUselessAwait": "error",
+        "noSelfImport": "error",
+        "noUnnecessaryTemplateExpression": "error"
+      },
+      "style": {
+        "noInferrableTypes": "error",
+        "noUnusedTemplateLiteral": "error",
+        "noUselessElse": "error"
+      },
       "suspicious": {
-        "noExplicitAny": "off",
-        "noUnknownAtRules": "off"
+        "noCommentText": "error",
+        "noConstantBinaryExpressions": "error",
+        "noDuplicateDependencies": "error",
+        "noDuplicateTestHooks": "error",
+        "noDuplicatedSpreadProps": "error",
+        "noFocusedTests": "error",
+        "noImportCycles": "error",
+        "noParametersOnlyUsedInRecursion": "error",
+        "noSkippedTests": "error",
+        "noTsIgnore": "error",
+        "noUnassignedVariables": "error",
+        "noUnusedExpressions": "error",
+        "noExplicitAny": "off"
       },
       "correctness": {
+        "noReactPropAssignments": "error",
+        "noUndeclaredVariables": "error",
+        "noUnusedFunctionParameters": "error",
+        "noUnusedImports": "error",
+        "noUnusedPrivateClassMembers": "error",
+        "noUnusedVariables": "error",
         "useUniqueElementIds": "off",
         "useExhaustiveDependencies": "off"
       },
@@ -51,7 +100,7 @@
     }
   },
   "javascript": {
-    "jsxRuntime": "reactClassic",
+    "globals": ["__APP_VERSION__", "__UMI_VERSION__", "__UTOO_VERSION__"],
     "formatter": {
       "quoteStyle": "single"
     }

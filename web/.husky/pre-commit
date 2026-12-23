@@ -1,1 +1,1 @@
-lint-staged
+node web/scripts/check-zero-comments.mjs --staged
