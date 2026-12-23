@@ -11,11 +11,8 @@ using Volo.Abp.Identity;
 namespace AbpAdmin.Collection.Data;
 
 /// <summary>
-/// 收款模块 DbContext：与宿主同库（Default 连接串）但互不相干，迁移记账在
-/// <see cref="CollectionConsts.SchemaHistoryTable"/>（__AbpAdminCollection_EFMigrationsHistory）。
-/// 连接串名必须是 Default：ABP 在同一个工作单元里让本上下文与订单上下文共用一个数据库事务
-/// （扣款 + 标支付一起提交/回滚的前提，架构测试钉住）。
-/// 不复制数据范围筛选器：表没有租户列，只给 Host（计划第 2 节）。
+/// 订单与收款共用 Default 连接，各自维护迁移历史。分库会使扣款和支付状态无法在同一工作单元中原子提交。
+/// 收款表没有租户列，向租户开放会暴露宿主资金记录。
 /// </summary>
 [ConnectionStringName(CollectionConsts.ConnectionStringName)]
 public class CollectionDbContext : AbpDbContext<CollectionDbContext>
@@ -68,11 +65,15 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
     {
         base.OnModelCreating(builder);
 
-        // 只读映射到 Identity 已有的表，收款模块迁移不创建或维护该表。
         builder.Entity<AccountDirectoryEntry>(b =>
         {
             b.HasNoKey();
             b.ToView(AbpIdentityDbProperties.DbTablePrefix + "Users", AbpIdentityDbProperties.DbSchema);
+        });
+        builder.Entity<AccountDirectoryMembership>(b =>
+        {
+            b.HasNoKey();
+            b.ToView(AbpIdentityDbProperties.DbTablePrefix + "UserOrganizationUnits", AbpIdentityDbProperties.DbSchema);
         });
 
         builder.ApplyConfiguration(new CollectionRefundConfiguration());
@@ -93,17 +94,10 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
 
             b.HasIndex(x => x.CollectionNo).IsUnique();
 
-            // 同一业务单只允许一笔 Pending（部分唯一索引；Status 枚举 Pending = 0）。
-            // 冲突目标必须带谓词（INSERT ... ON CONFLICT (…) WHERE "Status" = 0 DO NOTHING，
-            // 见 CollectionIntegrationService 与计划第 5.1 节）。
             b.HasIndex(x => new { x.BusinessType, x.BusinessId })
                 .IsUnique()
                 .HasFilter("\"Status\" = 0");
 
-            // 按业务单号列全部收款的查询索引（ListByBusinessAsync 无 Status 谓词，用不了上面的
-            // 部分索引——PostgreSQL 只在查询谓词蕴含索引谓词时才选部分索引；补状态作业每轮
-            // 按订单逐个调用，没有它就是顺序扫描）。
-            // 显式命名让 EF 把它与同列组的部分唯一索引当成两个索引实体（不命名会被合并吞掉）
             b.HasIndex(x => new { x.BusinessType, x.BusinessId }, "IX_ColCollections_BusinessType_BusinessId_Query");
         });
         builder.ConfigureCollectionPaymentIdentity();
@@ -118,10 +112,8 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
             b.Property(x => x.Frozen).HasPrecision(28, 18);
             b.Property(x => x.UpdatedAt);
 
-            // 唯一 (UserId, Currency)；非负约束由数据库兜底（「余额足够才减」的 SQL 是第一道）
             b.HasIndex(x => new { x.UserId, x.Currency }).IsUnique();
             b.ToTable(t => t.HasCheckConstraint("CK_ColBalances_NonNegative", "\"Balance\" >= 0"));
-            // 提现冻结桶非负（Freeze/Unfreeze/DeductFrozen 的条件 UPDATE 是第一道）
             b.ToTable(t => t.HasCheckConstraint("CK_ColBalances_FrozenNonNegative", "\"Frozen\" >= 0"));
         });
 
@@ -140,21 +132,14 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
             b.HasIndex(x => x.IdempotencyKey).IsUnique();
             b.HasIndex(x => new { x.UserId, x.Currency });
 
-            // 用户流水分页（GetMyTxnsAsync 按 Seq 倒序 Skip/Take）：没有它每次请求
-            // 都读全量再排序，活跃用户几个月就到万级行
             b.HasIndex(x => new { x.UserId, x.Seq }, "IX_ColBalanceTxns_UserId_Seq");
 
-            // 「是否已有未回冲扣款」由部分唯一索引判断（计划第 5.5 节），不把业务单号本身
-            // 当作 IdempotencyKey：回冲后再次扣款要能插进新行。
-            // 扣款行的 ON CONFLICT 目标必须带谓词，与 ColCollections 的 Pending 索引同一纪律。
             b.HasIndex(x => new { x.BusinessType, x.BusinessId })
                 .IsUnique()
                 .HasFilter("\"Action\" = 'BusinessDebit' AND \"ReversedAt\" IS NULL");
 
-            // ListCreditedTxnsAsync 的正向扫描（Seq 升序 + 只看充值行）
             b.HasIndex(x => new { x.Action, x.Seq }, "IX_ColBalanceTxns_Action_Seq");
 
-            // 7 天重扫按时间倒查充值行
             b.HasIndex(x => new { x.Action, x.CreationTime }, "IX_ColBalanceTxns_Action_CreationTime");
         });
 
@@ -193,7 +178,6 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
             b.Property(x => x.LastScanProvider).HasMaxLength(64);
             b.Property(x => x.LastScanFailure).HasMaxLength(32);
 
-            // 一网一币一符号；扫链游标与合约都在行上
             b.HasIndex(x => new { x.NetworkId, x.Symbol }).IsUnique();
             b.HasIndex(x => new { x.NetworkId, x.ContractAddress }).IsUnique();
         });
@@ -224,7 +208,6 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
             b.Property(x => x.ActualAmount).HasPrecision(28, 18);
             b.Property(x => x.FeeRateSnapshot).HasPrecision(18, 8);
 
-            // 计划第 5.6 节：唯一 (TxHash, LogIndex)——重启不重复建单
             b.HasIndex(x => new { x.TxHash, x.LogIndex }).IsUnique();
             b.HasIndex(x => new { x.Status, x.BlockNumber });
             b.HasIndex(x => new { x.TokenId, x.Status });
@@ -232,8 +215,6 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
             b.HasIndex(x => new { x.SweepTaskId, x.Status })
                 .HasFilter("\"SweepTaskId\" IS NOT NULL");
 
-            // 跳过比例窗口聚合（TokenId + 时间）与用户进款分页（UserId + 时间）——
-            // 表单调增长，无索引则每轮/每请求全扫
             b.HasIndex(x => new { x.TokenId, x.CreationTime });
             b.HasIndex(x => new { x.UserId, x.CreationTime });
         });
@@ -252,8 +233,6 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
             b.Property(x => x.SweepTxGasPriceWei).HasMaxLength(40);
             b.Property(x => x.FailReason).HasMaxLength(CollectionConsts.MaxNoteLength);
 
-            // 同址同币同时最多一个未完成任务（Queued 的可合并；这里锁的是「激活后」的独占，
-            // 与地址级互斥——同地址已有 Fueling/Sweeping 时另一币不能再占——两条部分唯一索引）
             b.HasIndex(x => new { x.AddressId, x.TokenId })
                 .IsUnique()
                 .HasFilter("\"Status\" IN (1, 2)");
@@ -292,9 +271,7 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
             b.Property(x => x.Label).HasMaxLength(64);
             b.Property(x => x.KeyHash).IsRequired().HasMaxLength(64);
 
-            // 同一把 key（同网络同服务商）不重复入库——判重靠 KeyHash（密文带随机 IV 不可比）
             b.HasIndex(x => new { x.NetworkId, x.Provider, x.KeyHash }).IsUnique();
-            // 工厂取启用 key 的查询路径
             b.HasIndex(x => new { x.NetworkId, x.Provider, x.IsEnabled });
         });
 
@@ -333,15 +310,10 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
             b.Property(x => x.FailReason).HasMaxLength(CollectionConsts.MaxNoteLength);
             b.Property(x => x.AuditRemark).HasMaxLength(CollectionConsts.MaxNoteLength);
 
-            // 用户侧「我的提现」分页 + 当日额度聚合（SubmitAsync 锁内计数）
             b.HasIndex(x => new { x.UserId, x.CreationTime });
-            // 广播 worker 的取件路径（Processing 队列 / Broadcasting 超时扫描）
             b.HasIndex(x => new { x.Status, x.StatusChangedAt });
-            // 双花门：近期是否已向该地址付过款
             b.HasIndex(x => new { x.ToAddress, x.CompleteTime });
-            // 热钱包监控按 TxHash 批量对账（部分索引：广播前 NULL 行不进索引；否则每轮每币全表扫）
             b.HasIndex(x => x.TxHash).HasFilter("\"TxHash\" IS NOT NULL");
-            // 资金看板「今日」窗口（CreationTime 打头；复合索引 (UserId,CreationTime) 前导列不符用不上）
             b.HasIndex(x => x.CreationTime);
         });
 
@@ -359,11 +331,8 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
             b.Property(x => x.AckedBy).HasMaxLength(64);
             b.Property(x => x.AckNote).HasMaxLength(CollectionConsts.MaxNoteLength);
 
-            // 重扫幂等：同一 Transfer 日志只落一行（tokentx 分页重合/重启重扫由它吸收）
             b.HasIndex(x => new { x.TxHash, x.LogIndex }).IsUnique();
-            // 管理端流水分页（默认最新在前：块高序与落库时间同向）
             b.HasIndex(x => new { x.BlockNumber, x.LogIndex });
-            // 资金看板「今日」窗口（同提现表）
             b.HasIndex(x => x.CreationTime);
             b.HasIndex(x => new { x.Status, x.CreationTime });
         });
@@ -413,12 +382,20 @@ public class CollectionDbContext : AbpDbContext<CollectionDbContext>
     }
 }
 
-/// <summary>会员余额表搜索和展示使用的身份目录字段。</summary>
 internal sealed class AccountDirectoryEntry
 {
     public System.Guid Id { get; set; }
     public System.Guid? TenantId { get; set; }
     public bool IsDeleted { get; set; }
     public string UserName { get; set; } = default!;
+    public string? Nickname { get; set; }
     public string Email { get; set; } = default!;
+    public string? PhoneNumber { get; set; }
+}
+
+internal sealed class AccountDirectoryMembership
+{
+    public System.Guid UserId { get; set; }
+    public System.Guid OrganizationUnitId { get; set; }
+    public System.Guid? TenantId { get; set; }
 }

@@ -2,24 +2,15 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Contracts;
-using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Services;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
-using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Users;
-using Volo.Abp.Uow;
 using Xunit;
 
 namespace AbpAdmin.Collection;
 
-/// <summary>
-/// 用户流水（GetMyTxns）的富化口径：充值行按「幂等键 = 进款单 Id」回填链上凭证 TxHash
-/// （用户对账要能看到链上转账），BusinessType/BusinessId/RefTxnId 原样暴露（前端关联订单用），
-/// 时间范围过滤生效。余额与贷记本身的状态机在 ChainAcceptanceTests / BalanceManagerTests。
-/// </summary>
 public class MyTxnsEnrichmentTests : CollectionTestBase
 {
     private Guid Me => GetRequiredService<ICurrentUser>().Id!.Value;
@@ -34,7 +25,7 @@ public class MyTxnsEnrichmentTests : CollectionTestBase
 
         await UowAsync(async () =>
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             var networkId = Guid.NewGuid();
             await dbContext.Networks.AddAsync(new ColNetwork(networkId)
             {
@@ -58,18 +49,15 @@ public class MyTxnsEnrichmentTests : CollectionTestBase
                 Amount = 1m, BlockNumber = 100, Status = DepositOrderStatus.Swept,
                 CreationTime = DateTime.UtcNow,
             });
-            // 充值贷记行：幂等键 = 进款单 Id（CreditCoreAsync/SweepManager 的写入口径）
-            await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            await dbContext.Database.ExecuteSqlAsync($"""
                 INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
                 VALUES ({Guid.NewGuid()}, {Me}, {(int)CollectionCurrency.Usdt}, {BalanceActions.DepositCredit}, {1m}, {1m}, {depositOrderId.ToString("D")}, {CollectionBusinessTypes.TopUp}, {depositOrderId}, NULL, NULL, {DateTime.UtcNow})
                 """);
-            // 非 Guid 幂等键的充值贷记（历史直连测试数据形态）：不回填凭证、不误连
-            await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            await dbContext.Database.ExecuteSqlAsync($"""
                 INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
                 VALUES ({Guid.NewGuid()}, {Me}, {(int)CollectionCurrency.Usdt}, {BalanceActions.DepositCredit}, {7m}, {7m}, {"dep-legacy-" + Guid.NewGuid().ToString("N")[..8]}, {CollectionBusinessTypes.TopUp}, {Guid.NewGuid()}, NULL, NULL, {DateTime.UtcNow})
                 """);
-            // 扣款行：BusinessType=Order（OrderingConsts.OrderBusinessType 的口径），金额为负
-            await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            await dbContext.Database.ExecuteSqlAsync($"""
                 INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
                 VALUES ({debitTxnId}, {Me}, {(int)CollectionCurrency.Usdt}, {BalanceActions.BusinessDebit}, {-0.5m}, {0.5m}, {"biz-" + debitBusinessId.ToString("D")}, {"Order"}, {debitBusinessId}, NULL, NULL, {DateTime.UtcNow})
                 """);
@@ -86,7 +74,6 @@ public class MyTxnsEnrichmentTests : CollectionTestBase
         var deposit = page.Items.Single(t => t.Action == BalanceActions.DepositCredit && t.TxHash != null);
         deposit.TxHash.ShouldBe(txHash);
         deposit.DepositOrderId.ShouldBe(depositOrderId);
-        // 非 Guid 幂等键的充值行：无凭证可回填（不误连、不抛）——原断言空洞（挂在扣款行上）
         page.Items.Count(t => t.Action == BalanceActions.DepositCredit && t.TxHash == null).ShouldBe(1);
         deposit.BusinessType.ShouldBe(CollectionBusinessTypes.TopUp);
         deposit.BusinessId.ShouldBe(depositOrderId);
@@ -105,7 +92,6 @@ public class MyTxnsEnrichmentTests : CollectionTestBase
         (await admin.GetMemberTxnsAsync(Guid.NewGuid(), 0, 1, txnId: debitTxnId)).Items.ShouldBeEmpty();
         (await GetRequiredService<CollectionBalanceAppService>().GetMyTxnsAsync(0, 1, txnId: Guid.NewGuid())).Items.ShouldBeEmpty();
 
-        // 时间过滤：上界在未来 1 小时内 → 两行都在；下界推到 1 小时后 → 空
         var within = await UowAsync(async () =>
         {
             var service = GetRequiredService<CollectionBalanceAppService>();
@@ -119,13 +105,11 @@ public class MyTxnsEnrichmentTests : CollectionTestBase
         });
         future.TotalCount.ShouldBe(0);
 
-        // 边界等式契约：fromTime 含端点（>=）、toTime 不含端点（<）。
-        // 边界行放未来 1 小时——已有行都建在“现在”，fromTime 取过去时刻会把它们全部包含，无法隔离
         var boundary = DateTime.UtcNow.AddHours(1);
         await UowAsync(async () =>
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
-            await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            var dbContext = await GetCollectionDbAsync();
+            await dbContext.Database.ExecuteSqlAsync($"""
                 INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
                 VALUES ({Guid.NewGuid()}, {Me}, {(int)CollectionCurrency.Usdt}, {BalanceActions.DepositCredit}, {1m}, {1m}, {"boundary-" + Guid.NewGuid().ToString("N")[..8]}, {CollectionBusinessTypes.TopUp}, {Guid.NewGuid()}, NULL, NULL, {boundary})
                 """);
@@ -135,13 +119,13 @@ public class MyTxnsEnrichmentTests : CollectionTestBase
             var service = GetRequiredService<CollectionBalanceAppService>();
             return await service.GetMyTxnsAsync(0, 50, fromTime: boundary);
         });
-        atFrom.TotalCount.ShouldBe(1);   // >=：等于下界的行计入
+        atFrom.TotalCount.ShouldBe(1);
         var atTo = await UowAsync(async () =>
         {
             var service = GetRequiredService<CollectionBalanceAppService>();
             return await service.GetMyTxnsAsync(0, 50, toTime: boundary);
         });
-        atTo.TotalCount.ShouldBe(3);     // <：等于上界的行不计入
+        atTo.TotalCount.ShouldBe(3);
     }
 
     [Fact]
@@ -152,7 +136,7 @@ public class MyTxnsEnrichmentTests : CollectionTestBase
         var freezeId = Guid.NewGuid();
         await UowAsync(async () =>
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await AddRow(freezeId, Me, BalanceActions.WithdrawFreeze, CollectionBusinessTypes.Withdraw, withdrawalId);
             await AddRow(Guid.NewGuid(), Me, BalanceActions.WithdrawUnfreeze, CollectionBusinessTypes.Withdraw, withdrawalId);
             await AddRow(Guid.NewGuid(), otherUserId, BalanceActions.WithdrawFreeze, CollectionBusinessTypes.Withdraw, withdrawalId);
@@ -161,7 +145,7 @@ public class MyTxnsEnrichmentTests : CollectionTestBase
 
             async Task AddRow(Guid id, Guid userId, string action, string type, Guid businessId)
             {
-                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                await db.Database.ExecuteSqlAsync($"""
                     INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
                     VALUES ({id}, {userId}, {(int)CollectionCurrency.Usdt}, {action}, {1m}, {1m}, {id.ToString("D")}, {type}, {businessId}, NULL, NULL, {DateTime.UtcNow})
                     """);
@@ -177,20 +161,5 @@ public class MyTxnsEnrichmentTests : CollectionTestBase
             .Items.ShouldHaveSingleItem().Id.ShouldBe(freezeId);
         (await service.GetMemberTxnsAsync(otherUserId, 0, 20, txnId: freezeId, withdrawalId: withdrawalId)).Items.ShouldBeEmpty();
         (await service.GetMemberTxnsAsync(Me, 0, 20, withdrawalId: Guid.NewGuid())).Items.ShouldBeEmpty();
-    }
-
-    private async Task<T> UowAsync<T>(Func<Task<T>> action)
-    {
-        using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var result = await action();
-        await uow.CompleteAsync();
-        return result;
-    }
-
-    private async Task UowAsync(Func<Task> action)
-    {
-        using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        await action();
-        await uow.CompleteAsync();
     }
 }

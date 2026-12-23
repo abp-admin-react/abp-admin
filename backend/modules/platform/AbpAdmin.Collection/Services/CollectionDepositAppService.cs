@@ -4,19 +4,15 @@ using System.Threading.Tasks;
 using AbpAdmin.Collection.Chain;
 using AbpAdmin.Collection.Contracts;
 using AbpAdmin.Collection.Data;
-using AbpAdmin.Collection.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
-using Volo.Abp;
 using Volo.Abp.Application.Dtos;
 using Volo.Abp.Application.Services;
 using Volo.Abp.EntityFrameworkCore;
-using Volo.Abp.Timing;
 using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Services;
 
-/// <summary>我的充值地址（含充值是否开放与用户可读说明）。</summary>
 public class MyDepositAddressDto
 {
     public string Address { get; set; } = default!;
@@ -28,14 +24,12 @@ public class MyDepositAddressDto
     public int? EstimatedArrivalMinutes { get; set; }
 }
 
-/// <summary>我的进款单行（链上转入，含跳过类终态——用户页写明最低额口径）。</summary>
 public class MyDepositDto
 {
     public string TxHash { get; set; } = default!;
 
     public string Symbol { get; set; } = default!;
 
-    /// <summary>十进制字符串；PrecisionOverflow 时为 null。</summary>
     public string? Amount { get; set; }
 
     public string RawAmount { get; set; } = default!;
@@ -47,31 +41,24 @@ public class MyDepositDto
     public DateTime CreationTime { get; set; }
 }
 
-/// <summary>
-/// 用户侧充值接口（计划第 5.7 节）：地址派生与进款单查询只看 CurrentUser.Id；
-/// 这套表没有租户列，租户身份直接拒绝。管理端链上监控（按哈希查进款）随管理页排期。
-/// </summary>
+/// <summary>充值记录没有租户列。必须限制为宿主用户并按当前用户查询，否则会泄露其他用户的充值地址和进款记录。</summary>
 [Authorize]
 public class CollectionDepositAppService : ApplicationService
 {
     private readonly IDbContextProvider<CollectionDbContext> _dbContextProvider;
     private readonly DepositAddressManager _depositAddressManager;
-    private readonly IClock _clock;
 
     public CollectionDepositAppService(
         IDbContextProvider<CollectionDbContext> dbContextProvider,
-        DepositAddressManager depositAddressManager,
-        IClock clock)
+        DepositAddressManager depositAddressManager)
     {
         _dbContextProvider = dbContextProvider;
         _depositAddressManager = depositAddressManager;
-        _clock = clock;
     }
 
-    /// <summary>我的 BSC 充值地址（首次调用会派生；扫链未跑过一轮时按计划口径拒绝/说明未开放）。</summary>
     public virtual async Task<MyDepositAddressDto> GetMyDepositAddressAsync()
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var (address, enabled, notice, estimatedArrivalMinutes) =
             await _depositAddressManager.GetBscAddressForDepositAsync(CurrentUser.Id!.Value);
         return new MyDepositAddressDto
@@ -83,10 +70,9 @@ public class CollectionDepositAppService : ApplicationService
         };
     }
 
-    /// <summary>我的进款单（倒序分页；含各代币符号映射）。</summary>
     public virtual async Task<PagedResultDto<MyDepositDto>> GetMyDepositOrdersAsync(int skipCount, int maxResultCount)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var userId = CurrentUser.Id!.Value;
         if (maxResultCount <= 0 || maxResultCount > 100)
         {
@@ -119,13 +105,5 @@ public class CollectionDepositAppService : ApplicationService
                 BlockNumber = o.BlockNumber,
                 CreationTime = o.CreationTime,
             }).ToList());
-    }
-
-    private void AssertHost()
-    {
-        if (CurrentTenant.Id != null)
-        {
-            throw new BusinessException(CollectionErrorCodes.HostOnly);
-        }
     }
 }

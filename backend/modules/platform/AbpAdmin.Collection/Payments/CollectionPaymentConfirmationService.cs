@@ -25,7 +25,6 @@ public enum CollectionPaymentConfirmationOutcome
 public record CollectionPaymentConfirmationResult(
     CollectionPaymentConfirmationOutcome Outcome, CollectionDto? Collection = null);
 
-/// <summary>统一验证回调、主动查单和关单的实付结果，在同一事务内确认收款并记录事件。</summary>
 public class CollectionPaymentConfirmationService(
     IDbContextProvider<CollectionDbContext> dbContextProvider,
     IUnitOfWorkManager unitOfWorkManager,
@@ -70,9 +69,8 @@ public class CollectionPaymentConfirmationService(
                 return new(CollectionPaymentConfirmationOutcome.Conflict);
             }
 
-            // 两笔收款可能收到同一个外部交易号。先锁渠道交易身份，再锁业务单和收款行。
             var tradeKey = $"{(int)observation.Channel}:{observation.MerchantAccountId}:{observation.TradeNo}";
-            await db.Database.ExecuteSqlInterpolatedAsync(
+            await db.Database.ExecuteSqlAsync(
                 $"SELECT pg_advisory_xact_lock(hashtext('Collection:ChannelTrade'), hashtext({tradeKey}))",
                 cancellationToken);
             await CollectionPaymentIdentity.LockBusinessAsync(

@@ -3,10 +3,6 @@ using System.Threading;
 
 namespace AbpAdmin.Collection.Contracts;
 
-/// <summary>
-/// A server-side scope for one payment admitted by its caller before the payment
-/// can change the order or the channel. Background work must admit new payments separately.
-/// </summary>
 public sealed class CollectionPaymentAdmission : IDisposable
 {
     private static readonly AsyncLocal<CollectionPaymentAdmission?> Current = new();
@@ -60,7 +56,6 @@ public sealed class CollectionPaymentAdmission : IDisposable
 
     public void Dispose()
     {
-        // A copied execution context can outlive the request that created the scope.
         Interlocked.Exchange(ref _state, Disposed);
         if (Current.Value == this)
         {

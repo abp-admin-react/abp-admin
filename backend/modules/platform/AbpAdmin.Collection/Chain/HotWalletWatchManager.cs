@@ -23,14 +23,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>
-/// 热钱包逐笔监控（v2，只读不碰私钥）：
-/// 1) 入口经 VerifyDeployedCodeAsync 多节点/双次复核防 EIP-7702 委托：确认非空即自动触发 Withdraw.Halt，读数不一致仅告警；
-/// 2) RPC eth_getLogs 优先、Etherscan 回退，区间读不全缩半分窗，单块仍超上限时跳块留痕 + 告警；
-/// 3) 出站结合 ColWithdrawOrders 与 ColChainTxAttempts 对账（迟到哈希自动晋升 Matched，Self 自转按净额 0 处理）；
-/// 4) (safeHead, head] 未确认出站仅发实时预警（不自动拉响 Halt）；
-/// 5) 每 5 分钟在安全块按绑定热钱包地址执行余额 Checkpoint 对账，发现已确认异常出账或余额缺口告警（可选 AutoHaltOnAnomaly 自动熔断）。
-/// </summary>
 public class HotWalletWatchManager : DomainService
 {
     private const int PageSize = 100;
@@ -65,7 +57,6 @@ public class HotWalletWatchManager : DomainService
         _settingManager = serviceProvider?.GetService<ISettingManager>();
     }
 
-    /// <summary>一轮：热钱包未配置整轮跳过；先做 EIP-7702 防委托检测，再逐启用币扫描。</summary>
     public virtual async Task RunRoundAsync(
         ColNetwork network, IBscChainGateway gateway, int confirmations, CancellationToken ct)
     {
@@ -75,7 +66,6 @@ public class HotWalletWatchManager : DomainService
             return;
         }
 
-        // 防 EIP-7702 恶意委托：热钱包 EOA 经多节点/双次复核出现非空合法字节码立即触发 Halt 总闸并告警
         try
         {
             var (codeConfirmed, code, codeDisagreement) = await gateway.VerifyDeployedCodeAsync(walletAddress, ct);
@@ -136,7 +126,6 @@ public class HotWalletWatchManager : DomainService
         ColNetwork network, ColToken token, string walletAddress,
         IBscChainGateway gateway, long head, long safeHead, CancellationToken ct)
     {
-        // ① 游标读取（非事务）：首跑只落基线不回扫
         ColHotWalletWatchState? state;
         using (var uow = _unitOfWorkManager.Begin(requiresNew: true, isTransactional: false))
         {
@@ -154,7 +143,6 @@ public class HotWalletWatchManager : DomainService
             return;
         }
 
-        // 先对既往未解释异常单做迟到哈希自动晋升（Anomaly -> Matched）
         await ReconcileOpenAnomaliesAsync(token.Id, ct);
 
         var fromBlock = state.LastScannedBlock.HasValue ? state.LastScannedBlock.Value + 1 : safeHead;
@@ -211,13 +199,10 @@ public class HotWalletWatchManager : DomainService
 
         if (!ct.IsCancellationRequested)
         {
-            await RunBalanceCheckpointAsync(network, token, walletAddress, gateway, effectiveHead, ct);
+            await RunBalanceCheckpointAsync(token, walletAddress, gateway, effectiveHead, ct);
         }
     }
 
-    /// <summary>
-    /// 优先用 RPC 节点过滤 eth_getLogs 拉取转出/转入，节点不支持或截断时回退 Etherscan 分页。
-    /// </summary>
     private async Task<List<TokenTransferLog>?> ReadWindowLogsAsync(
         IBscChainGateway gateway, ColToken token, string walletAddress,
         long fromBlock, long toBlock, CancellationToken ct)
@@ -253,7 +238,6 @@ public class HotWalletWatchManager : DomainService
         {
             if (rpcTruncated)
             {
-                // RPC 节点本身可用、只是区间过宽且无可用 Etherscan 回退：交由外层缩半区间重试
                 return null;
             }
 
@@ -376,7 +360,7 @@ public class HotWalletWatchManager : DomainService
     }
 
     private async Task RunBalanceCheckpointAsync(
-        ColNetwork network, ColToken token, string walletAddress,
+        ColToken token, string walletAddress,
         IBscChainGateway gateway, long safeHead, CancellationToken ct)
     {
         try
@@ -507,7 +491,6 @@ public class HotWalletWatchManager : DomainService
         await uow.CompleteAsync();
     }
 
-    /// <summary>跳块留痕文案：一轮多块全量列出（运维据此评估监控缺口范围）。</summary>
     private static string? RenderSkipError(List<long> skippedBlocks)
     {
         if (skippedBlocks.Count == 0)

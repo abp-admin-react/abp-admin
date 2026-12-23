@@ -14,9 +14,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Balances;
 
-/// <summary>
-/// 当前态核对。同一个事务读钱包、流水重算和财务投影，只出差异，不补分录。
-/// </summary>
 public class WalletLedgerBaselineService : ITransientDependency
 {
     private readonly IDbContextProvider<CollectionDbContext> _dbContextProvider;

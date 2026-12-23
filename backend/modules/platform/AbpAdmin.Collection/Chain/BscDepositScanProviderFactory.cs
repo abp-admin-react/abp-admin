@@ -99,7 +99,6 @@ public sealed class BscDepositScanProviderFactory(BscDepositProviderClient clien
 internal sealed record DepositScanProvider(Guid Id, string Name, IBscDepositScanSource? Source, DepositScanProviderHealth Health,
     bool IsLegacy = false);
 
-/// <summary>Short process-local cooldown, shared across tokens without caching provider credentials.</summary>
 public sealed class DepositScanProviderHealth : ISingletonDependency
 {
     private readonly ConcurrentDictionary<Guid, (string Reason, DateTime RetryAt)> _failures = new();

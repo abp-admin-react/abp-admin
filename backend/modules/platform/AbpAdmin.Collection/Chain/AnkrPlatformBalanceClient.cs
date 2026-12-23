@@ -1,4 +1,3 @@
-using System;
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
@@ -10,7 +9,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>Reads account billing data from Ankr's Platform API.</summary>
 public sealed class AnkrPlatformBalanceClient(IHttpRemoteService http) : ITransientDependency
 {
     private const string BalanceEndpoint = "https://mainnet.multirpc.ankr.com/api/v1/auth/balance";
@@ -19,7 +17,6 @@ public sealed class AnkrPlatformBalanceClient(IHttpRemoteService http) : ITransi
         string platformAuthKey, string? group, CancellationToken cancellationToken)
         => (await TestAsync(platformAuthKey, group, cancellationToken)).Balance;
 
-    /// <summary>Returns the authentication outcome and balances from the same provider request.</summary>
     internal async Task<(string Status, (string Credits, string BalanceUsd)? Balance)> TestAsync(
         string platformAuthKey, string? group, CancellationToken cancellationToken)
     {

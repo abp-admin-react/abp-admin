@@ -5,7 +5,6 @@ using Volo.Abp.Domain.Entities;
 
 namespace AbpAdmin.Collection.Entities;
 
-/// <summary>用户可用余额调账申请，审核完成后留存原始申请与记账关联。</summary>
 public class ColBalanceAdjustment : BasicAggregateRoot<Guid>
 {
     protected ColBalanceAdjustment()
@@ -67,6 +66,5 @@ public class ColBalanceAdjustment : BasicAggregateRoot<Guid>
         }
     }
 
-    // PostgreSQL timestamps retain microseconds, so initial and replay responses share the same instant.
     private static DateTime DatabaseTimestamp(DateTime value) => value.AddTicks(-(value.Ticks % 10));
 }

@@ -5,7 +5,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Balances;
 using AbpAdmin.Collection.Contracts;
-using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Withdrawals;
 using AbpAdmin.Collection.Ledger;
@@ -16,19 +15,12 @@ using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Shouldly;
 using Volo.Abp;
-using Volo.Abp.EntityFrameworkCore;
-using Volo.Abp.Settings;
 using Volo.Abp.SettingManagement;
 using Volo.Abp.Uow;
 using Xunit;
 
 namespace AbpAdmin.Collection;
 
-/// <summary>
-/// 提现状态机与账本过账用例（提现 M2）：提交冻结/校验矩阵/当日额度（含并发竞争）/
-/// 撤单/审核/拒绝/失败退款的 CAS 迁移、两桶与账本 2201/2202/2241/6003 的全程一致性、
-/// 账本过账幂等重放。账本侧余额断言走 ILedgerIntegrationService.GetBalanceAsync。
-/// </summary>
 public class WithdrawManagerTests : CollectionTestBase
 {
     private static readonly Guid User1 = Guid.Parse("77777777-7777-7777-7777-777777777777");
@@ -42,7 +34,6 @@ public class WithdrawManagerTests : CollectionTestBase
 
     private async Task FundAsync(Guid userId, decimal amount, CollectionCurrency currency = CollectionCurrency.Usdt)
     {
-        // 生产口径：余额行入账 + 账本开账（上线回填路径 PostOpeningAsync）
         await Balances.CreditAsync(userId, currency, amount, $"dep-{Guid.NewGuid()}");
         await Poster.PostOpeningAsync(userId, currency, amount);
     }
@@ -73,15 +64,13 @@ public class WithdrawManagerTests : CollectionTestBase
             "0x1111111111111111111111111111111111111111", 100m);
 
         order.Status.ShouldBe(WithdrawStatus.Pending);
-        order.Fee.ShouldBe(0.4m);          // 100 × 0.004，8 位截断
+        order.Fee.ShouldBe(0.4m);
         order.ActualAmount.ShouldBe(99.6m);
         order.FeeRate.ShouldBe(0.004m);
 
-        // 两桶：可用 900 / 冻结 100
         (await BalanceOfAsync(User1)).ShouldBe(900m);
         (await FrozenOfAsync(User1)).ShouldBe(100m);
 
-        // 账本同事务：2201 = 900、2202 = 100（opening 1000 − freeze 100）
         (await UserAvailableAsync(User1)).ShouldBe(900m);
         (await UserFrozenAsync(User1)).ShouldBe(100m);
     }
@@ -89,7 +78,7 @@ public class WithdrawManagerTests : CollectionTestBase
     [Theory]
     [InlineData("not-an-address")]
     [InlineData("0x123")]
-    [InlineData("0x0000000000000000000000000000000000000000")] // 黑洞地址
+    [InlineData("0x0000000000000000000000000000000000000000")]
     public async Task Submit_Rejects_Invalid_Addresses(string address)
     {
         await FundAsync(User1, 1000m);
@@ -140,7 +129,6 @@ public class WithdrawManagerTests : CollectionTestBase
             () => Manager.SubmitAsync(User1, CollectionCurrency.Usdt, address, 100m));
         ex.Code.ShouldBe(CollectionErrorCodes.WithdrawDailyCountExceeded);
 
-        // 撤单释放额度；余额/账本回滚到冻结前
         await Manager.CancelAsync(User1, first.Id);
         (await BalanceOfAsync(User1)).ShouldBe(1000m);
         (await UserAvailableAsync(User1)).ShouldBe(1000m);
@@ -152,8 +140,6 @@ public class WithdrawManagerTests : CollectionTestBase
     [Fact]
     public async Task Concurrent_Cross_Currency_Submits_Do_Not_Pierce_Daily_Count()
     {
-        // 笔数按用户跨币种合并（线上按用户不按网络）；并发异币种提交曾可同时读到旧计数双双穿透——
-        // 现在提交锁住 USDT+USDC 两行余额再计数（Cursor 计划：对齐线上「先锁资金账户再数笔数」）
         await SetSettingAsync(AbpAdmin.Collection.Settings.CollectionSettings.Withdraw.MaxDailyCount, "1");
         await Balances.CreditAsync(User1, CollectionCurrency.Usdt, 1000m, $"dep-a-{Guid.NewGuid()}");
         await Poster.PostOpeningAsync(User1, CollectionCurrency.Usdt, 1000m);
@@ -166,7 +152,7 @@ public class WithdrawManagerTests : CollectionTestBase
         var ex = await Should.ThrowAsync<BusinessException>(() => tasks);
         ex.Code.ShouldBe(CollectionErrorCodes.WithdrawDailyCountExceeded);
 
-        (await CountOrdersAsync(User1)).ShouldBe(1); // 只有一笔立住，另一笔被笔数挡下
+        (await CountOrdersAsync(User1)).ShouldBe(1);
     }
 
     [Fact]
@@ -200,16 +186,13 @@ public class WithdrawManagerTests : CollectionTestBase
         stored.AuditUserId.ShouldBe(Admin);
         stored.AuditTime.ShouldNotBeNull();
 
-        // 两桶：可用 900 不动、冻结清零
         (await BalanceOfAsync(User1)).ShouldBe(900m);
         (await FrozenOfAsync(User1)).ShouldBe(0m);
 
-        // 账本：2202 清零、应付 +99.6、手续费收入 +0.4
         (await UserFrozenAsync(User1)).ShouldBe(0m);
         (await PlatformBalanceAsync(FinanceAccountCodes.AccountsPayable)).ShouldBe(99.6m);
         (await PlatformBalanceAsync(FinanceAccountCodes.WithdrawFeeIncome)).ShouldBe(0.4m);
 
-        // 双审拒绝（CAS）
         var second = await Should.ThrowAsync<BusinessException>(
             () => Manager.ApproveAsync(order.Id, Admin, null));
         second.Code.ShouldBe(CollectionErrorCodes.WithdrawInvalidStatus);
@@ -242,13 +225,11 @@ public class WithdrawManagerTests : CollectionTestBase
             "0x1111111111111111111111111111111111111111", 100m);
         await Manager.ApproveAsync(order.Id, Admin, null);
 
-        // 广播失败态（M3 worker 的迁移；测试用受跟踪实体直接置态）
         await ForceStatusAsync(order.Id, WithdrawStatus.BroadcastFailed, "广播失败");
 
         await Manager.RefundAfterApproveAsync(await GetOrderAsync(order.Id), Admin, "链上未付出，退款");
         (await GetOrderAsync(order.Id)).Status.ShouldBe(WithdrawStatus.Rejected);
 
-        // 净额 + 手续费全部退回可用；账本 2241/6003 清零
         (await BalanceOfAsync(User1)).ShouldBe(1000m);
         (await FrozenOfAsync(User1)).ShouldBe(0m);
         (await UserAvailableAsync(User1)).ShouldBe(1000m);
@@ -263,7 +244,6 @@ public class WithdrawManagerTests : CollectionTestBase
         var order = await Manager.SubmitAsync(User1, CollectionCurrency.Usdt,
             "0x1111111111111111111111111111111111111111", 100m);
 
-        // 同一事件重放：引擎按 (BizType, BizRefId, Phase) 返回原凭证
         var v1 = await Poster.PostFreezeAsync(order);
         var v2 = await Poster.PostFreezeAsync(order);
         v1.ShouldBe(v2);
@@ -278,10 +258,8 @@ public class WithdrawManagerTests : CollectionTestBase
             "0x1111111111111111111111111111111111111111", 100m);
         await Manager.ApproveAsync(order.Id, Admin, null);
 
-        // 打款完成（M3 worker 调；此处直接过账 payout 验证闭环）
         await Poster.PostPayoutAsync(await GetOrderAsync(order.Id), "0xabc");
 
-        // 终态：可用 900（100 已提走）、账本 2201 同步；链上资产 1000 - 99.6 = 900.4
         (await BalanceOfAsync(User1)).ShouldBe(900m);
         (await UserAvailableAsync(User1)).ShouldBe(900m);
         (await PlatformBalanceAsync(FinanceAccountCodes.OnChainAsset)).ShouldBe(900.4m);
@@ -295,8 +273,6 @@ public class WithdrawManagerTests : CollectionTestBase
         await FundAsync(User1, 1000m);
         var address = "0x1111111111111111111111111111111111111111";
 
-        // 单笔上限口径（线上 MaxDailyWithdraw 同语义）：本笔 > 150 拒绝；两笔各自 ≤ 150、
-        // 合计 > 150 仍可过——没有当日金额池（Cursor 计划核实修正：原加总口径作废）
         var ex = await Should.ThrowAsync<BusinessException>(
             () => Manager.SubmitAsync(User1, CollectionCurrency.Usdt, address, 150.5m));
         ex.Code.ShouldBe(CollectionErrorCodes.WithdrawDailyAmountExceeded);
@@ -313,7 +289,6 @@ public class WithdrawManagerTests : CollectionTestBase
         await FundAsync(User1, 10000m);
         var address = "0x1111111111111111111111111111111111111111";
 
-        // 空/0 = 不限：先把笔数放开以隔离金额断言（默认 MaxDailyCount=3 会先拦）
         await SetSettingAsync(AbpAdmin.Collection.Settings.CollectionSettings.Withdraw.MaxDailyCount, "99");
         var big = await Manager.SubmitAsync(User1, CollectionCurrency.Usdt, address, 5000m);
         big.Status.ShouldBe(WithdrawStatus.Pending);
@@ -327,8 +302,6 @@ public class WithdrawManagerTests : CollectionTestBase
     public async Task Submit_Amount_Truncated_To_8dp_Before_Limits()
     {
         await FundAsync(User1, 1000m);
-        // 18 位毛额先向零截 8 位（线上 RoundUsdt8）：100.123456789123 → 100.12345678，
-        // 手续费按截断后金额计（0.004 × 100.12345678 = 0.400493827…截 8 位 → 0.40049382）
         var order = await Manager.SubmitAsync(User1, CollectionCurrency.Usdt,
             "0x1111111111111111111111111111111111111111", 100.123456789123m);
         order.Amount.ShouldBe(100.12345678m);
@@ -348,11 +321,9 @@ public class WithdrawManagerTests : CollectionTestBase
 
         await Manager.ApproveAsync(order.Id, Admin, null);
         (await PlatformBalanceAsync(AbpAdmin.Ledger.Integration.Contracts.FinanceAccountCodes.WithdrawFeeIncome))
-            .ShouldBe(0m); // 无零额凭证，收入科目不动
+            .ShouldBe(0m);
         (await UserFrozenAsync(User1)).ShouldBe(0m);
     }
-
-    // ── 共用 ─────────────────────────────────────────────────────────────────────────────
 
     private async Task<ColWithdrawOrder> SubmitInNewScopeAsync(
         Guid userId, CollectionCurrency currency, decimal amount)
@@ -377,29 +348,20 @@ public class WithdrawManagerTests : CollectionTestBase
     private Task<decimal> PlatformBalanceAsync(string code) =>
         Ledger.GetBalanceAsync(new AccountRef(code, FinOwnerType.Platform, ""), "USDT");
 
-    private async Task<ColWithdrawOrder> GetOrderAsync(Guid id)
-    {
-        return await ReadAsync(async () =>
-        {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
-            return await dbContext.WithdrawOrders.AsNoTracking().FirstAsync(o => o.Id == id);
-        });
-    }
-
     private async Task<int> CountOrdersAsync(Guid userId)
     {
-        return await ReadAsync(async () =>
+        return await ReadInUnitOfWorkAsync(async () =>
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             return await dbContext.WithdrawOrders.AsNoTracking().CountAsync(o => o.UserId == userId);
         });
     }
 
     private async Task<decimal> BalanceOfAsync(Guid userId)
     {
-        return await ReadAsync(async () =>
+        return await ReadInUnitOfWorkAsync(async () =>
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             var row = await dbContext.Balances.AsNoTracking()
                 .FirstOrDefaultAsync(b => b.UserId == userId && b.Currency == CollectionCurrency.Usdt);
             return row?.Balance ?? 0m;
@@ -408,39 +370,24 @@ public class WithdrawManagerTests : CollectionTestBase
 
     private async Task<decimal> FrozenOfAsync(Guid userId)
     {
-        return await ReadAsync(async () =>
+        return await ReadInUnitOfWorkAsync(async () =>
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             var row = await dbContext.Balances.AsNoTracking()
                 .FirstOrDefaultAsync(b => b.UserId == userId && b.Currency == CollectionCurrency.Usdt);
             return row?.Frozen ?? 0m;
         });
     }
 
-    /// <summary>测试置态（绕过状态机；模拟 M3 worker 的迁移结果）。</summary>
     private async Task ForceStatusAsync(Guid orderId, WithdrawStatus status, string? failReason)
     {
         var uowManager = GetRequiredService<IUnitOfWorkManager>();
         using var uow = uowManager.Begin(requiresNew: true, isTransactional: true);
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var o = await dbContext.WithdrawOrders.FirstAsync(x => x.Id == orderId);
         o.Status = status;
         o.FailReason = failReason;
         await dbContext.SaveChangesAsync();
         await uow.CompleteAsync();
-    }
-
-    private async Task<T> ReadAsync<T>(Func<Task<T>> read)
-    {
-        var uowManager = GetRequiredService<IUnitOfWorkManager>();
-        if (uowManager.Current != null)
-        {
-            return await read();
-        }
-
-        using var uow = uowManager.Begin();
-        var result = await read();
-        await uow.CompleteAsync();
-        return result;
     }
 }

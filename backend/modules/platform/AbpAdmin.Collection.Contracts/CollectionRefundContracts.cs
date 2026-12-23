@@ -27,7 +27,6 @@ public class RequestCollectionRefundInput
 {
     public Guid CollectionId { get; set; }
 
-    /// <summary>调用方为一次退款生成的幂等键。重试时沿用原键。</summary>
     public Guid RequestId { get; set; }
 
     [Required, StringLength(64)]
@@ -37,7 +36,6 @@ public class RequestCollectionRefundInput
     public CollectionCurrency Currency { get; set; }
 }
 
-/// <summary>渠道验签或可信查单后归一化的退款事实。</summary>
 public record CollectionRefundConfirmationInput(
     CollectionChannel Channel,
     string MerchantAccountId,

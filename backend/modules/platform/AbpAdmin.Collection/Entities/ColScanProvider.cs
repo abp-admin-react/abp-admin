@@ -4,7 +4,6 @@ using Volo.Abp.Domain.Entities;
 
 namespace AbpAdmin.Collection.Entities;
 
-/// <summary>One credential in the ordered deposit scanner list.</summary>
 public class ColScanProvider : BasicAggregateRoot<Guid>
 {
     public ColScanProvider(Guid id) : base(id)

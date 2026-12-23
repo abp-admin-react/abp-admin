@@ -4,20 +4,17 @@ using System.Linq;
 using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
-using AbpAdmin.Collection.Balances;
 using AbpAdmin.Collection.Chain;
 using AbpAdmin.Collection.Ledger;
 using AbpAdmin.Collection.Contracts;
 using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
-using AbpAdmin.Collection.Jobs;
 using AbpAdmin.Collection.Services;
 using AbpAdmin.Collection.Settings;
 using AbpAdmin.Ledger.Data;
 using AbpAdmin.Ledger.Integration.Contracts;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 using Shouldly;
 using Volo.Abp;
 using Volo.Abp.EntityFrameworkCore;
@@ -26,29 +23,19 @@ using Xunit;
 
 namespace AbpAdmin.Collection;
 
-/// <summary>
-/// 链上验收清单（计划第 8 节 M5 行，假网关驱动真 PG 状态机）：
-/// 扫链未开不发新地址、低额和超精度都留下可查进款单、截断响应不推进游标、
-/// 一种币失败不挡另一种、未归集不加余额、深度不够不重签、同址两币不同时广播、
-/// 同址同币合并归集、失败可再试、确认后余额和充值订单出现、重启（重跑）不重复入账。
-/// 并发派生不撞索引在 <see cref="DepositAddressDerivationTests"/>。
-/// </summary>
 public class ChainAcceptanceTests : CollectionTestBase, IDisposable
 {
     private static readonly Guid User1 = Guid.Parse("66666666-6666-6666-6666-666666666666");
 
-    /// <summary>资金路径用例各自独立用户：共享 PG 库会跨用例串台。</summary>
     private static Guid NewUser() => Guid.NewGuid();
     private static readonly Guid User2 = Guid.Parse("69696969-6969-6969-6969-696969696969");
 
-    /// <summary>每用例唯一地址：用例共享同一 PG 库，固定地址会跨用例串行。</summary>
     private static string WatchAddress => "0x" + Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N")[..8];
 
-    /// <summary>落库设置网络充值费率/自动归集额度（RunTokenRound 会重读网络行，内存改动无效）。</summary>
     private async Task SetNetworkDepositPolicyAsync(Guid networkId, decimal feeRate, decimal autoMax)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         await dbContext.Networks.Where(n => n.Id == networkId)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(n => n.DepositFeeRate, feeRate)
@@ -59,7 +46,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
     private async Task<(ColNetwork Network, ColToken Usdt, ColToken Usdc)> SeedChainAsync(bool scanRan = false)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var encryptor = GetRequiredService<Volo.Abp.Security.Encryption.IStringEncryptionService>();
         var mnemonicCipher = HdKeyService.Protect(
             "test test test test test test test test test test test test", "test-master-key", encryptor);
@@ -68,7 +55,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
             Name = "BSC-TEST-" + Guid.NewGuid().ToString("N")[..8],
             ChainId = 97,
             NodeLogResultCap = 100,
-            AutoCreditMaxAmount = 5000m, // 大额放行门默认（与生产种子同值；0=全拦哨兵）
+            AutoCreditMaxAmount = 5000m,
             RpcCipher = "x",
             MnemonicCipher = mnemonicCipher,
             CreationTime = TestClock.Now,
@@ -115,7 +102,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
 
     private DepositScanManager NewScanManager()
     {
-        // DI 解析（DomainService 约定注册）；网关按轮传入（假实现替换）
         return GetRequiredService<DepositScanManager>();
     }
 
@@ -132,9 +118,9 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var gateway = new FakeChainGateway(head: 500);
         gateway.Logs["0xusdt"] = new List<TokenTransferLog>
         {
-            new("0xlow", 0, "0xfrom", watched, "5000000000000000000" /* 5 < 10 */, 130),
-            new("0xbig", 1, "0xfrom", watched, new string('9', 30) /* 30 位 > 28 */, 130),
-            new("0xok", 2, "0xfrom", watched, "15000000000000000000" /* 15 达标 */, 130),
+            new("0xlow", 0, "0xfrom", watched, "5000000000000000000", 130),
+            new("0xbig", 1, "0xfrom", watched, new string('9', 30), 130),
+            new("0xok", 2, "0xfrom", watched, "15000000000000000000", 130),
         };
 
                     await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
@@ -143,13 +129,12 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
                 TimeSpan.FromMinutes(10), 0.9m, CancellationToken.None);
 
         var orders = await ReadOrdersAsync(usdt.Id);
-        orders.Count.ShouldBe(3); // 三笔都留下可查进款单
+        orders.Count.ShouldBe(3);
         orders.Single(o => o.TxHash == "0xlow").Status.ShouldBe(DepositOrderStatus.SkippedBelowMinDeposit);
         var overflow = orders.Single(o => o.TxHash == "0xbig");
         overflow.Status.ShouldBe(DepositOrderStatus.PrecisionOverflow);
         overflow.Amount.ShouldBeNull();
         overflow.RawAmount.ShouldBe(new string('9', 30));
-        // 同轮确认推进：块龄远超确认数 → 直接 Confirmed 并并入（新建）Queued 归集任务
         var ok = orders.Single(o => o.TxHash == "0xok");
         ok.Status.ShouldBe(DepositOrderStatus.Confirmed);
         ok.SweepTaskId.ShouldNotBeNull();
@@ -161,7 +146,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var watched = WatchAddress;
         var (network, usdt, _) = await SeedChainAsync(scanRan: true);
         var gateway = new FakeChainGateway(head: 500);
-        gateway.TruncateThreshold = 0; // 连空响应都判未读完（极端截断）：整段缩到 1 块走按地址兜底
+        gateway.TruncateThreshold = 0;
         gateway.Logs["0xusdt"] = Enumerable.Range(0, 12)
             .Select(i => new TokenTransferLog($"0xt{i}", i, "0xfrom", watched, "1", 130)).ToList();
 
@@ -170,8 +155,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
             network, usdt, gateway, 12, blockRange: 50, scanBehindBlocks: 2000,
             TimeSpan.FromMinutes(10), 0.9m, CancellationToken.None);
 
-        // 缩到 1 块仍读不完 → 按地址分批兜底（该块算读完）：游标只前进到兜底块末端（101），
-        // 绝不越过未读区间；130 上的进款单留给下一轮从 102 继续
         var current = await ReadTokenAsync(usdt.Id);
         current.LastScannedBlock.ShouldBe(101L);
         (await ReadOrdersAsync(usdt.Id)).Count.ShouldBe(0);
@@ -183,7 +166,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var watched = WatchAddress;
         var (network, usdt, usdc) = await SeedChainAsync(scanRan: true);
         var gateway = new FakeChainGateway(head: 500);
-        gateway.ThrowOnContract = "0xusdt"; // USDT 通道抛异常
+        gateway.ThrowOnContract = "0xusdt";
         gateway.Logs["0xusdc"] = new List<TokenTransferLog>();
 
         var scanManager = NewScanManager();
@@ -197,12 +180,11 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
             }
             catch (ChainRpcException)
             {
-                // worker 逐币捕获：USDT 失败不挡 USDC
             }
         }
 
-        (await ReadTokenAsync(usdc.Id)).LastScannedBlock.ShouldNotBeNull(); // USDC 游标前进
-        (await ReadTokenAsync(usdt.Id)).LastScannedBlock.ShouldBe(100L);   // USDT 游标不动
+        (await ReadTokenAsync(usdc.Id)).LastScannedBlock.ShouldNotBeNull();
+        (await ReadTokenAsync(usdt.Id)).LastScannedBlock.ShouldBe(100L);
     }
 
     [Fact]
@@ -213,7 +195,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var (network, usdt, _) = await SeedChainAsync(scanRan: true);
         var manager = NewSweepManager();
 
-        // 金库未配置时，新进款即使达到确认数也不会广播或入账。
         usdt.VaultAddress = null;
         var orderId = await SeedOrderAsync(network.Id, usdt, watched, 20m, userId: unUser);
 
@@ -228,7 +209,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
             .Where(b => b.UserId == unUser).ToListAsync();
         balances.ShouldBeEmpty();
         var order = await ReadOrderAsync(orderId);
-        order.Status.ShouldBe(DepositOrderStatus.Confirmed); // 停在待归集
+        order.Status.ShouldBe(DepositOrderStatus.Confirmed);
         order.SweepTaskId.ShouldNotBeNull();
     }
 
@@ -242,7 +223,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var gateway = new FakeChainGateway(head: 500);
         gateway.SeedTokenBalance(usdt, watched, 20m);
         gateway.SeedTokenBalance(usdc, watched, 30m);
-        gateway.HasReceipt = true; // 广播即有回执（深度不够先不确认）
+        gateway.HasReceipt = true;
 
         var addressId = await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
         await SeedOrderAsync(network.Id, usdt, watched, 20m, addressId);
@@ -261,8 +242,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         await manager2.RunTokenRoundAsync(network, usdc, gateway, 12, null, 0.005m,
             TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(120), 0.02m, CancellationToken.None);
 
-        // USDT 先占（Fueling/Sweeping）；USDC 的任务必须仍停在 Queued（地址级互斥）。
-        // 库跨用例共享：按本网络过滤再数
         var tasks = (await DbAsync()).SweepTasks.Where(t => t.NetworkId == network.Id).ToList();
         tasks.Count.ShouldBe(2);
         tasks.Single(t => t.TokenId == usdt.Id).Status.ShouldNotBe(SweepTaskStatus.Queued);
@@ -281,15 +260,14 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         await SeedOrderAsync(network.Id, usdt, watched, 20m, addressId);
         await SeedOrderAsync(network.Id, usdt, watched, 30m, addressId);
 
-        // 两轮确认推进：第二笔并入同一 Queued 任务（扫链侧合并逻辑）
         await NewScanManager().RunTokenRoundAsync(network, usdt, gateway, 0, 50, 2000,
             TimeSpan.FromMinutes(10), 0.9m, CancellationToken.None);
         await NewScanManager().RunTokenRoundAsync(network, usdt, gateway, 0, 50, 2000,
             TimeSpan.FromMinutes(10), 0.9m, CancellationToken.None);
 
         var tasks = (await DbAsync()).SweepTasks.Where(t => t.TokenId == usdt.Id).ToList();
-        tasks.Count.ShouldBe(1); // 合并成一笔归集
-        tasks.Single().Amount.ShouldBe(0m); // 激活时按链接单求和
+        tasks.Count.ShouldBe(1);
+        tasks.Single().Amount.ShouldBe(0m);
     }
 
     [Fact]
@@ -308,14 +286,12 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         gateway.SeedTokenBalance(usdt, watched, 50m);
 
         var addressId = await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
-        // 直接种 Confirmed 单（绕过多轮次序依赖，只测激活→上限截取→确认入账的金额正确性）
         var orderIdA = await SeedOrderAsync(network.Id, usdt, watched, 20m, addressId, status: DepositOrderStatus.Confirmed, userId: tailUser);
         var orderIdB = await SeedOrderAsync(network.Id, usdt, watched, 30m, addressId, status: DepositOrderStatus.Confirmed, userId: tailUser);
-        // Queued 任务 + 链接两笔 Confirmed 单（模拟扫链确认推进后的状态）
         var taskId = Guid.NewGuid();
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             await dbContext.SweepTasks.AddAsync(new ColSweepTask(taskId)
             {
                 NetworkId = network.Id, TokenId = usdt.Id, UserId = tailUser, AddressId = addressId,
@@ -331,7 +307,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
             await uow.CompleteAsync();
         }
 
-        // 激活（上限 25 截取 A）→ 广播 → 确认入账 A；尾巴 B 解链
         var manager = NewSweepManager();
         for (var rd = 0; rd < 6; rd++)
             await manager.RunTokenRoundAsync(network, usdt, gateway, 12, 25m, 0.005m,
@@ -340,7 +315,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var db = await DbAsync();
         var a = await ReadOrderAsync(orderIdA);
         var b = await ReadOrderAsync(orderIdB);
-        // 上限截取：只有 A（20）被广播+入账，B（30）不会提前入账。
         a.Status.ShouldBe(DepositOrderStatus.Swept);
         b.Status.ShouldBe(DepositOrderStatus.Confirmed);
         b.SweepTaskId.ShouldBeNull();
@@ -397,10 +371,9 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
 
         var addressId = await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
         var orderId = await SeedOrderAsync(network.Id, usdt, watched, 20m, addressId, userId: healUser);
-        // 模拟崩溃窗口：任务已 Fueling（claim 已提交）但链接单仍是 Confirmed（翻状态丢失）
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             var taskId = Guid.NewGuid();
             await dbContext.SweepTasks.AddAsync(new ColSweepTask(taskId)
             {
@@ -423,7 +396,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
             await manager.RunTokenRoundAsync(network, usdt, gateway, 12, null, 0.005m,
                 TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(120), 0.02m, CancellationToken.None);
 
-        // 自愈：崩溃窗口的单被重新驱动并入账（而不是零链接拒广播/永久搁浅）
         var db = await DbAsync();
         (await db.Balances.SingleAsync(b => b.UserId == healUser)).Balance.ShouldBe(20m);
         (await ReadOrderAsync(orderId)).Status.ShouldBe(DepositOrderStatus.Swept);
@@ -438,10 +410,9 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var gateway = new FakeChainGateway(head: 500);
 
         var addressId = await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
-        // 直造一个 Sweeping 任务但链接单全部丢失（SweepTaskId 指向它，状态 Confirmed 不存在）
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             await dbContext.SweepTasks.AddAsync(new ColSweepTask(Guid.NewGuid())
             {
                 NetworkId = network.Id, TokenId = usdt.Id, UserId = User1, AddressId = addressId,
@@ -461,13 +432,12 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         task.Retryable.ShouldBeFalse();
         task.FailReason.ShouldNotBeNull();
         task.FailReason.ShouldContain("拒绝广播");
-        gateway.BroadcastCount.ShouldBe(0); // 拒绝盲目归集：不广播真金
+        gateway.BroadcastCount.ShouldBe(0);
     }
 
     [Fact]
     public async Task First_Open_Seeds_Cursor_Even_With_Watched_Addresses()
     {
-        // scanRan: false + 已有看管地址：首轮游标必须落位（原 H 级死分支回归钉子）
         var watched = WatchAddress;
         var (network, usdt, _) = await SeedChainAsync(scanRan: false);
         var gateway = new FakeChainGateway(head: 500);
@@ -481,8 +451,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
             TimeSpan.FromMinutes(10), 0.9m, CancellationToken.None);
 
         var token = await ReadTokenAsync(usdt.Id);
-        token.LastScannedBlock.ShouldBe(488L); // head 500 - 确认数 12
-        // 首轮窗口为空：历史转入按计划口径不补扫
+        token.LastScannedBlock.ShouldBe(488L);
         (await ReadOrdersAsync(usdt.Id)).Count.ShouldBe(0);
     }
 
@@ -495,10 +464,10 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var token = currency == CollectionCurrency.Usdt ? usdt : usdc;
         token.Symbol = token.Symbol.ToLowerInvariant();
         token.VaultAddress = "0x" + new string('a', 40);
-        var gateway = new FakeChainGateway(head: 500); // balanceOf 固定 0：用户有余额 → 缺口留痕
+        var gateway = new FakeChainGateway(head: 500);
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             await dbContext.Balances.AddAsync(new ColBalance(Guid.NewGuid())
             {
                 UserId = User2, Currency = currency, Balance = 16m, Frozen = 4m,
@@ -512,7 +481,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             var row = await dbContext.VaultChecks.AsNoTracking().SingleAsync(v => v.TokenId == token.Id);
             row.VaultBalance.ShouldBe(0m);
             row.UserTotal.ShouldBe(20m);
@@ -556,7 +525,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var gateway = new FakeChainGateway(500) { SimulatedSweepSender = sender };
         await ActivateAsync(network, token, gateway, orderId);
         gateway.HasReceipt = true;
-        gateway.ReceiptConfirmationsMet = true; // 链上归集在区块 400，毛额 20。
+        gateway.ReceiptConfirmationsMet = true;
         gateway.Head = settleAfterBalanceRead ? 400 : 500;
         var reference = gateway.Head - ChainDefaults.Confirmations;
         Task SettleAsync() => NewSweepManager().RunTokenRoundAsync(network, token, gateway, 12, null, 0.005m,
@@ -641,7 +610,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
             TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(120), 0.02m, CancellationToken.None);
         (await ReadOrderTaskAsync(token.Id)).Status.ShouldBe(SweepTaskStatus.Swept);
 
-        // 本地已提交区块 400 的入账，但核对节点只能证明块深 5 或已回退到 380。
         gateway.Head = 399;
         gateway.ReadVaultAtBlock = _ => { gateway.Head = finalHead; return Task.FromResult("0"); };
         var audit = GetRequiredService<VaultAuditManager>();
@@ -652,7 +620,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         uncertain.Difference.ShouldBe(-20m);
         uncertain.ReconciledDifference.ShouldBeNull();
 
-        // 现在核对新地址，旧金库的到账即使凭证齐全也不能冲销新地址的缺口。
         token.VaultAddress = WatchAddress;
         gateway.ReadVaultAtBlock = _ => { gateway.Head = 500; return Task.FromResult("0"); };
         gateway.Head = 399;
@@ -664,7 +631,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         rotated.ReconciliationStatus.ShouldBe(VaultReconciliationStatus.Shortfall);
         Fakes.FakeChainPushNotifier.Instance.VaultChecks.Last().ReferenceVaultAddress.ShouldBe(token.VaultAddress);
 
-        // 旧批次缺少块高时可凭真实回执重建；连哈希也丢失时保留原始差额待核实。
         token.VaultAddress = oldVault;
         gateway.Head = 399;
         await db.SweepTasks.Where(t => t.Id == task).ExecuteUpdateAsync(s => s.SetProperty(t => t.TxBlockNumber, (long?)null));
@@ -731,7 +697,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         const decimal max = 9_999_999_999.999999999999999999m;
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             for (var i = 0; i < 5; i++)
             {
                 db.Balances.Add(new ColBalance(Guid.NewGuid())
@@ -757,7 +723,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var gateway = new FakeChainGateway(head: 500)
         {
             HasReceipt = true,
-            ReceiptStatusOverride = 0, // 链上 revert（代币暂停/黑名单族）
+            ReceiptStatusOverride = 0,
         };
 
         var addressId = await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
@@ -774,12 +740,12 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
 
         var task = (await DbAsync()).SweepTasks.Single(t => t.TokenId == usdt.Id);
         task.Status.ShouldBe(SweepTaskStatus.Failed);
-        task.Retryable.ShouldBeFalse(); // 仅人工
+        task.Retryable.ShouldBeFalse();
         task.TxHash.ShouldBeNull();
         task.NonceUsed.ShouldBeNull();
         var order = await ReadOrderAsync(orderId);
-        order.Status.ShouldBe(DepositOrderStatus.Sweeping); // 单不动，等人工
-        (await DbAsync()).Balances.Count(b => b.UserId == rvUser).ShouldBe(0); // 不入账
+        order.Status.ShouldBe(DepositOrderStatus.Sweeping);
+        (await DbAsync()).Balances.Count(b => b.UserId == rvUser).ShouldBe(0);
     }
 
     [Fact]
@@ -792,12 +758,11 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
 
         var addressId = await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
         var orderId = await SeedOrderAsync(network.Id, usdt, watched, 20m, addressId);
-        await ActivateAsync(network, usdt, gateway, orderId); // 广播 fake-1（nonce 0）
+        await ActivateAsync(network, usdt, gateway, orderId);
 
-        // 宽限已过且无回执：重签复用已保存的 nonce。
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             await dbContext.SweepTasks
                 .Where(t => t.TokenId == usdt.Id)
                 .ExecuteUpdateAsync(s => s
@@ -815,7 +780,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         retried.TxHash.ShouldNotBeNull();
         retried.TxHash.ShouldNotBe("0xfake-1");
         gateway.Broadcasts.Count.ShouldBe(2);
-        gateway.Broadcasts[0].Nonce.ShouldBe(gateway.Broadcasts[1].Nonce); // 同 nonce 替换，绝不开新 nonce
+        gateway.Broadcasts[0].Nonce.ShouldBe(gateway.Broadcasts[1].Nonce);
         retried.NonceUsed.ShouldBe(gateway.Broadcasts[1].Nonce);
     }
 
@@ -843,7 +808,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.SweepTasks.Where(t => t.Id == original.Id)
                 .ExecuteUpdateAsync(s => s.SetProperty(t => t.BroadcastAt, TestClock.Now.AddMinutes(-40)));
             await uow.CompleteAsync();
@@ -958,7 +923,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.SweepTasks.Where(t => t.TokenId == token.Id)
                 .ExecuteUpdateAsync(s => s.SetProperty(t => t.BroadcastAt, broadcastAt));
             await uow.CompleteAsync();
@@ -1033,7 +998,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         async Task<int> CountQueuedAsync()
         {
             using var read = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             var count = await db.SweepTasks.CountAsync(t => t.TokenId == token.Id && t.Status == SweepTaskStatus.Queued);
             await read.CompleteAsync();
             return count;
@@ -1126,7 +1091,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         if (legacyNonceOnly)
         {
             using var edit = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.SweepTasks.Where(row => row.Id == attempt.Id).ExecuteUpdateAsync(setters => setters
                 .SetProperty(row => row.GasTxHash, (string?)null)
                 .SetProperty(row => row.GasSignedTransaction, (string?)null));
@@ -1175,7 +1140,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         gateway.AfterBroadcast = async (to, data, nonce) =>
         {
             using var read = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             var saved = await db.SweepTasks.AsNoTracking().SingleAsync(t => t.TokenId == token.Id);
             await read.CompleteAsync();
             broadcast = (to, data, nonce, saved);
@@ -1218,7 +1183,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         (await ReadOrderAsync(orderId)).Status.ShouldBe(DepositOrderStatus.Swept);
 
         using var check = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var collection = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var collection = await GetCollectionDbAsync();
         var ledger = await GetRequiredService<IDbContextProvider<LedgerDbContext>>().GetDbContextAsync();
         var depositKey = BalanceIdempotencyKeys.ForDepositOrder(orderId);
         (await collection.Balances.SingleAsync(row => row.UserId == user)).Balance.ShouldBe(20m);
@@ -1259,12 +1224,12 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         Task RunRestartedRoundAsync() => restarted.RunTokenRoundAsync(network, token, gateway,
             12, null, 0.005m, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(120),
             0.02m, CancellationToken.None);
-        await RunRestartedRoundAsync(); // 池中无回执，宽限内不发第二次。
+        await RunRestartedRoundAsync();
         gateway.Broadcasts.ShouldBeEmpty();
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.SweepTasks.Where(row => row.Id == interrupted.Id)
                 .ExecuteUpdateAsync(update => update.SetProperty(row => row.BroadcastAt, TestClock.Now.AddMinutes(-40)));
             await uow.CompleteAsync();
@@ -1298,7 +1263,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         async Task AssertCreditAsync(bool expected)
         {
             using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-            var collection = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var collection = await GetCollectionDbAsync();
             var ledger = await GetRequiredService<IDbContextProvider<LedgerDbContext>>().GetDbContextAsync();
             var balances = await collection.Balances.Where(row => row.UserId == user).ToListAsync();
             if (expected)
@@ -1356,7 +1321,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         usdt.VaultAddress = "0xvault";
         var gateway = new FakeChainGateway(head: 500);
         gateway.HasReceipt = true;
-        gateway.ReceiptConfirmationsMet = false; // 回执在块里但确认数不够
+        gateway.ReceiptConfirmationsMet = false;
 
         var addressId = await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
         var orderId = await SeedOrderAsync(network.Id, usdt, watched, 20m, addressId);
@@ -1370,11 +1335,10 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var hashAfterFirst = task.TxHash;
         hashAfterFirst.ShouldNotBeNull();
         task.Status.ShouldBe(SweepTaskStatus.Sweeping);
-        task.TxBlockNumber.ShouldBe(495L); // 回执块号留痕
+        task.TxBlockNumber.ShouldBe(495L);
         var linkedOrder = await ReadOrderAsync(orderId);
-        linkedOrder.Status.ShouldBe(DepositOrderStatus.Sweeping); // 单保持广播中，不入账
+        linkedOrder.Status.ShouldBe(DepositOrderStatus.Sweeping);
 
-        // 再跑：不重签、不换哈希（深度不够不重签）
         await manager.RunTokenRoundAsync(network, usdt, gateway, 12, null, 0.005m,
             TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(120), 0.02m, CancellationToken.None);
         (await DbAsync()).SweepTasks.Single(t => t.TokenId == usdt.Id).TxHash.ShouldBe(hashAfterFirst);
@@ -1391,13 +1355,11 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
 
         var addressId = await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
         var orderId = await SeedOrderAsync(network.Id, usdt, watched, 20m, addressId);
-        await ActivateAsync(network, usdt, gateway, orderId); // 广播 fake-1，回执未达（等确认）
+        await ActivateAsync(network, usdt, gateway, orderId);
 
-        // 人为置 Failed（可再试，冷却已过），同时把广播时间拨回宽限之前——
-        // 重签前提是「宽限后节点仍不认这笔哈希」，冷却与宽限在本用例同时满足
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             await dbContext.SweepTasks
                 .Where(t => t.TokenId == usdt.Id)
                 .ExecuteUpdateAsync(s => s
@@ -1409,7 +1371,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         }
 
         var manager = NewSweepManager();
-        // 重试轮：超宽限后同 nonce 替换，收到新哈希才覆盖旧哈希。
         await manager.RunTokenRoundAsync(network, usdt, gateway, 12, null, 0.005m,
             TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(120), 0.02m, CancellationToken.None);
 
@@ -1423,7 +1384,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
     private async Task<ColSweepTask> ReadOrderTaskAsync(Guid tokenId)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var result = await dbContext.SweepTasks.AsNoTracking().SingleAsync(t => t.TokenId == tokenId);
         await uow.CompleteAsync();
         return result;
@@ -1432,7 +1393,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
     private async Task AssertSweepCreditAsync(Guid userId, Guid orderId, bool expected)
     {
         using var read = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var collection = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var collection = await GetCollectionDbAsync();
         var ledger = await GetRequiredService<IDbContextProvider<LedgerDbContext>>().GetDbContextAsync();
         var depositKey = BalanceIdempotencyKeys.ForDepositOrder(orderId);
         var balance = await collection.Balances.SingleOrDefaultAsync(row => row.UserId == userId);
@@ -1454,7 +1415,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
     private async Task SeedSweepBacklogAsync(ColToken token, int count, DateTime createdAt, bool withBroadcast = false)
     {
         using var seed = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         for (var index = 0; index < count; index++)
         {
             var address = new ColDepositAddress(TestGuid.Next())
@@ -1504,7 +1465,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         await ActivateAsync(network, usdt, gateway, orderId);
 
         var manager = NewSweepManager();
-        // 广播轮 + 确认轮（广播与回执核对分轮，与生产轮次一致）
         await manager.RunTokenRoundAsync(network, usdt, gateway, 12, null, 0.005m,
             TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(120), 0.02m, CancellationToken.None);
         await manager.RunTokenRoundAsync(network, usdt, gateway, 12, null, 0.005m,
@@ -1515,8 +1475,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var order = await dbContext.DepositOrders.SingleAsync(o => o.Id == orderId);
         order.Status.ShouldBe(DepositOrderStatus.Swept);
 
-        // 账本闭环（提现 M2 起归集确认同事务过账 deposit/pay 借 1001 / 贷 2201）：
-        // 用户可用科目投影 == 余额行，链上资产科目 == 入账金额——两侧账本数值必须咬合
         var ledger = GetRequiredService<AbpAdmin.Ledger.Integration.Contracts.ILedgerIntegrationService>();
         (await ledger.GetBalanceAsync(new AbpAdmin.Ledger.Integration.Contracts.AccountRef(
             AbpAdmin.Ledger.Integration.Contracts.FinanceAccountCodes.UserAvailable,
@@ -1525,7 +1483,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
             AbpAdmin.Ledger.Integration.Contracts.FinanceAccountCodes.OnChainAsset,
             AbpAdmin.Ledger.Integration.Contracts.FinOwnerType.Platform, ""), "USDT")).ShouldBe(20m);
 
-        // 重启（重跑）不重复入账也不过账：任务已 Swept，再来一轮两侧账本都不动
         await manager.RunTokenRoundAsync(network, usdt, gateway, 12, null, 0.005m,
             TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(120), 0.02m, CancellationToken.None);
         var after = await DbAsync();
@@ -1545,7 +1502,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var watched = WatchAddress;
         var (network, usdt, _) = await SeedChainAsync(scanRan: true);
         usdt.VaultAddress = "0xvault";
-        await SetNetworkDepositPolicyAsync(network.Id, feeRate: 0.001m, autoMax: 5000m); // 千一充值手续费
+        await SetNetworkDepositPolicyAsync(network.Id, feeRate: 0.001m, autoMax: 5000m);
         var gateway = new FakeChainGateway(head: 500);
         gateway.HasReceipt = true;
         gateway.SimulatedSweepSender = watched;
@@ -1553,10 +1510,9 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
 
         var addressId = await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
         var orderId = await SeedOrderAsync(network.Id, usdt, watched, 20m, addressId, userId: scUser);
-        // 手工建单不走建单快照路径——补写快照列（快照属于扫描建单路径，此处模拟其产物）
         using (var suow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var sdb = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var sdb = await GetCollectionDbAsync();
             await sdb.DepositOrders.Where(o => o.Id == orderId).ExecuteUpdateAsync(x => x
                 .SetProperty(o => o.FeeRateSnapshot, 0.001m)
                 .SetProperty(o => o.Fee, 0.02m)
@@ -1564,7 +1520,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
             await suow.CompleteAsync();
         }
 
-        // 先走扫描确认挂队（SweepManager 不推确认），再归集两轮（广播 + 回执确认入账）+ 一轮重放
         await ActivateAsync(network, usdt, gateway, orderId);
         var manager = NewSweepManager();
         for (var i = 0; i < 3; i++)
@@ -1577,10 +1532,8 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var order = await dbContext.DepositOrders.AsNoTracking().SingleAsync(o => o.Id == orderId);
         order.Status.ShouldBe(DepositOrderStatus.Swept);
 
-        // 余额 = 净额 19.98（毛 20 − fee 0.02）；流水与 Eto 同净额
         (await dbContext.Balances.SingleAsync(b => b.UserId == scUser)).Balance.ShouldBe(19.98m);
 
-        // 账本：deposit/pay 净额（借 1001 / 贷 2201 = 19.98）+ deposit/fee（借 2201 / 贷 6003 = 0.02）
         var ledger = GetRequiredService<AbpAdmin.Ledger.Integration.Contracts.ILedgerIntegrationService>();
         (await ledger.GetBalanceAsync(new AbpAdmin.Ledger.Integration.Contracts.AccountRef(
             AbpAdmin.Ledger.Integration.Contracts.FinanceAccountCodes.UserAvailable,
@@ -1597,7 +1550,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var watched = WatchAddress;
         var (network, usdt, _) = await SeedChainAsync(scanRan: true);
         usdt.VaultAddress = "0xvault";
-        await SetNetworkDepositPolicyAsync(network.Id, feeRate: 0m, autoMax: 20m); // 超过 20 的进款等人放行
+        await SetNetworkDepositPolicyAsync(network.Id, feeRate: 0m, autoMax: 20m);
         var gateway = new FakeChainGateway(head: 500);
 
         var addressId = await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
@@ -1613,14 +1566,12 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var dbContext = await DbAsync();
         var order = await dbContext.DepositOrders.AsNoTracking().SingleAsync(o => o.Id == orderId);
         order.Status.ShouldBe(DepositOrderStatus.Confirmed);
-        order.SweepTaskId.ShouldBeNull(); // 大额门：确认但不挂队
+        order.SweepTaskId.ShouldBeNull();
 
-        // 状态卡持有敞口：Confirmed 且未挂任务的单计入 held 计数（放行前 1 笔 25）
         var adminSvc = GetRequiredService<Services.CollectionNetworkAdminAppService>();
         var statusBefore = await adminSvc.GetStatusAsync(network.Id);
         statusBefore.HeldDepositCount.ShouldBeGreaterThanOrEqualTo(1);
 
-        // 放行仅入队；第二次请求应确认原链接仍然有效。
         await admin.ApproveLargeDepositAsync(orderId);
         var taskId = (await ReadOrderAsync(orderId)).SweepTaskId;
         taskId.ShouldNotBeNull();
@@ -1694,7 +1645,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
                 .ExecuteUpdateAsync(set => set.SetProperty(row => row.SweepTaskId, taskId)),
             RunSweep);
 
-        // 放行请求可能在归集已经激活后才重试；此时仍确认原来的任务。
         await admin.ApproveLargeDepositAsync(secondId);
         var db = await DbAsync();
         var task = await db.SweepTasks.AsNoTracking().SingleAsync(row => row.AddressId == addressId);
@@ -1749,7 +1699,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var gateway = new FakeChainGateway(head: 500);
         var scan = GetRequiredService<DepositScanManager>();
 
-        // 边界等值：毛额 == 额度 → 严格 > 判定 → 自动入队
         await SetNetworkDepositPolicyAsync(network.Id, 0m, 20m);
         var addressId = await SeedWatchedAddressAsync(await DbAsync(), network.Id, watched);
         var boundaryId = await SeedOrderAsync(network.Id, usdt, watched, 20m, addressId, userId: scUser, blockNumber: 480);
@@ -1758,7 +1707,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         var dbContext = await DbAsync();
         (await dbContext.DepositOrders.AsNoTracking().SingleAsync(o => o.Id == boundaryId)).SweepTaskId.ShouldNotBeNull();
 
-        // 负值：钳为 0 = 全部持有（实体文档口径；autoMax>=0 前置条件会 fail-open 放行一切）
         await SetNetworkDepositPolicyAsync(network.Id, 0m, -5m);
         var heldId = await SeedOrderAsync(network.Id, usdt, watched, 30m, addressId, userId: scUser, blockNumber: 481);
         await scan.RunTokenRoundAsync(network, usdt, gateway, 12, 50, 1440,
@@ -1771,19 +1719,15 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
     [Fact]
     public void Deposit_Fee_Pure_Functions()
     {
-        // 快照：向零 8 位、费率 0 = 不收费、null 毛额（超精度路径）安全
         CollectionLedgerPoster.SnapshotDepositFee(0.001m, 20m).ShouldBe((0.001m, 0.02m, 19.98m));
         CollectionLedgerPoster.SnapshotDepositFee(0m, 20m).ShouldBe((0m, 0m, 20m));
         CollectionLedgerPoster.SnapshotDepositFee(0.003m, 10.123456789m).ShouldBe((0.003m, 0.03037037m, 10.093086419m));
         CollectionLedgerPoster.SnapshotDepositFee(0.001m, null).ShouldBe((0.001m, 0m, 0m));
 
-        // 净额解析：快照优先；历史单（无快照无手续费）回退毛额；历史单有 fee 无快照 → 0（不入账，人工）
         AbpAdmin.Collection.Ledger.CollectionLedgerPoster.ResolveCreditAmount(20m, 19.98m, 0.02m).ShouldBe(19.98m);
         AbpAdmin.Collection.Ledger.CollectionLedgerPoster.ResolveCreditAmount(20m, null, null).ShouldBe(20m);
-        AbpAdmin.Collection.Ledger.CollectionLedgerPoster.ResolveCreditAmount(20m, null, 0.02m).ShouldBe(19.98m); // 重建净额而非 0（0 会卡死归集确认 UoW）
+        AbpAdmin.Collection.Ledger.CollectionLedgerPoster.ResolveCreditAmount(20m, null, 0.02m).ShouldBe(19.98m);
     }
-
-    // ── 共用 ─────────────────────────────────────────────────────────────────────────────
 
     private readonly List<IUnitOfWork> _openUows = new();
 
@@ -1794,9 +1738,9 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         try
         {
             using var barrier = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true);
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             var identity = addressId.ToString("D");
-            await db.Database.ExecuteSqlInterpolatedAsync(
+            await db.Database.ExecuteSqlAsync(
                 $"SELECT pg_advisory_xact_lock(hashtext('Collection:DepositSweepQueue'), hashtext({identity}))");
 
             foreach (var contender in contenders)
@@ -1833,18 +1777,17 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         await action(scope.ServiceProvider);
     }
 
-    /// <summary>取活动上下文：无环境事务时开一个并挂到测试生命周期（用例结束统一提交释放）。</summary>
     private async Task<CollectionDbContext> DbAsync()
     {
         var uowManager = GetRequiredService<IUnitOfWorkManager>();
         if (uowManager.Current != null)
         {
-            return await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            return await GetCollectionDbAsync();
         }
 
         var uow = uowManager.Begin();
         _openUows.Add(uow);
-        return await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        return await GetCollectionDbAsync();
     }
 
     void IDisposable.Dispose()
@@ -1858,19 +1801,14 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
             }
             catch
             {
-                // 用例内已回滚/释放的单元：清理幂等
             }
         }
 
         _openUows.Clear();
 
-        // 必须补调基类：显式接口实现会遮蔽基类 public Dispose（应用释放 + Respawn 清库都在那）。
-        // 不清理则本类用例间 Col/Fin 数据跨用例累计，全量断言（如链上资产合计）会 60 而非 20；
-        // 相对断言（"每用例新 GUID"）察觉不到这种累计。
         base.Dispose();
     }
 
-    /// <summary>种一笔进款单；默认 PendingConfirm 且块号落在首扫窗口（head 500，游标 100 → 扫 101..150）。</summary>
     private async Task<Guid> SeedOrderAsync(
         Guid networkId, ColToken token, string address, decimal amount,
         Guid? addressId = null, DepositOrderStatus? status = null, long blockNumber = 120,
@@ -1878,7 +1816,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
     {
         addressId ??= await SeedWatchedAddressAsync(await DbAsync(), networkId, address);
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var order = new ColDepositOrder(TestGuid.Next())
         {
             NetworkId = networkId, TokenId = token.Id, UserId = userId ?? User1, AddressId = addressId.Value,
@@ -1893,7 +1831,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
         return order.Id;
     }
 
-    /// <summary>把 PendingConfirm 单推进到 Sweeping（扫链确认→建任务→激活→广播）。</summary>
     private async Task<Guid> ActivateAsync(ColNetwork network, ColToken token, FakeChainGateway gateway, Guid orderId)
     {
         var order = await ReadOrderAsync(orderId);
@@ -1913,7 +1850,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
     private async Task<List<ColDepositOrder>> ReadOrdersAsync(Guid tokenId)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var result = await dbContext.DepositOrders.AsNoTracking().Where(o => o.TokenId == tokenId).ToListAsync();
         await uow.CompleteAsync();
         return result;
@@ -1922,7 +1859,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
     private async Task<ColDepositOrder> ReadOrderAsync(Guid id)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var result = await dbContext.DepositOrders.AsNoTracking().SingleAsync(o => o.Id == id);
         await uow.CompleteAsync();
         return result;
@@ -1931,7 +1868,7 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
     private async Task<ColToken> ReadTokenAsync(Guid id)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var result = await dbContext.Tokens.AsNoTracking().SingleAsync(t => t.Id == id);
         await uow.CompleteAsync();
         return result;
@@ -1948,10 +1885,6 @@ public class ChainAcceptanceTests : CollectionTestBase, IDisposable
     }
 }
 
-/// <summary>
-/// 链网关假实现：按合约存日志表；TruncateThreshold 模拟节点截断（返回条数 ≥ 阈值判未读完）；
-/// HasReceipt/ReceiptConfirmationsMet 控制归集确认路径；ThrowOnContract 模拟一种币通道故障。
-/// </summary>
 public class FakeChainGateway : IBscChainGateway
 {
     private readonly Dictionary<string, (string To, string DataHex, long Nonce, BigInteger GasPriceWei)> _prepared = new();
@@ -1993,14 +1926,12 @@ public class FakeChainGateway : IBscChainGateway
 
     public bool ReceiptConfirmationsMet { get; set; }
 
-    /// <summary>回执状态覆盖（null=无回执；0=revert；1=成功）。</summary>
     public int? ReceiptStatusOverride { get; set; }
     public Func<string, Task>? BeforeReceiptRead { get; set; }
     public Func<string, CancellationToken, Task>? BeforeCancellableReceiptRead { get; set; }
     public Func<Task>? BeforeSend { get; set; }
     public List<string> AddressTransferReads { get; } = new();
 
-    /// <summary>按地址的 BNB 余额（缺省 1 = 有 gas）。</summary>
     public Dictionary<string, decimal> BnbBalances { get; } = new();
 
     public List<(string To, string DataHex, long Nonce, string Hash)> Broadcasts { get; } = new();
@@ -2060,9 +1991,6 @@ public class FakeChainGateway : IBscChainGateway
         var window = Logs.TryGetValue(contractAddress, out var list)
             ? list.Where(l => l.BlockNumber >= fromBlock && l.BlockNumber <= toBlock).ToList()
             : new List<TokenTransferLog>();
-        // 真分页语义（Etherscan tokentx 同款）：offset 切片 + Incomplete=还有下一页；
-        // 页界重叠一条（下一页首条=上一页末条）——真实 tokentx 分页边界会出现同一笔跨页，
-        // 监控的批内 (TxHash,LogIndex) 去重依赖这个形态才测得到
         if (PageSizeOverlap && page > 1 && window.Count > 0)
         {
             var start = (page - 1) * pageSize - 1;
@@ -2086,7 +2014,6 @@ public class FakeChainGateway : IBscChainGateway
         string contractAddress, string? fromAddress, string? toAddress, long fromBlock, long toBlock,
         CancellationToken ct = default)
     {
-        // PageSizeOverlap 用例专门验证 Etherscan tokentx 分页边界重叠与批内去重
         if (PageSizeOverlap)
         {
             return (Array.Empty<TokenTransferLog>(), false);
@@ -2100,10 +2027,8 @@ public class FakeChainGateway : IBscChainGateway
         return (filtered, complete);
     }
 
-    /// <summary>地址通道按页重叠一条返回（监控批内去重用例的开关）。</summary>
     public bool PageSizeOverlap { get; set; }
 
-    /// <summary>按 (合约, 地址) 的代币原始余额（提现护栏用；缺省 0）。</summary>
     public Dictionary<string, string> TokenBalances { get; } = new();
 
     public Task<string> GetTokenBalanceRawAsync(string contractAddress, string address, CancellationToken ct = default)
@@ -2117,7 +2042,6 @@ public class FakeChainGateway : IBscChainGateway
     public Task<decimal> GetBnbBalanceAsync(string address, CancellationToken ct = default)
         => Task.FromResult(BnbBalances.TryGetValue(address, out var b) ? b : 1m);
 
-    /// <summary>可扰动计数：同 nonce 重签的回归测试靠它区分「复用存储 nonce」与「重查链上计数」。</summary>
     public long TxCountSeed { get; set; }
 
     public long? ConfirmedTxCount { get; set; }
@@ -2226,7 +2150,6 @@ public class FakeChainGateway : IBscChainGateway
     public Task<string> GetCodeAsync(string address, CancellationToken ct = default)
         => Task.FromResult(AddressCodes.TryGetValue(address, out var code) ? code : "0x");
 
-    /// <summary>按哈希的交易 nonce（提现认领校验用；缺省 null = 节点不认识该交易）。</summary>
     public System.Collections.Generic.Dictionary<string, long> TxNonces { get; } = new();
     public Dictionary<string, string> TxSenders { get; } = new();
 

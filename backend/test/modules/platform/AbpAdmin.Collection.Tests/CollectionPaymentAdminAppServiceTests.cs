@@ -2,14 +2,12 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Contracts;
-using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Services;
 using AbpAdmin.Grids;
 using Shouldly;
 using Volo.Abp;
 using Volo.Abp.Domain.Entities;
-using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.MultiTenancy;
 using Xunit;
 
@@ -129,7 +127,7 @@ public class CollectionPaymentAdminAppServiceTests : CollectionTestBase
     private Task InsertAsync(params ColCollection[] rows) =>
         WithUnitOfWorkAsync(async () =>
         {
-            var context = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var context = await GetCollectionDbAsync();
             context.Collections.AddRange(rows);
             await context.SaveChangesAsync();
         });

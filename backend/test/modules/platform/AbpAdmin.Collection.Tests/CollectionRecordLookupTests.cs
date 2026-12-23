@@ -2,7 +2,6 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Contracts;
-using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Services;
 using AbpAdmin.Collection.Chain;
@@ -10,7 +9,6 @@ using AbpAdmin.Grids;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Volo.Abp.Application.Dtos;
-using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Uow;
 using Volo.Abp.Validation;
 using Xunit;
@@ -33,7 +31,7 @@ public class CollectionRecordLookupTests : CollectionTestBase
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             db.Tokens.Add(new ColToken(tokenId)
             {
                 NetworkId = networkId, Symbol = "USDT", ContractAddress = "0x1234", MinDeposit = "1", Decimals = 18
@@ -46,7 +44,7 @@ public class CollectionRecordLookupTests : CollectionTestBase
                 Address = "0xb", AddressIndex = 2, Amount = 1m, Status = SweepTaskStatus.Swept,
                 CreationTime = now.AddDays(-1), StatusChangedAt = now.AddDays(-1)
             });
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
+            await db.Database.ExecuteSqlAsync($"""
                 INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
                 VALUES ({txnId}, {userId}, {(int)CollectionCurrency.Usdt}, {BalanceActions.DepositCredit}, {1m}, {1m}, {BalanceIdempotencyKeys.ForDepositOrder(targetId)}, {CollectionBusinessTypes.TopUp}, {txnId}, NULL, NULL, {now})
                 """);
@@ -114,10 +112,9 @@ public class CollectionRecordLookupTests : CollectionTestBase
         (await deposits.QuerySweepTasksAsync(grid, "swept", sweepId)).Items.ShouldHaveSingleItem().Id.ShouldBe(sweepId);
         (await deposits.QuerySweepTasksAsync(grid, nameof(SweepTaskStatus.Queued), sweepId)).Items.ShouldBeEmpty();
 
-        // Even an exact persisted idempotency key cannot establish a link across account owners.
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.DepositOrders.Where(o => o.Id == targetId).ExecuteUpdateAsync(s => s.SetProperty(o => o.UserId, Guid.NewGuid()));
             await uow.CompleteAsync();
         }
@@ -143,7 +140,7 @@ public class CollectionRecordLookupTests : CollectionTestBase
         var now = DateTime.UtcNow;
         await WithUnitOfWorkAsync(async () =>
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             for (var index = ids.Length - 1; index >= 0; index--)
             {
                 var id = ids[index];

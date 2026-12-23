@@ -11,7 +11,7 @@ public class BscGasPricePolicyTests
     [Fact]
     public void ApplyBump_At_Low_Bsc_GasPrice_Is_Strictly_Monotonic_And_Caps_Mult_After_MaxBumpSteps()
     {
-        var base005Gwei = BscGasPricePolicy.GweiToWei(0.05m); // 50_000_000 wei
+        var base005Gwei = BscGasPricePolicy.GweiToWei(0.05m);
         base005Gwei.ShouldBe(new BigInteger(50_000_000));
 
         BscGasPricePolicy.ApplyBump(base005Gwei, 0).ShouldBe(base005Gwei);
@@ -24,7 +24,6 @@ public class BscGasPricePolicyTests
             prev = bumped;
         }
 
-        // step 9 与 step 10 乘性停在 MaxBumpSteps=8，但仍 +step wei 保持不同交易哈希
         var s8 = BscGasPricePolicy.ApplyBump(base005Gwei, 8);
         var s9 = BscGasPricePolicy.ApplyBump(base005Gwei, 9);
         var s10 = BscGasPricePolicy.ApplyBump(base005Gwei, 10);
@@ -89,13 +88,11 @@ public class BscGasPricePolicyTests
         ctl.GetWindow(tokenId, p1, 1000).ShouldBe(1000);
         ctl.RecordIncomplete(tokenId, p1, 1000, 1000);
         ctl.GetWindow(tokenId, p1, 1000).ShouldBe(500);
-        // 另一 provider 隔离不受影响
         ctl.GetWindow(tokenId, p2, 1000).ShouldBe(1000);
 
         ctl.RecordIncomplete(tokenId, p1, 1, 1000);
         ctl.GetWindow(tokenId, p1, 1000).ShouldBe(1);
 
-        // 非整窗完成不放大；整窗完成后逐步放大并封顶于 configuredMax
         ctl.RecordComplete(tokenId, p1, 100, 200, 1000);
         ctl.GetWindow(tokenId, p1, 1000).ShouldBe(1);
 

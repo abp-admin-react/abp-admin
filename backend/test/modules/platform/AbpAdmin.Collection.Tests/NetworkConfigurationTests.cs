@@ -23,6 +23,7 @@ using Shouldly;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Volo.Abp;
+using Volo.Abp.Auditing;
 using Volo.Abp.Caching;
 using Volo.Abp.DistributedLocking;
 using Volo.Abp.EntityFrameworkCore;
@@ -163,7 +164,7 @@ public class NetworkConfigurationTests : CollectionTestBase
         Guid bscId;
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             bscId = await db.Networks.Where(network => network.Name == CollectionConsts.BscNetworkName)
                 .Select(network => network.Id).SingleAsync();
             db.Networks.Add(new ColNetwork(otherNetworkId)
@@ -238,7 +239,6 @@ public class NetworkConfigurationTests : CollectionTestBase
             UseLegacyExplorerFallback = false,
         });
         stored.HasEncryptionKey.ShouldBeTrue();
-        // A completion callback from an earlier save must not take precedence over the committed settings.
         var cache = GetRequiredService<IDistributedCache<SettingCacheItem>>();
         var cacheKey = SettingCacheItem.CalculateCacheKey(CollectionSettings.Chain.Runtime, "G", null);
         await cache.SetAsync(cacheKey, new SettingCacheItem(System.Text.Json.JsonSerializer.Serialize(before)));
@@ -279,7 +279,6 @@ public class NetworkConfigurationTests : CollectionTestBase
             key.ShouldNotBeNull().Length.ShouldBe(64);
             (await service.GetRuntimeSettingsAsync()).HasEncryptionKey.ShouldBeTrue();
 
-            // ABP publishes its settings cache after commit. A stale miss must not regenerate the durable key.
             var cache = GetRequiredService<IDistributedCache<SettingCacheItem>>();
             var cacheKey = SettingCacheItem.CalculateCacheKey(CollectionSettings.Chain.MasterKey, "G", null);
             await cache.SetAsync(cacheKey, new SettingCacheItem());
@@ -288,7 +287,6 @@ public class NetworkConfigurationTests : CollectionTestBase
             (await GetRequiredService<ChainKeyProvider>().GetAsync()).ShouldBe(key);
             await cache.RemoveAsync(cacheKey);
 
-            // Adding a legacy deployment key cannot change the key for the database's existing ciphertext.
             config[CollectionSettings.Host.MasterKey] = "different-legacy-deployment-key";
             (await GetRequiredService<ChainGatewayFactory>().GetMasterKeyAsync()).ShouldBe(key);
             var guard = GetRequiredService<AbpAdmin.Collection.Withdrawals.WithdrawGuard>();
@@ -328,7 +326,7 @@ public class NetworkConfigurationTests : CollectionTestBase
     private async Task<(Guid First, Guid Second, Guid FirstToken, Guid SecondToken)> SeedAsync()
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var first = new ColNetwork(Guid.NewGuid()) { Name = "first-" + Guid.NewGuid().ToString("N")[..16], ChainId = 56, CreationTime = DateTime.UtcNow.AddMinutes(-1) };
         var second = new ColNetwork(Guid.NewGuid()) { Name = "second-" + Guid.NewGuid().ToString("N")[..16], ChainId = 56, CreationTime = DateTime.UtcNow };
         var firstToken = new ColToken(Guid.NewGuid()) { NetworkId = first.Id, Symbol = "USDT", ContractAddress = "0x" + new string('1', 40), MinDeposit = "1", Decimals = 18, CreationTime = DateTime.UtcNow, VaultAddress = "0x" + new string('3', 40) };
@@ -401,10 +399,19 @@ public class NetworkConfigurationTests : CollectionTestBase
         await networkService.GenerateMnemonicAsync(ids.Second);
         var privateKey = new string('1', 64);
         var address = new Nethereum.Signer.EthECKey(privateKey).GetPublicAddress();
-        await GetRequiredService<CollectionWithdrawAdminAppService>().SetWithdrawVaultAsync(new SetWithdrawVaultInput
+        var admin = GetRequiredService<CollectionWithdrawAdminAppService>();
+        var auditing = GetRequiredService<IAuditingManager>();
+        using (auditing.BeginScope())
         {
-            NetworkId = ids.First, Address = address, PrivateKey = privateKey,
-        });
+            await admin.SetWithdrawVaultAsync(new SetWithdrawVaultInput
+            {
+                NetworkId = ids.First, Address = address, PrivateKey = privateKey,
+            });
+            await admin.GetStatusAsync();
+            var actions = auditing.Current!.Log.Actions;
+            actions.ShouldContain(action => action.MethodName == nameof(admin.GetStatusAsync));
+            actions.ShouldNotContain(action => action.Parameters != null && action.Parameters.Contains(privateKey));
+        }
         var service = GetRequiredService<CollectionWalletAdminAppService>();
         var first = await service.GetAsync(ids.First);
         var second = await service.GetAsync(ids.Second);
@@ -419,7 +426,7 @@ public class NetworkConfigurationTests : CollectionTestBase
         second.FuelAddress.ShouldNotBeNullOrWhiteSpace();
         second.Tokens.Single().VaultAddress.ShouldBe("0x" + new string('4', 40));
         second.BalancesAvailable.ShouldBeFalse();
-        var serialized = System.Text.Json.JsonSerializer.Serialize(second);
+        var serialized = JsonSerializer.Serialize(new[] { first, second });
         serialized.ShouldNotContain(privateKey);
         serialized.ShouldNotContain("MnemonicCipher");
         (await service.GetNetworksAsync()).Select(row => row.Id).ShouldContain(ids.Second);
@@ -588,12 +595,11 @@ public class NetworkConfigurationTests : CollectionTestBase
     {
         var ids = await SeedAsync();
         var service = GetRequiredService<CollectionNetworkAdminAppService>();
-        // Existing encrypted endpoints remain masked even when the new write policy rejects them.
         var masterKey = await GetRequiredService<ChainKeyProvider>().GetAsync();
         var encryptor = GetRequiredService<IStringEncryptionService>();
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             var network = await db.Networks.FindAsync(ids.Second);
             network.ShouldNotBeNull().RpcCipher = '\u0001' + encryptor.Encrypt(url, masterKey);
             await uow.CompleteAsync();

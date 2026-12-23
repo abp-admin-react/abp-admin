@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Contracts;
@@ -15,24 +14,21 @@ using Volo.Abp.EntityFrameworkCore;
 
 namespace AbpAdmin.Collection.Services;
 
-/// <summary>创建提现申请（金额十进制字符串，边界口径与收款一致）。</summary>
 public class CreateWithdrawInput
 {
     public string Currency { get; set; } = default!;
 
     public string ToAddress { get; set; } = default!;
 
-    /// <summary>提现总额（手续费从中扣），十进制字符串。</summary>
     public string Amount { get; set; } = default!;
 }
 
-/// <summary>提现单视图（金额一律十进制字符串）。用户/管理两个服务共用一份映射（避免两处 15 字段手抄漂移）。</summary>
 public class WithdrawOrderDto
 {
     public Guid Id { get; set; }
 
-    /// <summary>提现用户 Id（管理端「用户」列展示）。</summary>
     public Guid UserId { get; set; }
+    public string? UserDisplayName { get; set; }
 
     public string Currency { get; set; } = default!;
 
@@ -64,7 +60,6 @@ public class WithdrawOrderDto
 
     public DateTime CreationTime { get; set; }
 
-    /// <summary>实体→DTO 唯一映射（管理端 GetWithdrawalsAsync 同用）。</summary>
     public static WithdrawOrderDto From(AbpAdmin.Collection.Entities.ColWithdrawOrder o)
     {
         return new WithdrawOrderDto
@@ -90,10 +85,7 @@ public class WithdrawOrderDto
     }
 }
 
-/// <summary>
-/// 用户侧提现接口：提交/撤单/我的提现。Host 守卫与余额接口同纪律（表无租户列）。
-/// 状态机/额度/冻结在 <see cref="WithdrawManager"/>；广播与卡单在 M3 worker。
-/// </summary>
+/// <summary>提现表没有租户列。必须拒绝租户身份并按当前用户限制查询和撤单，否则可能操作他人资金。</summary>
 [Authorize]
 public class CollectionWithdrawAppService : ApplicationService
 {
@@ -108,10 +100,9 @@ public class CollectionWithdrawAppService : ApplicationService
         _dbContextProvider = dbContextProvider;
     }
 
-    /// <summary>提交提现：冻结净额+手续费，返回 Pending 单。</summary>
     public virtual async Task<WithdrawOrderDto> SubmitAsync(CreateWithdrawInput input)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var userId = CurrentUser.Id!.Value;
 
         if (!System.Enum.TryParse<CollectionCurrency>(input.Currency, true, out var currency))
@@ -124,18 +115,16 @@ public class CollectionWithdrawAppService : ApplicationService
         return WithdrawOrderDto.From(order);
     }
 
-    /// <summary>撤单（仅 Pending 且本人；解冻并释放当日额度）。</summary>
     public virtual async Task CancelAsync(Guid id)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         await _withdraws.CancelAsync(CurrentUser.Id!.Value, id);
     }
 
-    /// <summary>我的提现单（倒序分页，可按状态过滤）。</summary>
     public virtual async Task<PagedResultDto<WithdrawOrderDto>> GetMyWithdrawalsAsync(
         int skipCount, int maxResultCount, string? status = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var userId = CurrentUser.Id!.Value;
         if (maxResultCount <= 0 || maxResultCount > 200)
         {
@@ -159,13 +148,5 @@ public class CollectionWithdrawAppService : ApplicationService
 
         return new PagedResultDto<WithdrawOrderDto>(
             total, rows.Select(WithdrawOrderDto.From).ToList());
-    }
-
-    private void AssertHost()
-    {
-        if (CurrentTenant.Id != null)
-        {
-            throw new BusinessException(CollectionErrorCodes.HostOnly);
-        }
     }
 }

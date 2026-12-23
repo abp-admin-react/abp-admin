@@ -7,13 +7,27 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Http;
+using HttpAgent;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>Restricts chain requests to direct HTTPS connections to public addresses.</summary>
 public static class ChainHttpTransport
 {
-    /// <summary>Checks endpoint syntax and IP literals without requiring the provider to be online.</summary>
+    // 外部约束：RemoveAllLoggers 不会移除 HttpAgent 处理器。修改风险：只移除内置日志仍可能记录 URL 和请求头中的凭据。
+    public static IHttpClientBuilder AddClient(IServiceCollection services, string name) =>
+        services.AddHttpClient(name)
+            .RemoveAllLoggers()
+            .ConfigureAdditionalHttpMessageHandlers((handlers, _) =>
+            {
+                for (var i = handlers.Count - 1; i >= 0; i--)
+                {
+                    if (handlers[i] is ProfilerDelegatingHandler)
+                        handlers.RemoveAt(i);
+                }
+            })
+            .ConfigurePrimaryHttpMessageHandler(CreateHandler);
+
     internal static bool IsAllowedEndpoint(string endpoint) =>
         Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) && IsAllowedEndpoint(uri);
 
@@ -31,7 +45,6 @@ public static class ChainHttpTransport
             && (!IPAddress.TryParse(host, out var address) || !IsBlockedAddress(address));
     }
 
-    /// <summary>Pins a checked address at connect time, with the original host retained for TLS.</summary>
     public static SocketsHttpHandler CreateHandler() => new()
     {
         AllowAutoRedirect = false,
@@ -86,7 +99,6 @@ public static class ChainHttpTransport
             address = address.MapToIPv4();
         }
 
-        // IPv6 outside the global unicast range and IPv4 transition tunnels can carry private routes.
         if (address.AddressFamily == AddressFamily.InterNetworkV6)
         {
             var bytes = address.GetAddressBytes();

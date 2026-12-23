@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using AbpAdmin.Collection.Chain;
 using AbpAdmin.Collection.Contracts;
 using AbpAdmin.Collection.Data;
-using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -18,10 +17,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Withdrawals;
 
-/// <summary>
-/// 提现后台任务与提交共用提现总开关。执行轮读取最新的广播间隔和批量配置，
-/// 再交由 <see cref="WithdrawBroadcastManager"/> 核对回执、审核和广播。
-/// </summary>
 public class WithdrawBroadcastWorker : CollectionChainWorkerBase
 {
     public WithdrawBroadcastWorker(
@@ -41,7 +36,6 @@ public class WithdrawBroadcastWorker : CollectionChainWorkerBase
 
     protected override int? GetRoundBudgetSeconds(ChainRuntimeSettingsDto? runtime) => runtime?.WithdrawRoundBudgetSeconds;
 
-    /// <summary>测试桥：宿主注册测试断言轮锁键（internal + InternalsVisibleTo）。</summary>
     internal string LockKeyExposeForTest() => LockKey;
 
     protected override async Task<WorkerRoundPlan> GetRoundPlanAsync(IServiceProvider scopedServices)
@@ -69,7 +63,6 @@ public class WithdrawBroadcastWorker : CollectionChainWorkerBase
             return;
         }
 
-        // 提现与扫链共用网关，无哈希恢复会通过按地址补查寻找原交易。
         var gateway = await CreateGatewayAsync(factory, dbContext, network, Logger);
         await uow.CompleteAsync();
         if (gateway == null)

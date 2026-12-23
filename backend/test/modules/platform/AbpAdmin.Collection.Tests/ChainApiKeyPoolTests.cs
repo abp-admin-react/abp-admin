@@ -10,22 +10,14 @@ using AbpAdmin.Collection.Chain;
 using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Services;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Shouldly;
 using Volo.Abp;
-using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Uow;
 using Xunit;
 
 namespace AbpAdmin.Collection;
 
-/// <summary>
-/// 扫链 KEY 池（同服务商多把、限流自动轮换）：
-/// 网关层——429/401/403/配额消息切下一把、非 key 类错误不切、全失败原样上抛；
-/// 工厂层——池优先/池空回退 RpcCipher 与配置端点、跨轮递增起步；
-/// 管理层——形状校验、SHA-256 判重、启停、掩码回显。轮换端点经桩 Handler 的请求 URL 观测。
-/// </summary>
 public class ChainApiKeyRotationTests : IDisposable
 {
     private readonly StubHandler _handler = new();
@@ -89,7 +81,6 @@ public class ChainApiKeyRotationTests : IDisposable
     [Fact]
     public async Task Rpc_Does_Not_Rotate_On_Non_Key_Errors()
     {
-        // getLogs 超限是「没读完」不是 key 的问题：只有一把 key 被打，其余 key 不浪费
         _handler.Responder = (req) => Json(HttpStatusCode.OK,
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32005,\"message\":\"query returned more than 10000 results\"}}");
         var gateway = NewGateway(new[] { "keyAAAA", "keyBBBB" }, new[] { "e1" });
@@ -146,7 +137,6 @@ public class ChainApiKeyRotationTests : IDisposable
     [Fact]
     public async Task Preparation_Computes_The_Signed_Hash_Before_Any_Broadcast()
     {
-        // EIP-155 public example transaction. Its hash is the keccak256 of the signed RLP bytes.
         const string expectedHash = "0x33469b22e9f636356c4160a87eb19df52b7412e8eac32a4a55ffe88ea8350788";
         _handler.Responder = _ => Json(HttpStatusCode.OK, """{"result":"0x4a817c800"}""");
         var gateway = NewGateway(["r1"], ["e1"]);
@@ -250,7 +240,6 @@ public class ChainApiKeyRotationTests : IDisposable
         };
     }
 
-    /// <summary>记录请求 URL 的桩 Handler（URL 含 key，可观测轮换轨迹）。</summary>
     private sealed class StubHandler : HttpMessageHandler
     {
         public System.Collections.Generic.List<string> Requests { get; } = new();
@@ -276,7 +265,6 @@ public class ChainApiKeyRotationTests : IDisposable
     }
 }
 
-/// <summary>KEY 池的持久化侧：工厂取池/回退、管理 API 形状与判重（真 PG）。</summary>
 public class ChainApiKeyPoolTests : CollectionTestBase
 {
     private static string NextAnkrKey() => Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
@@ -299,12 +287,11 @@ public class ChainApiKeyPoolTests : CollectionTestBase
         };
     }
 
-    /// <summary>整段用例（建网/加 key/工厂调用）包在同一工作单元里——工厂要活上下文。</summary>
     private async Task<T> WithUowAsync<T>(Func<CollectionDbContext, Task<T>> body)
     {
         var uowManager = GetRequiredService<IUnitOfWorkManager>();
         using var uow = uowManager.Begin(requiresNew: true, isTransactional: false);
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var result = await body(dbContext);
         await uow.CompleteAsync();
         return result;
@@ -360,8 +347,8 @@ public class ChainApiKeyPoolTests : CollectionTestBase
         });
 
         urls.Count.ShouldBe(2);
-        urls[0].ShouldEndWith(key1);   // 第一轮从第 0 把起步
-        urls[1].ShouldEndWith(key2);   // 第二轮偏移 +1：轮着用不同 key 起步
+        urls[0].ShouldEndWith(key1);
+        urls[1].ShouldEndWith(key2);
     }
 
     [Fact]
@@ -429,7 +416,6 @@ public class ChainApiKeyPoolTests : CollectionTestBase
         var service = GetRequiredService<CollectionNetworkAdminAppService>();
         var networkId = (await service.GetNetworksAsync()).First().Id;
 
-        // 形状：Ankr 必须 64 位十六进制
         await Should.ThrowAsync<BusinessException>(async () =>
             await service.AddApiKeyFromBodyAsync(new AddNetworkApiKeyInput { NetworkId = networkId, Provider = "RpcBsc", Key = "short-key" }));
 
@@ -437,16 +423,14 @@ public class ChainApiKeyPoolTests : CollectionTestBase
         var added = await service.AddApiKeyFromBodyAsync(new AddNetworkApiKeyInput { NetworkId = networkId, Provider = "RpcBsc", Key = key, Label = "ankr-main" });
         added.Provider.ShouldBe("RpcBsc");
         added.IsEnabled.ShouldBeTrue();
-        added.MaskedKey.ShouldBe("****" + key[^4..]);        // 掩码 = **** + 尾 4 位
-        added.MaskedKey.ShouldNotContain(key[..8]);           // 明文前缀不回显
+        added.MaskedKey.ShouldBe("****" + key[^4..]);
+        added.MaskedKey.ShouldNotContain(key[..8]);
 
-        // 同服务商判重（SHA-256），跨服务商不判
         await Should.ThrowAsync<BusinessException>(async () =>
             await service.AddApiKeyFromBodyAsync(new AddNetworkApiKeyInput { NetworkId = networkId, Provider = "RpcBsc", Key = key, Label = "dup" }));
         var crossProvider = await service.AddApiKeyFromBodyAsync(new AddNetworkApiKeyInput { NetworkId = networkId, Provider = "EtherscanV2", Key = key[..34], Label = "es-as-eth" });
         crossProvider.Provider.ShouldBe("EtherscanV2");
 
-        // Etherscan 形状：34 位字母数字
         await Should.ThrowAsync<BusinessException>(async () =>
             await service.AddApiKeyFromBodyAsync(new AddNetworkApiKeyInput { NetworkId = networkId, Provider = "EtherscanV2", Key = "ab" }));
 
@@ -472,7 +456,6 @@ public class ChainApiKeyPoolTests : CollectionTestBase
     }
 }
 
-/// <summary>工厂测试用的桩 Handler（记录 URL，回合法 JSON-RPC 响应）。</summary>
 public sealed class ChainApiKeyRotationTestsCapture : HttpMessageHandler
 {
     public System.Collections.Generic.List<string> Requests { get; } = new();

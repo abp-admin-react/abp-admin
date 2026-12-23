@@ -14,10 +14,6 @@ using Volo.Abp.DistributedLocking;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>
-/// 链上后台任务每轮读取开关、间隔和预算。仅在开关开启且配置了 Redis 时尝试取轮锁，
-/// 5 秒取锁等待与轮次执行预算独立。预算到期后向轮次发送取消信号。
-/// </summary>
 public abstract class CollectionChainWorkerBase : Microsoft.Extensions.Hosting.BackgroundService
 {
     protected ILogger Logger { get; }
@@ -26,10 +22,8 @@ public abstract class CollectionChainWorkerBase : Microsoft.Extensions.Hosting.B
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly Microsoft.Extensions.Configuration.IConfiguration _configuration;
 
-    /// <summary>轮次计划读取失败时的等待间隔。</summary>
     private readonly TimeSpan _defaultInterval;
 
-    /// <summary>网页未配置单轮预算时使用的部署默认值。</summary>
     private readonly TimeSpan _roundBudget;
 
     private bool _lockBackendAlerted;
@@ -149,10 +143,6 @@ public abstract class CollectionChainWorkerBase : Microsoft.Extensions.Hosting.B
         Logger.LogInformation("{Worker} 已停止", GetType().Name);
     }
 
-    /// <summary>
-    /// 仅允许有 Redis 配置的实例执行链上动作，避免各实例用互不相干的进程内锁同时运行。
-    /// 连续遇到配置缺失时只告警一次，恢复后重置。
-    /// </summary>
     private bool EnsureRedisBackedLockBackend()
     {
         if (IsRedisBackedLockConfigured(_configuration))
@@ -180,9 +170,6 @@ public abstract class CollectionChainWorkerBase : Microsoft.Extensions.Hosting.B
         return redisEnabled && !string.IsNullOrWhiteSpace(redisConfiguration);
     }
 
-    /// <summary>
-    /// 交易 RPC 优先使用启用的密钥池，池空时使用网络设置的 RPC 地址。
-    /// </summary>
     protected static async Task<IBscChainGateway?> CreateGatewayAsync(ChainGatewayFactory factory,
         CollectionDbContext dbContext, Entities.ColNetwork network, Microsoft.Extensions.Logging.ILogger logger)
     {
@@ -206,10 +193,6 @@ public abstract class CollectionChainWorkerBase : Microsoft.Extensions.Hosting.B
     }
 }
 
-/// <summary>
-/// 组装 RPC 和 Etherscan 网关。每轮按进程内偏移轮换首选密钥，网关在配额或认证失败时切换。
-/// RPC 池空时用网络的备用地址。Etherscan 池空时，仅在启用回退设置后使用宿主端点。
-/// </summary>
 public class ChainGatewayFactory
 {
     internal const int TransactionLogResultCap = 10_000;
@@ -249,7 +232,6 @@ public class ChainGatewayFactory
         return scope == null ? null : await scope.ServiceProvider.GetRequiredService<ChainKeyProvider>().GetAsync();
     }
 
-    /// <summary>组网关：取启用 key（按创建序），偏移起步轮换；首选 key 刷 LastUsedAt（运维可见度，失败不影响扫链）。</summary>
     public virtual async Task<IBscChainGateway> CreateAsync(CollectionDbContext dbContext,
         Entities.ColNetwork network, int cap)
     {
@@ -273,7 +255,6 @@ public class ChainGatewayFactory
 
         if (rpcUrls.Count == 0)
         {
-            // 区分密钥池未配置与已配置但无法解密，后者需要重新录入密钥。
             if (rpcKeys.Count > 0)
             {
                 throw new InvalidOperationException(
@@ -326,7 +307,6 @@ public class ChainGatewayFactory
         }
         else if (useLegacyExplorerFallback)
         {
-            // 回退宿主配置端点（secrets 里的完整 URL，可能自带 key）
             etherscanUrls.Add(_etherscanEndpoint);
         }
 
@@ -337,7 +317,6 @@ public class ChainGatewayFactory
             _loggerFactory.CreateLogger<AnkrBscChainGateway>());
     }
 
-    /// <summary>把本轮起步 key 标个使用时间（管理页展示；AsNoTracking 加载 → ExecuteUpdate 无状态冲突）。</summary>
     private static async Task TouchLastUsedAsync(CollectionDbContext dbContext,
         List<Entities.ColChainApiKey> keys, int offset, DateTime now)
     {
@@ -350,11 +329,9 @@ public class ChainGatewayFactory
         }
         catch
         {
-            // 展示用时间戳，任何失败都不挡扫链
         }
     }
 
-    /// <summary>配置端点截取到 apikey= 为止的基座（chainid 等参数跟配置走）；没有该参数则补上。</summary>
     internal static string BuildEtherscanBase(string endpoint)
     {
         var param = AnkrBscChainGateway.EtherscanApiKeyParam;
@@ -374,7 +351,6 @@ public class ChainGatewayFactory
     }
 }
 
-/// <summary>轮次开关和等待间隔。<see cref="Create"/> 会限制最小间隔，避免高频请求节点。</summary>
 public sealed record WorkerRoundPlan(bool Enabled, TimeSpan Interval)
 {
     public static WorkerRoundPlan Create(bool enabled, TimeSpan interval)

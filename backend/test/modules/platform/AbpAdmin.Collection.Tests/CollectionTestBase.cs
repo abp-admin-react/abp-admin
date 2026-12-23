@@ -1,18 +1,23 @@
+using System;
 using System.Globalization;
 using System.Reflection;
+using System.Security.Claims;
 using System.Threading.Tasks;
+using AbpAdmin.Collection.Data;
+using AbpAdmin.Collection.Entities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
-using Volo.Abp.Settings;
+using Volo.Abp.EntityFrameworkCore;
+using Volo.Abp.Security.Claims;
 using Volo.Abp.SettingManagement;
+using Volo.Abp.Uow;
 using Xunit;
 
-// 共享 PG 库的隔离前提：本程序集全部用例串行执行（同 Biz.Template.Tests 的理由）
 [assembly: CollectionBehavior(DisableTestParallelization = true)]
 
 namespace AbpAdmin.Collection;
 
-/// <summary>串行化开关的漂移钉子。</summary>
 public class CollectionTestPgAssemblyContractTests
 {
     [Fact]
@@ -25,25 +30,17 @@ public class CollectionTestPgAssemblyContractTests
     }
 }
 
-/// <summary>收款模块测试基类：真迁移建表（框架上下文 + Collection 上下文），en 文化固定。</summary>
 public abstract class CollectionTestBase : AbpAdminTestBase<CollectionTestModule>, IAsyncLifetime
 {
     protected CollectionTestBase()
     {
         CultureInfo.CurrentCulture = new CultureInfo("en");
         CultureInfo.CurrentUICulture = new CultureInfo("en");
-        // 静态假件跨应用重建存活：每用例复位，避免上一个用例的预配泄漏
         Fakes.FakeChannelGateway.Wechat.Reset();
         Fakes.FakeChannelGateway.Alipay.Reset();
         Fakes.FakeChainPushNotifier.Reset();
     }
 
-    /// <summary>
-    /// 每用例把提现总开关（设置 Collection.Withdraw.Enabled，默认关）显式开为 true。
-    /// 开关已迁设置页且基类每用例 Respawn 清表——装配期种子会被清掉，只能在用例级写
-    /// （原宿主配置键 Collection:Withdraw:Enabled=true 的等价迁移）。个别用例改回
-    /// false/垃圾值后须自行还原（finally）。
-    /// </summary>
     public virtual async Task InitializeAsync()
     {
         using var scope = ServiceProvider.CreateScope();
@@ -53,5 +50,60 @@ public abstract class CollectionTestBase : AbpAdminTestBase<CollectionTestModule
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
-}
 
+    protected Task<CollectionDbContext> GetCollectionDbAsync() =>
+        GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+
+    protected async Task<T> ReadInUnitOfWorkAsync<T>(Func<Task<T>> read)
+    {
+        var uowManager = GetRequiredService<IUnitOfWorkManager>();
+        if (uowManager.Current != null)
+        {
+            return await read();
+        }
+
+        using var uow = uowManager.Begin();
+        var result = await read();
+        await uow.CompleteAsync();
+        return result;
+    }
+
+    protected async Task<ColWithdrawOrder> GetOrderAsync(Guid id)
+    {
+        return await ReadInUnitOfWorkAsync(async () =>
+        {
+            var dbContext = await GetCollectionDbAsync();
+            return await dbContext.WithdrawOrders.AsNoTracking().FirstAsync(o => o.Id == id);
+        });
+    }
+
+    protected IDisposable UseNamedAdminPrincipal(Guid adminId) =>
+        GetRequiredService<ICurrentPrincipalAccessor>().Change(new ClaimsPrincipal(
+            new ClaimsIdentity(new[]
+            {
+                new Claim(AbpClaimTypes.UserId, adminId.ToString()),
+                new Claim(AbpClaimTypes.UserName, "admin"),
+            }, "Testing")));
+
+    protected async Task<(ColNetwork Network, ColToken Usdt)> SeedUsdtNetworkAsync(Func<ColNetwork> createNetwork)
+    {
+        using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
+        var dbContext = await GetCollectionDbAsync();
+        var network = createNetwork();
+        await dbContext.Networks.AddAsync(network);
+        var usdt = new ColToken(Guid.NewGuid())
+        {
+            NetworkId = network.Id,
+            Symbol = "USDT",
+            ContractAddress = "0xusdt",
+            Decimals = 18,
+            MinDeposit = "10",
+            IsEnabled = true,
+            CreationTime = DateTime.UtcNow,
+        };
+        await dbContext.Tokens.AddAsync(usdt);
+        await dbContext.SaveChangesAsync();
+        await uow.CompleteAsync();
+        return (network, usdt);
+    }
+}

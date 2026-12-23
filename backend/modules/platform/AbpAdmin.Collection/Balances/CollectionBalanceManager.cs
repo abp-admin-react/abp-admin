@@ -20,13 +20,8 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Balances;
 
-/// <summary>
-/// 稳定币余额记账。扣款加入调用方事务；技术回冲自己开事务，并先锁原扣款再看有没有商业退款。
-/// <c>Collection.WalletLedger.Enforce</c> 打开后，扣款、回冲和退回钱包在同一事务里写财务分录。
-/// </summary>
 public class CollectionBalanceManager : DomainService
 {
-    /// <summary>扣款命令超时缺省值（秒）。热点账户排队过长时宁可失败重试也不无限等。</summary>
     public const int DefaultDebitCommandTimeoutSeconds = 15;
 
     private readonly IDbContextProvider<CollectionDbContext> _dbContextProvider;
@@ -55,15 +50,10 @@ public class CollectionBalanceManager : DomainService
         _ledgerPoster = ledgerPoster;
     }
 
-    /// <summary>
-    /// 扣 USDT / USDC。余额足够才减（行锁留到外层事务提交，命令超时读配置）；
-    /// 同一业务单已有未回冲扣款时：金额币种相同返回原流水，否则冲突。
-    /// 先插流水行（ON CONFLICT 探部分唯一索引）再减余额——重试路径不重复扣。
-    /// </summary>
+    /// <summary>先用部分唯一索引登记扣款，再在同一事务中减余额。重试只能复用金额和币种一致的未回冲流水，否则可能重复扣款。</summary>
     public virtual async Task<Guid> DebitAsync(
         string businessType, Guid businessId, Guid userId, CollectionCurrency currency, decimal amount)
     {
-        // 余额不足时，事务必须撤销扣款流水，否则订单核对会把孤立的流水当成已付款证据。
         AssertAmbientTransactionIfAny();
         if (_unitOfWorkManager.Current != null)
         {
@@ -107,8 +97,7 @@ public class CollectionBalanceManager : DomainService
         var now = _clock.Now;
         var txnId = GuidGenerator.Create();
 
-        // 第一步：插扣款流水行。业务级幂等由部分唯一索引承担（谓词与 DbContext 配置一致）
-        var inserted = await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+        var inserted = await dbContext.Database.ExecuteSqlAsync($"""
             INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
             VALUES ({txnId}, {userId}, {(int)currency}, {BalanceActions.BusinessDebit}, {-amount}, {0m}, {txnId.ToString()}, {businessType}, {businessId}, NULL, NULL, {now})
             ON CONFLICT ("BusinessType", "BusinessId") WHERE "Action" = 'BusinessDebit' AND "ReversedAt" IS NULL DO NOTHING
@@ -126,12 +115,9 @@ public class CollectionBalanceManager : DomainService
 
             AssertDebitIdentity(winner, userId, currency, amount);
 
-            // 金额币种相同的重试：返回原流水，不重复扣
             return winner.Id;
         }
 
-        // 第二步：余额足够才减（行锁留到外层提交；命令超时写进配置，避免热点账户无限排队）。
-        // 超时只作用于这一条锁语句：保存/恢复，不污染共享 DbContext 上后续命令的超时
         var previousTimeout = dbContext.Database.GetCommandTimeout();
         await SetDebitCommandTimeoutAsync(dbContext);
         var balances = await dbContext.Database
@@ -146,7 +132,6 @@ public class CollectionBalanceManager : DomainService
 
         if (balances.Count == 0)
         {
-            // 余额不存在时按零记录。
             var current = await dbContext.Balances.AsNoTracking()
                 .Where(b => b.UserId == userId && b.Currency == currency)
                 .FirstOrDefaultAsync();
@@ -179,10 +164,6 @@ public class CollectionBalanceManager : DomainService
         }
     }
 
-    /// <summary>
-    /// 回冲未撤销的消费扣款。先锁扣款行：已有商业退款则拒绝，避免和退回钱包各入账一次。
-    /// 双写打开时没有原凭证就拒绝，不发明反向分录。订单是否已支付由调用方约束。
-    /// </summary>
     public virtual async Task ReverseAsync(string businessType, Guid businessId)
     {
         using var uow = _unitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
@@ -201,7 +182,6 @@ public class CollectionBalanceManager : DomainService
             return;
         }
 
-        // 与商业退款共用这把行锁。先看到退款行就不再加回余额，避免两边都入账。
         await LockDebitAsync(dbContext, debit.Id);
         var locked = await dbContext.BalanceTxns.AsNoTracking().FirstAsync(txn => txn.Id == debit.Id);
         if (locked.ReversedAt != null)
@@ -223,25 +203,23 @@ public class CollectionBalanceManager : DomainService
         }
 
         var now = _clock.Now;
-        var reversed = await dbContext.Database.ExecuteSqlInterpolatedAsync(
+        var reversed = await dbContext.Database.ExecuteSqlAsync(
             $"UPDATE \"ColBalanceTxns\" SET \"ReversedAt\" = {now} WHERE \"Id\" = {locked.Id} AND \"ReversedAt\" IS NULL");
         if (reversed == 0)
         {
-            // 另一个并发回冲已经赢：不加回余额，直接成功
             await uow.CompleteAsync();
             return;
         }
 
         var amount = -debit.Amount;
         var reverseId = GuidGenerator.Create();
-        var reverseInserted = await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+        var reverseInserted = await dbContext.Database.ExecuteSqlAsync($"""
             INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
             VALUES ({reverseId}, {debit.UserId}, {(int)debit.Currency}, {BalanceActions.DebitReverse}, {amount}, {0m}, {"reverse:" + debit.Id}, {businessType}, {businessId}, {debit.Id}, NULL, {now})
             ON CONFLICT ("IdempotencyKey") DO NOTHING
             """);
         if (reverseInserted == 0)
         {
-            // 同一扣款的回冲流水已存在：不再加余额
             await uow.CompleteAsync();
             return;
         }
@@ -256,10 +234,9 @@ public class CollectionBalanceManager : DomainService
         await uow.CompleteAsync();
     }
 
-
     public virtual Task<ColBalanceTxn?> FindUnreversedDebitAsync(string businessType, Guid businessId)
     {
-        return QueryAsync(async () =>
+        return _unitOfWorkManager.ReadAsync(async () =>
         {
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         return await dbContext.BalanceTxns.AsNoTracking()
@@ -272,12 +249,9 @@ public class CollectionBalanceManager : DomainService
         });
     }
 
-    /// <summary>
-    /// 正向读取新增充值，按独立的倒序游标重扫固定七日窗口，各取至多 maxCount 条后按序号合并。
-    /// </summary>
     public virtual Task<ListCreditedTxnsResult> ListCreditedAsync(long afterSeq, int maxCount, long rescanBeforeSeq = 0, DateTime? rescanStartedAt = null)
     {
-        return QueryAsync(async () =>
+        return _unitOfWorkManager.ReadAsync(async () =>
         {
             var dbContext = await _dbContextProvider.GetDbContextAsync();
             var through = rescanStartedAt ?? _clock.Now;
@@ -320,14 +294,9 @@ public class CollectionBalanceManager : DomainService
         });
     }
 
-    /// <summary>
-    /// 记一笔充值入账：IdempotencyKey 是进款单 id（重复提交只入账一次），
-    /// 同事务写流水并加余额，BalanceCreditedEto 挂在环境工作单元完成之后发布。
-    /// </summary>
     public virtual async Task<Guid> CreditAsync(
         Guid userId, CollectionCurrency currency, decimal amount, string idempotencyKey)
     {
-        // 流水和余额必须一起提交，否则重试会把只写入流水的充值误判为已入账。
         AssertAmbientTransactionIfAny();
         if (_unitOfWorkManager.Current != null)
         {
@@ -353,7 +322,7 @@ public class CollectionBalanceManager : DomainService
         var now = _clock.Now;
         var txnId = GuidGenerator.Create();
 
-        var inserted = await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+        var inserted = await dbContext.Database.ExecuteSqlAsync($"""
             INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
             VALUES ({txnId}, {userId}, {(int)currency}, {BalanceActions.DepositCredit}, {amount}, {0m}, {idempotencyKey}, {CollectionBusinessTypes.TopUp}, {txnId}, NULL, NULL, {now})
             ON CONFLICT ("IdempotencyKey") DO NOTHING
@@ -386,16 +355,7 @@ public class CollectionBalanceManager : DomainService
         return txnId;
     }
 
-    // ── 提现冻结原语（提现 M1：可用/冻结两桶搬运 + 出账 + 退款）────────────────────────
-    //
-    // 纪律与扣款/充值一致：先插流水行（ON CONFLICT 探 IdempotencyKey 唯一索引）再动余额，
-    // 两条语句必须同事务（加入环境事务或自开）；幂等键 = W:{提现单 Id:N}:{动作}
-    //（BalanceIdempotencyKeys 唯一定义处）。重放同键同额返回原流水，同键异额抛冲突。
 
-    /// <summary>
-    /// 提现提交冻结：可用 −amount / 冻结 +amount（一条条件 UPDATE 原子完成）。
-    /// 可用不足抛 InsufficientBalance，失败路径不留孤儿流水行。
-    /// </summary>
     public virtual async Task<Guid> FreezeAsync(
         Guid userId, CollectionCurrency currency, decimal amount, Guid withdrawOrderId)
     {
@@ -425,10 +385,9 @@ public class CollectionBalanceManager : DomainService
             dbContext, userId, currency, BalanceActions.WithdrawFreeze, -amount, withdrawOrderId);
         if (!inserted)
         {
-            return txnId; // 幂等重放：不动两桶
+            return txnId;
         }
 
-        // 可用足够才冻结（行锁留到外层提交；与扣款同一超时口径——热点账户排队宁可失败重试）
         var previousTimeout = dbContext.Database.GetCommandTimeout();
         await SetDebitCommandTimeoutAsync(dbContext);
         var balances = await dbContext.Database
@@ -460,10 +419,6 @@ public class CollectionBalanceManager : DomainService
         return txnId;
     }
 
-    /// <summary>
-    /// 提现撤单/拒绝解冻：冻结 −amount / 可用 +amount。重放同键幂等。
-    /// 冻结桶不足说明两桶状态与流水不符（完整性异常），抛 BalanceStateConflict。
-    /// </summary>
     public virtual async Task<Guid> UnfreezeAsync(
         Guid userId, CollectionCurrency currency, decimal amount, Guid withdrawOrderId)
     {
@@ -493,7 +448,7 @@ public class CollectionBalanceManager : DomainService
             dbContext, userId, currency, BalanceActions.WithdrawUnfreeze, amount, withdrawOrderId);
         if (!inserted)
         {
-            return txnId; // 幂等重放：不动两桶
+            return txnId;
         }
 
         var balances = await dbContext.Database
@@ -514,10 +469,6 @@ public class CollectionBalanceManager : DomainService
         return txnId;
     }
 
-    /// <summary>
-    /// 提现审核通过出账：冻结 −amount（可用不动——冻结时就已排除在可用外）。
-    /// 钱在此步真正离开用户侧；打款完成不再动余额。
-    /// </summary>
     public virtual async Task<Guid> DeductFrozenAsync(
         Guid userId, CollectionCurrency currency, decimal amount, Guid withdrawOrderId)
     {
@@ -547,7 +498,7 @@ public class CollectionBalanceManager : DomainService
             dbContext, userId, currency, BalanceActions.WithdrawSettle, -amount, withdrawOrderId);
         if (!inserted)
         {
-            return txnId; // 幂等重放：不动两桶
+            return txnId;
         }
 
         var balances = await dbContext.Database
@@ -568,10 +519,6 @@ public class CollectionBalanceManager : DomainService
         return txnId;
     }
 
-    /// <summary>
-    /// 提现广播失败退款：加回可用余额（走充值同一 upsert，无余额行也能建行）。
-    /// 只用于审核后失败终态；撤单/拒绝走 <see cref="UnfreezeAsync"/>。
-    /// </summary>
     public virtual async Task<Guid> RefundAsync(
         Guid userId, CollectionCurrency currency, decimal amount, Guid withdrawOrderId)
     {
@@ -601,7 +548,7 @@ public class CollectionBalanceManager : DomainService
             dbContext, userId, currency, BalanceActions.WithdrawRefund, amount, withdrawOrderId);
         if (!inserted)
         {
-            return txnId; // 幂等重放：不加余额
+            return txnId;
         }
 
         var balanceAfter = await AddToBalanceAsync(dbContext, userId, currency, amount, _clock.Now);
@@ -609,11 +556,6 @@ public class CollectionBalanceManager : DomainService
         return txnId;
     }
 
-    /// <summary>
-    /// 提现动作的流水行插入（幂等探针）：IdempotencyKey = W:{提现单}:{动作}，冲突目标全列唯一索引。
-    /// 返回 (流水 Id, 是否新插入)；重放同键：金额/币种/用户一致返回 (原流水, false)，
-    /// 不一致抛 WithdrawActionConflict（调用方状态机错乱）。
-    /// </summary>
     private async Task<(Guid TxnId, bool Inserted)> InsertWithdrawTxnRowAsync(
         CollectionDbContext dbContext, Guid userId, CollectionCurrency currency,
         string action, decimal signedAmount, Guid withdrawOrderId)
@@ -622,7 +564,7 @@ public class CollectionBalanceManager : DomainService
         var idempotencyKey = BalanceIdempotencyKeys.ForWithdrawOrder(withdrawOrderId, action);
         var txnId = GuidGenerator.Create();
 
-        var inserted = await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+        var inserted = await dbContext.Database.ExecuteSqlAsync($"""
             INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
             VALUES ({txnId}, {userId}, {(int)currency}, {action}, {signedAmount}, {0m}, {idempotencyKey}, {CollectionBusinessTypes.Withdraw}, {withdrawOrderId}, NULL, NULL, {now})
             ON CONFLICT ("IdempotencyKey") DO NOTHING
@@ -647,7 +589,6 @@ public class CollectionBalanceManager : DomainService
         return (txnId, true);
     }
 
-    /// <summary>冻结桶不足的完整性异常：带当前两桶现场便于人工核查。</summary>
     private async Task<BusinessException> BalanceStateConflictAsync(
         CollectionDbContext dbContext, Guid userId, CollectionCurrency currency,
         string operation, decimal amount, Guid withdrawOrderId)
@@ -666,7 +607,6 @@ public class CollectionBalanceManager : DomainService
             .WithData("Amount", CollectionAmounts.Format(amount));
     }
 
-    /// <summary>人工调账原语。调用方在同一事务中完成审批状态与总账过账。</summary>
     public virtual async Task<Guid> ApplyAdjustmentAsync(
         Guid adjustmentId, Guid userId, CollectionCurrency currency, decimal amount)
     {
@@ -687,7 +627,7 @@ public class CollectionBalanceManager : DomainService
         var key = "adjustment:" + adjustmentId.ToString("D");
         var txnId = GuidGenerator.Create();
         var now = _clock.Now;
-        var inserted = await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+        var inserted = await dbContext.Database.ExecuteSqlAsync($"""
             INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
             VALUES ({txnId}, {userId}, {(int)currency}, {BalanceActions.ManualAdjust}, {amount}, {0m}, {key}, {AbpAdmin.Ledger.Integration.Contracts.FinanceBizTypes.WalletAdjustment}, {adjustmentId}, NULL, NULL, {now})
             ON CONFLICT ("IdempotencyKey") DO NOTHING
@@ -740,10 +680,6 @@ public class CollectionBalanceManager : DomainService
         return txnId;
     }
 
-    // ── 内部 ─────────────────────────────────────────────────────────────────────────────
-
-
-    /// <summary>余额行加钱（回冲/充值/提现退款共用同一 upsert；带符号语义由调用方保证为正数）。</summary>
     private async Task<decimal> AddToBalanceAsync(
         Microsoft.EntityFrameworkCore.DbContext dbContext, Guid userId, CollectionCurrency currency, decimal amount, DateTime now)
     {
@@ -759,15 +695,13 @@ public class CollectionBalanceManager : DomainService
         return balances.Count > 0 ? balances[0] : amount;
     }
 
-    /// <summary>把本次记账后的可用余额写回流水。</summary>
     private static Task<int> SetBalanceAfterAsync(
         Microsoft.EntityFrameworkCore.DbContext dbContext, Guid txnId, decimal balanceAfter)
     {
-        return dbContext.Database.ExecuteSqlInterpolatedAsync(
+        return dbContext.Database.ExecuteSqlAsync(
             $"UPDATE \"ColBalanceTxns\" SET \"BalanceAfter\" = {balanceAfter} WHERE \"Id\" = {txnId}");
     }
 
-    /// <summary>拒绝加入非事务工作单元，防止流水与余额各自提交。</summary>
     private void AssertAmbientTransactionIfAny()
     {
         var current = _unitOfWorkManager.Current;
@@ -777,20 +711,6 @@ public class CollectionBalanceManager : DomainService
                 "DebitAsync/CreditAsync must run inside a transactional unit of work (or none, so one can be self-opened). " +
                 "A non-transactional ambient unit of work would autocommit each statement separately and orphan the ledger row on failure.");
         }
-    }
-
-    /// <summary>查询助手：没有环境工作单元时（直连场景/测试）自开一个非事务 UoW 再查。</summary>
-    private async Task<T> QueryAsync<T>(Func<Task<T>> read)
-    {
-        if (_unitOfWorkManager.Current != null)
-        {
-            return await read();
-        }
-
-        using var uow = _unitOfWorkManager.Begin();
-        var result = await read();
-        await uow.CompleteAsync();
-        return result;
     }
 
     private static void AssertStableCurrency(CollectionCurrency currency)
@@ -812,7 +732,6 @@ public class CollectionBalanceManager : DomainService
         dbContext.Database.SetCommandTimeout(TimeSpan.FromSeconds(seconds));
     }
 
-    /// <summary>事件挂在环境工作单元完成之后派发（计划第 3.2 节）；没有环境事务就立即发。</summary>
     private async Task PublishAfterCommitAsync(BalanceCreditedEto eto)
     {
         var current = _unitOfWorkManager.Current;
@@ -850,10 +769,6 @@ public class CollectionBalanceManager : DomainService
         return ChangeWalletRefundAsync(originalDebitTxnId, requestId, amount, creditWallet: true, confirmOnly: false);
     }
 
-    /// <summary>
-    /// 把说明系到已成功或已核实的退款上。不新增退款行，也不入钱包。
-    /// 双写未开启、待核实、金额不一致或原扣款已撤销时拒绝。
-    /// </summary>
     public virtual async Task LinkWalletRefundNoteAsync(Guid originalDebitTxnId, string requestId, decimal? amount = null)
     {
         AssertRequestId(requestId);
@@ -996,7 +911,7 @@ public class CollectionBalanceManager : DomainService
         {
             var now = _clock.Now;
             balanceTxnId = GuidGenerator.Create();
-            var inserted = await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            var inserted = await dbContext.Database.ExecuteSqlAsync($"""
                 INSERT INTO "ColBalanceTxns" ("Id", "UserId", "Currency", "Action", "Amount", "BalanceAfter", "IdempotencyKey", "BusinessType", "BusinessId", "RefTxnId", "ReversedAt", "CreationTime")
                 VALUES ({balanceTxnId}, {debit.UserId}, {(int)debit.Currency}, {BalanceActions.WalletRefund}, {amount}, {0m}, {"wallet-refund:" + debit.Id.ToString("N") + ":" + requestId}, {debit.BusinessType}, {debit.BusinessId}, {debit.Id}, NULL, {now})
                 ON CONFLICT ("IdempotencyKey") DO NOTHING
@@ -1038,14 +953,13 @@ public class CollectionBalanceManager : DomainService
 
     public virtual Task<bool> HasWalletRefundAsync(Guid balanceTxnId)
     {
-        return QueryAsync(async () =>
+        return _unitOfWorkManager.ReadAsync(async () =>
         {
             var dbContext = await _dbContextProvider.GetDbContextAsync();
             return await dbContext.WalletRefunds.AnyAsync(refund => refund.OriginalDebitTxnId == balanceTxnId);
         });
     }
 
-    /// <summary>请求号是同一扣款下的幂等键，空值或超长会让两笔退款共用或写不进唯一索引。</summary>
     private static void AssertRequestId(string requestId)
     {
         if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 64 || requestId.Any(char.IsControl))
@@ -1068,14 +982,12 @@ public class CollectionBalanceManager : DomainService
 
     private static Task LockDebitAsync(CollectionDbContext dbContext, Guid debitId)
     {
-        return dbContext.Database.ExecuteSqlInterpolatedAsync(
+        return dbContext.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM \"ColBalanceTxns\" WHERE \"Id\" = {debitId} FOR UPDATE");
     }
 
-    private async Task<bool> WalletLedgerEnforcedAsync()
-    {
-        return await _settingProvider.IsTrueAsync(CollectionSettings.WalletLedger.Enforce);
-    }
+    private Task<bool> WalletLedgerEnforcedAsync() =>
+        _settingProvider.IsTrueAsync(CollectionSettings.WalletLedger.Enforce);
 
     private async Task EnsureWalletMatchesLedgerAsync(Guid userId, CollectionCurrency currency)
     {

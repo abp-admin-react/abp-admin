@@ -175,7 +175,7 @@ public class LegacyWalletImportTests : CollectionTestBase
     private async Task InCollectionAsync(Func<CollectionDbContext, Task> action)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         await action(db);
         await uow.CompleteAsync();
     }

@@ -3,7 +3,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Data;
-using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Settings;
 using Microsoft.EntityFrameworkCore;
 using Volo.Abp.EntityFrameworkCore;
@@ -16,9 +15,6 @@ using Volo.Abp.Settings;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>
-/// 按代币推进充值游标。每轮读取当前扫链设置，单个代币失败时继续扫描其他代币。
-/// </summary>
 public class DepositScanWorker : CollectionChainWorkerBase
 {
     public DepositScanWorker(
@@ -93,7 +89,6 @@ public class DepositScanWorker : CollectionChainWorkerBase
             }
         }
 
-        // 从数据库一次读取全部代币的已提交进度，包含禁用代币和本轮失败的代币。
         if (pusher != null)
         {
             try
@@ -124,9 +119,6 @@ public class DepositScanWorker : CollectionChainWorkerBase
     }
 }
 
-/// <summary>
-/// 按代币执行归集轮次。归集管理器按已提交的变化通知运营端。
-/// </summary>
 public class SweepWorker : CollectionChainWorkerBase
 {
     public SweepWorker(
@@ -170,7 +162,6 @@ public class SweepWorker : CollectionChainWorkerBase
             .Where(t => t.NetworkId == network.Id && t.IsEnabled)
             .ToListAsync(ct);
 
-        // 网关在工作单元内组装（key 池查询/LastUsedAt 回写要活的上下文）
         var gateway = await CreateGatewayAsync(factory, db, network, Logger);
         if (gateway == null) return;
         await uow.CompleteAsync();

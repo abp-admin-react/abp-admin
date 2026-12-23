@@ -1,9 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
-using System.Numerics;
-using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Balances;
@@ -16,13 +13,11 @@ using AbpAdmin.Collection.Services;
 using AbpAdmin.Collection.Settings;
 using AbpAdmin.Collection.Withdrawals;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Shouldly;
 using Volo.Abp;
 using Volo.Abp.DistributedLocking;
 using Volo.Abp.EntityFrameworkCore;
-using Volo.Abp.Security.Claims;
 using Volo.Abp.Security.Encryption;
 using Volo.Abp.SettingManagement;
 using Volo.Abp.Settings;
@@ -56,7 +51,7 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
     private async Task<(ColNetwork Network, ColToken Usdt)> ArrangeSeededNetworkWithWalletAsync()
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var encryptor = GetRequiredService<IStringEncryptionService>();
         var network = await db.Networks.OrderBy(n => n.CreationTime).FirstAsync();
         network.WithdrawVaultAddress = HotWallet;
@@ -84,14 +79,6 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
         return app;
     }
 
-    private IDisposable UseAdminPrincipal() =>
-        GetRequiredService<ICurrentPrincipalAccessor>().Change(new ClaimsPrincipal(
-            new ClaimsIdentity(new[]
-            {
-                new Claim(AbpClaimTypes.UserId, AdminId.ToString()),
-                new Claim(AbpClaimTypes.UserName, "admin"),
-            }, "Testing")));
-
     [Fact]
     public async Task HotWalletWatch_Prefers_Rpc_GetLogs_Without_Calling_Etherscan()
     {
@@ -112,7 +99,7 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
 
         gateway.AddressTransferReads.ShouldBeEmpty("RPC 正常时热钱包监控不得依赖 Etherscan");
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var txns = await db.HotWalletTxns.AsNoTracking().ToListAsync();
         txns.Count.ShouldBe(2);
         txns.Single(t => t.TxHash == outHash).Status.ShouldBe(HotWalletTxnStatus.Anomaly);
@@ -154,13 +141,13 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
     {
         var (network, usdt) = await ArrangeSeededNetworkWithWalletAsync();
         var gateway = new FakeChainGateway(head: 500);
-        await Watch.RunRoundAsync(network, gateway, 15, CancellationToken.None); // 基线 485
+        await Watch.RunRoundAsync(network, gateway, 15, CancellationToken.None);
 
         var lateHash = "0x" + new string('c', 64);
         var orderId = Guid.NewGuid();
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             db.WithdrawOrders.Add(new ColWithdrawOrder(orderId)
             {
                 UserId = User1,
@@ -181,7 +168,7 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
             await uow.CompleteAsync();
         }
 
-        gateway.Head = 510; // safeHead = 495
+        gateway.Head = 510;
         gateway.Logs[usdt.ContractAddress] =
         [
             new(lateHash, 0, HotWallet, Counterparty, "10000000000000000000", 490),
@@ -190,16 +177,15 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
 
         using (var check1 = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             var row = await db.HotWalletTxns.AsNoTracking().SingleAsync(t => t.TxHash == lateHash);
             row.Status.ShouldBe(HotWalletTxnStatus.Anomaly);
             await check1.CompleteAsync();
         }
 
-        // 迟到认领写回 WithdrawOrder.TxHash，下一轮自动晋升 Anomaly -> Matched
         using (var patch = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.WithdrawOrders.Where(o => o.Id == orderId)
                 .ExecuteUpdateAsync(s => s.SetProperty(o => o.TxHash, lateHash));
             await patch.CompleteAsync();
@@ -208,7 +194,7 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
         await Watch.RunRoundAsync(network, gateway, 15, CancellationToken.None);
         using (var check2 = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             var row = await db.HotWalletTxns.AsNoTracking().SingleAsync(t => t.TxHash == lateHash);
             row.Status.ShouldBe(HotWalletTxnStatus.Matched);
             row.MatchedWithdrawId.ShouldBe(orderId);
@@ -223,9 +209,8 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
         await SettingManager.SetGlobalAsync(CollectionSettings.Withdraw.AutoHaltOnAnomaly, "true");
 
         var gateway = new FakeChainGateway(head: 500);
-        await Watch.RunRoundAsync(network, gateway, 15, CancellationToken.None); // 基线 485
+        await Watch.RunRoundAsync(network, gateway, 15, CancellationToken.None);
 
-        // 未确认块 498 (> safeHead 485) 出现未知出账：仅实时告警，不得提前熔断且游标不动
         var stealHash = "0x" + new string('d', 64);
         gateway.Logs[usdt.ContractAddress] =
         [
@@ -237,19 +222,18 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
         (await Settings.IsTrueAsync(CollectionSettings.Withdraw.Halt)).ShouldBeFalse("未确认区不得直接触发自动停机熔断");
         using (var check = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             (await db.HotWalletTxns.AnyAsync(t => t.TxHash == stealHash)).ShouldBeFalse("未确认区不得写入已确认流水表");
             (await db.HotWalletWatchStates.SingleAsync(s => s.TokenId == usdt.Id)).LastScannedBlock.ShouldBe(485L);
             await check.CompleteAsync();
         }
 
-        // 区块确认推进后（safeHead >= 498），写入 Anomaly 流水并触发 AutoHalt
-        gateway.Head = 520; // safeHead = 505
+        gateway.Head = 520;
         await Watch.RunRoundAsync(network, gateway, 15, CancellationToken.None);
 
         (await Settings.IsTrueAsync(CollectionSettings.Withdraw.Halt)).ShouldBeTrue("已确认异常出账必须触发 AutoHalt");
         using var check2 = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db2 = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db2 = await GetCollectionDbAsync();
         var row = await db2.HotWalletTxns.AsNoTracking().SingleAsync(t => t.TxHash == stealHash);
         row.Status.ShouldBe(HotWalletTxnStatus.Anomaly);
         await check2.CompleteAsync();
@@ -263,22 +247,21 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
 
         var gateway = new FakeChainGateway(head: 500);
         gateway.SeedTokenBalance(usdt, HotWallet, 1000m);
-        await Watch.RunRoundAsync(network, gateway, 15, CancellationToken.None); // 基线 485
+        await Watch.RunRoundAsync(network, gateway, 15, CancellationToken.None);
 
-        gateway.Head = 505; // safeHead = 490，触发首个 Checkpoint 记录 1000
+        gateway.Head = 505;
         await Watch.RunRoundAsync(network, gateway, 15, CancellationToken.None);
         (await Settings.IsTrueAsync(CollectionSettings.Withdraw.Halt)).ShouldBeFalse();
 
-        // 拨回上次 Checkpoint 时间，同时把实际余额降为 900（链上少了 100 且无对应出站流水）
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.HotWalletWatchStates.Where(s => s.TokenId == usdt.Id)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.LastCheckpointAt, DateTime.UtcNow.AddMinutes(-10)));
             await uow.CompleteAsync();
         }
 
-        gateway.Head = 510; // safeHead = 495
+        gateway.Head = 510;
         gateway.SeedTokenBalance(usdt, HotWallet, 900m);
         await Watch.RunRoundAsync(network, gateway, 15, CancellationToken.None);
 
@@ -309,16 +292,15 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
         gateway.ReceiptHashes = [txHash];
 
         await Broadcast.RecoverStuckBroadcastingAsync(network, gateway);
-        // 再跑一次幂等重放不会重复插行
         await Broadcast.RecoverStuckBroadcastingAsync(network, gateway);
 
         using var check = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var log = await db.GasFeeLogs.AsNoTracking().SingleAsync(g => g.NetworkId == network.Id && g.TxHash == txHash);
         log.Purpose.ShouldBe(ChainTxPurpose.WithdrawPayout);
         log.RefId.ShouldBe(order.Id);
         log.GasUsed.ShouldBe(52_000L);
-        log.FeeBnb.ShouldBe(0.000104m); // 52_000 * 2 Gwei = 0.000104 BNB
+        log.FeeBnb.ShouldBe(0.000104m);
         await check.CompleteAsync();
     }
 
@@ -329,9 +311,8 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
         var gateway = new FakeChainGateway(head: 500);
         using var http = new HttpClient();
         var admin = CreateAdminWithFakeGateway(gateway, http);
-        using var principal = UseAdminPrincipal();
+        using var principal = UseNamedAdminPrincipal(AdminId);
 
-        // 1. ConfirmAddress 不匹配
         await Should.ThrowAsync<BusinessException>(() => admin.SetWithdrawVaultAsync(new SetWithdrawVaultInput
         {
             Address = SecondWallet,
@@ -339,7 +320,6 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
             PrivateKey = SecondWalletKey,
         }));
 
-        // 2. 目标地址存在 EIP-7702 字节码
         gateway.AddressCodes[SecondWallet] = "0xef01001111111111111111111111111111111111111111";
         await Should.ThrowAsync<BusinessException>(() => admin.SetWithdrawVaultAsync(new SetWithdrawVaultInput
         {
@@ -349,10 +329,9 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
         }));
         gateway.AddressCodes.Clear();
 
-        // 3. 存在 Broadcasting 在途提现单时禁止轮换热钱包
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             db.WithdrawOrders.Add(new ColWithdrawOrder(Guid.NewGuid())
             {
                 UserId = User1,
@@ -389,11 +368,11 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
         var gateway = new FakeChainGateway(head: 500)
         {
             LatestTxCountSeed = 14,
-            TxCountSeed = 15, // pending(15) > latest(14)
+            TxCountSeed = 15,
         };
         using var http = new HttpClient();
         var admin = CreateAdminWithFakeGateway(gateway, http);
-        using var principal = UseAdminPrincipal();
+        using var principal = UseNamedAdminPrincipal(AdminId);
 
         var status = await admin.GetWalletNonceStatusAsync();
         status.WithdrawHotWallet.Configured.ShouldBeTrue();
@@ -402,7 +381,6 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
         status.WithdrawHotWallet.PendingNonce.ShouldBe(15L);
         status.WithdrawHotWallet.HasPendingGap.ShouldBeTrue();
 
-        // 非队头 nonce 拒绝清理
         await Should.ThrowAsync<BusinessException>(() => admin.PurgeStuckNonceAsync(new PurgeStuckNonceInput
         {
             Target = "WithdrawHotWallet",
@@ -410,7 +388,6 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
             Reason = "wrong nonce",
         }));
 
-        // 合法队头 nonce=14 清理：发送 0-BNB 自转并记录 ColChainTxAttempt
         var purged = await admin.PurgeStuckNonceAsync(new PurgeStuckNonceInput
         {
             Target = "WithdrawHotWallet",
@@ -427,7 +404,7 @@ public class Phase2WatchAndSafetyTests : CollectionTestBase
         tx.Nonce.ShouldBe(14L);
 
         using var check = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var attempt = await db.ChainTxAttempts.AsNoTracking()
             .SingleAsync(a => a.NetworkId == network.Id && a.TxHash == purged.TxHash);
         attempt.Purpose.ShouldBe(ChainTxPurpose.SponsorHeadSelfTransfer);

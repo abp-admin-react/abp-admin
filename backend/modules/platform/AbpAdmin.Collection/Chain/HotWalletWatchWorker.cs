@@ -13,10 +13,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>
-/// 热钱包逐笔监控 worker（薄壳）：轮逻辑在 <see cref="HotWalletWatchManager"/>（可注入假网关直测）。
-/// 开关/间隔热读设置（Collection.Chain.HotWalletWatch*，默认关/300s）；只读监控不碰签名面。
-/// </summary>
 public class HotWalletWatchWorker : CollectionChainWorkerBase
 {
     public HotWalletWatchWorker(
@@ -34,7 +30,6 @@ public class HotWalletWatchWorker : CollectionChainWorkerBase
 
     protected override string LockKey => CollectionConsts.HotWalletWatchLockKey;
 
-    /// <summary>测试桥：宿主注册测试断言轮锁键（internal + InternalsVisibleTo）。</summary>
     internal string LockKeyExposeForTest() => LockKey;
 
     protected override async Task<WorkerRoundPlan> GetRoundPlanAsync(IServiceProvider scopedServices)

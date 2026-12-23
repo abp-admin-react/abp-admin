@@ -39,7 +39,7 @@ public class CollectionRefundService(
     public virtual async Task<CollectionRefundDto> RequestAsync(
         RequestCollectionRefundInput input, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        currentTenant.AssertHost();
         if (!CollectionAmounts.TryParsePositiveExact(input.Amount, input.Currency, out var amount))
         {
             throw new BusinessException(CollectionErrorCodes.InvalidAmount);
@@ -56,7 +56,6 @@ public class CollectionRefundService(
         using (var uow = BeginTransaction())
         {
             var db = await dbContextProvider.GetDbContextAsync();
-            // 同一收款的创建和结果确认共用父行锁。失败释放的额度也在此锁下可见。
             collection = await LockCollectionAsync(db, input.CollectionId, cancellationToken);
             var existing = await db.Set<ColCollectionRefund>().SingleOrDefaultAsync(
                 row => row.CollectionId == input.CollectionId && row.RequestId == input.RequestId, cancellationToken);
@@ -112,7 +111,7 @@ public class CollectionRefundService(
 
     public virtual async Task<CollectionRefundDto> GetAsync(Guid refundId, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        currentTenant.AssertHost();
         using var uow = BeginRead();
         var db = await dbContextProvider.GetDbContextAsync();
         var refund = await ReadRefundAsync(db, refundId, cancellationToken);
@@ -123,7 +122,7 @@ public class CollectionRefundService(
     public virtual async Task<IReadOnlyList<CollectionRefundDto>> ListAsync(
         Guid collectionId, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        currentTenant.AssertHost();
         using var uow = BeginRead();
         var db = await dbContextProvider.GetDbContextAsync();
         var refunds = await db.Set<ColCollectionRefund>().AsNoTracking().Where(row => row.CollectionId == collectionId)
@@ -134,7 +133,7 @@ public class CollectionRefundService(
 
     public virtual async Task<CollectionRefundDto> QueryAsync(Guid refundId, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        currentTenant.AssertHost();
         ColCollectionRefund refund;
         ColCollection collection;
         using (var uow = BeginRead())
@@ -156,7 +155,6 @@ public class CollectionRefundService(
         if (outcome.Outcome == CollectionRefundOutcome.NotFound &&
             await TryClaimSubmissionAsync(refund, cancellationToken))
         {
-            // 只有渠道确认查无此单才补提交，始终复用原商户退款号。
             return await SubmitAsync(gateway, refund, collection, cancellationToken);
         }
 
@@ -166,7 +164,7 @@ public class CollectionRefundService(
     public virtual async Task<CollectionRefundDto> ConfirmAsync(
         CollectionRefundConfirmationInput input, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        currentTenant.AssertHost();
         if (input.Outcome is not (CollectionRefundOutcome.Pending or CollectionRefundOutcome.Succeeded or CollectionRefundOutcome.Failed)
             || string.IsNullOrWhiteSpace(input.MerchantRefundNo)
             || (input.Outcome == CollectionRefundOutcome.Succeeded && input.ChannelRefundNo == null)
@@ -198,7 +196,6 @@ public class CollectionRefundService(
                 if (input.Outcome == CollectionRefundOutcome.Succeeded)
                 {
                     refund.Status = CollectionRefundStatus.Succeeded;
-                    // PostgreSQL stores timestamps at microsecond precision. Return the same value on replay.
                     var now = clock.Now;
                     refund.SucceededAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
                     CollectionPaymentEventOutbox.Enqueue(db, new CollectionRefundSucceededEto
@@ -221,7 +218,6 @@ public class CollectionRefundService(
             }
             else if (refund.Status == CollectionRefundStatus.Failed && input.Outcome == CollectionRefundOutcome.Succeeded)
             {
-                // Failed 已释放可退额度。收到相反的终态证据必须对账，不能静默修改已释放额度。
                 throw new BusinessException(CollectionRefundErrorCodes.RefundEvidenceMismatch);
             }
 
@@ -237,7 +233,7 @@ public class CollectionRefundService(
 
     public virtual async Task ReconcileAsync(CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        currentTenant.AssertHost();
         using var slots = new SemaphoreSlim(CollectionMerchantRoute.MaxConcurrentMerchants);
         await Task.WhenAll(Routes(gateways).Select(route => route.RunAsync(
             CollectionMerchantRoute.RefundTask, scopeFactory, slots, ReconcileRouteAsync, cancellationToken)));
@@ -251,7 +247,7 @@ public class CollectionRefundService(
 
     private async Task ReconcileMerchantAsync(CollectionMerchantRoute route, CancellationToken cancellationToken)
     {
-        AssertHost();
+        currentTenant.AssertHost();
         Guid[] candidates;
         using (var uow = BeginRead())
         {
@@ -331,7 +327,6 @@ public class CollectionRefundService(
         catch (BusinessException exception) when (exception.Code is CollectionRefundErrorCodes.RefundEvidenceMismatch
             or CollectionRefundErrorCodes.RefundProviderReferenceConflict)
         {
-            // 返回的证据与退款单不符，保留待处理状态和已占额度，供后续查单。
             await MarkUnknownAsync(refund.Id, cancellationToken);
             throw;
         }
@@ -387,7 +382,7 @@ public class CollectionRefundService(
     private static async Task<ColCollection> LockCollectionAsync(
         CollectionDbContext db, Guid id, CancellationToken cancellationToken)
     {
-        var rows = await db.Collections.FromSqlInterpolated($"""
+        var rows = await db.Collections.FromSql($"""
             SELECT * FROM "ColCollections" WHERE "Id" = {id} FOR UPDATE
             """).AsNoTracking().ToListAsync(cancellationToken);
         return rows.SingleOrDefault() ?? throw new EntityNotFoundException(typeof(ColCollection), id);
@@ -409,14 +404,6 @@ public class CollectionRefundService(
         unitOfWorkManager.Begin(requiresNew: true, isTransactional: true, isolationLevel: IsolationLevel.ReadCommitted);
 
     private IUnitOfWork BeginRead() => unitOfWorkManager.Begin(requiresNew: true, isTransactional: false);
-
-    private void AssertHost()
-    {
-        if (currentTenant.Id.HasValue)
-        {
-            throw new BusinessException(CollectionErrorCodes.HostOnly);
-        }
-    }
 
     private static CollectionRefundDto Map(ColCollectionRefund refund) => new()
     {

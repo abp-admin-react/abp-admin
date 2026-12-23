@@ -9,7 +9,6 @@ using Volo.Abp.EntityFrameworkCore.Modeling;
 
 namespace AbpAdmin.Collection.Payments;
 
-/// <summary>在收款或退款状态提交的同一事务中记录待投递事件。</summary>
 public static class CollectionPaymentEventOutbox
 {
     public static Guid Enqueue(CollectionDbContext db, CollectionCompletedEto message) =>

@@ -6,7 +6,6 @@ using HttpAgent;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>Keeps endpoint credentials out of HttpAgent diagnostics, including its exception logger.</summary>
 internal sealed class PrivateChainEndpointHandler : DelegatingHandler
 {
     private static readonly HttpRequestOptionsKey<Uri> EndpointKey = new("Collection.PrivateEndpoint");
@@ -30,7 +29,6 @@ internal sealed class PrivateChainEndpointHandler : DelegatingHandler
             return await base.SendAsync(request, cancellationToken);
         }
 
-        // HttpAgent logs the message URI after SendAsync faults. Keep it and the exception safe at that boundary.
         var origin = request.RequestUri;
         request.RequestUri = endpoint;
         try

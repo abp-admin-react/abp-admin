@@ -54,7 +54,6 @@ public class CollectionPaymentEventDispatcher(
             var item = await LockEventAsync(eventId, cancellationToken);
             if (item != null)
             {
-                // 发布与投递标记的提交之间可能中断，消费者必须能处理重复事件。
                 await PublishAsync(item);
                 item.MarkDelivered(clock.Now);
             }
@@ -74,7 +73,7 @@ public class CollectionPaymentEventDispatcher(
     {
         var db = await dbContextProvider.GetDbContextAsync();
         var now = clock.Now;
-        var rows = await db.Set<ColPaymentEvent>().FromSqlInterpolated($"""
+        var rows = await db.Set<ColPaymentEvent>().FromSql($"""
             SELECT * FROM "ColPaymentEvents"
             WHERE "Id" = {eventId} AND "DeliveredAt" IS NULL AND "NextAttemptAt" <= {now}
             FOR UPDATE SKIP LOCKED

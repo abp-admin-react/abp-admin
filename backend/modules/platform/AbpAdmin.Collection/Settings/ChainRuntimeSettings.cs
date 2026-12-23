@@ -11,11 +11,10 @@ public class ChainRuntimeSettings(ISettingRepository settings) : ITransientDepen
 {
     internal const int MinBudgetSeconds = 60;
     internal const int MaxBudgetSeconds = 3600;
-    internal const int MaxRecipients = 48; // Keep one atomic settings value within AbpSettings.Value (2048 characters).
+    internal const int MaxRecipients = 48;
 
     internal static bool IsValidBudget(int seconds) => seconds is >= MinBudgetSeconds and <= MaxBudgetSeconds;
 
-    /// <summary>按数据库提交顺序读取配置。空值使用部署默认值，空收件人名单只写日志。</summary>
     internal async Task<ChainRuntimeSettingsDto?> ReadAsync()
     {
         var value = (await settings.FindAsync(CollectionSettings.Chain.Runtime,

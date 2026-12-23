@@ -21,7 +21,6 @@ internal static class ProviderCredentialStatus
         status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
 }
 
-/// <summary>Small, read-only probes of the same BSC APIs the chain workers use.</summary>
 public sealed class ChainProviderProbe(IHttpRemoteService http) : ITransientDependency
 {
     internal const string HttpClientName = "collection-provider-probe";
@@ -34,7 +33,6 @@ public sealed class ChainProviderProbe(IHttpRemoteService http) : ITransientDepe
         if (body is { } json && json.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
             && error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out var number))
         {
-            // A temporary blockchain/client feature restriction may also use 403.
             return number is -32049 or -32050 or -32051 or -32052 or -32053 or -32054 or -32060 or -32079
                 ? ProviderCredentialStatus.Invalid : ProviderCredentialStatus.Unavailable;
         }

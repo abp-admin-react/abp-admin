@@ -1,15 +1,11 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
-using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Chain;
 using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Security.Encryption;
@@ -18,110 +14,8 @@ using Xunit;
 
 namespace AbpAdmin.Collection;
 
-public class SweepGasHardeningTests : CollectionTestBase
+public class SweepGasHardeningTests() : SweepTestBase("BSC-HARDEN-", 0.005m)
 {
-    private const string Mnemonic = "test test test test test test test test test test test test";
-    private const string MasterKey = "test-master-key";
-
-    private SweepManager NewSweepManager() => GetRequiredService<SweepManager>().WithMasterKey(MasterKey);
-
-    private async Task<(ColNetwork Network, ColToken Token, string GasAddress)> SeedNetworkAsync()
-    {
-        using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
-        var encryptor = GetRequiredService<IStringEncryptionService>();
-        var cipher = HdKeyService.Protect(Mnemonic, MasterKey, encryptor);
-        var gasAddress = HdKeyService.DeriveAddress(Mnemonic, HdKeyService.GasAddressIndex).ToLowerInvariant();
-        var network = new ColNetwork(Guid.NewGuid())
-        {
-            Name = "BSC-HARDEN-" + Guid.NewGuid().ToString("N")[..8],
-            ChainId = 56,
-            NodeLogResultCap = 100,
-            AutoCreditMaxAmount = 5000m,
-            RpcCipher = "x",
-            MnemonicCipher = cipher,
-            CreationTime = DateTime.UtcNow,
-        };
-        var token = new ColToken(Guid.NewGuid())
-        {
-            NetworkId = network.Id,
-            Symbol = "USDT",
-            ContractAddress = "0x55d398326f99059ff775485246999027b3197955",
-            Decimals = 18,
-            MinDeposit = "10",
-            IsEnabled = true,
-            LastScannedBlock = 100,
-            VaultAddress = "0x" + new string('v', 40),
-            CreationTime = DateTime.UtcNow,
-        };
-        await db.Networks.AddAsync(network);
-        await db.Tokens.AddAsync(token);
-        await db.SaveChangesAsync();
-        await uow.CompleteAsync();
-        return (network, token, gasAddress);
-    }
-
-    private async Task<(Guid TaskId, Guid OrderId, Guid AddressId, string Watched)> SeedQueuedTaskAsync(
-        ColNetwork network, ColToken token, decimal amount, int addressIndex = 2, long depositBlock = 120)
-    {
-        using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
-        var userId = Guid.NewGuid();
-        var addressId = Guid.NewGuid();
-        var watched = ("0x" + Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N")[..8]).ToLowerInvariant();
-        var taskId = Guid.NewGuid();
-        var orderId = Guid.NewGuid();
-        await db.DepositAddresses.AddAsync(new ColDepositAddress(addressId)
-        {
-            UserId = userId,
-            NetworkId = network.Id,
-            Address = watched,
-            AddressIndex = addressIndex,
-            CreationTime = DateTime.UtcNow,
-        });
-        await db.SweepTasks.AddAsync(new ColSweepTask(taskId)
-        {
-            NetworkId = network.Id,
-            TokenId = token.Id,
-            UserId = userId,
-            AddressId = addressId,
-            Address = watched,
-            AddressIndex = addressIndex,
-            Amount = amount,
-            Status = SweepTaskStatus.Queued,
-            StatusChangedAt = DateTime.UtcNow,
-            CreationTime = DateTime.UtcNow,
-        });
-        await db.DepositOrders.AddAsync(new ColDepositOrder(orderId)
-        {
-            NetworkId = network.Id,
-            TokenId = token.Id,
-            UserId = userId,
-            AddressId = addressId,
-            ToAddress = watched,
-            FromAddress = "0x" + new string('9', 40),
-            TxHash = "0x" + Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N"),
-            LogIndex = 0,
-            RawAmount = "20000000000000000000",
-            Amount = amount,
-            Fee = 0m,
-            ActualAmount = amount,
-            BlockNumber = depositBlock,
-            Status = DepositOrderStatus.Confirmed,
-            SweepTaskId = taskId,
-            CreationTime = DateTime.UtcNow,
-        });
-        await db.SaveChangesAsync();
-        await uow.CompleteAsync();
-        return (taskId, orderId, addressId, watched);
-    }
-
-    private Task RunRoundAsync(ColNetwork network, ColToken token, IBscChainGateway gateway, decimal fuelLimit = 0.005m)
-        => NewSweepManager().RunTokenRoundAsync(
-            network, token, gateway, 12, null, fuelLimit,
-            TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(120), 0.02m,
-            CancellationToken.None);
-
     [Fact]
     public async Task Gas_Sponsor_Serializes_Concurrent_Fueling_Tasks_Per_Network()
     {
@@ -140,13 +34,12 @@ public class SweepGasHardeningTests : CollectionTestBase
 
         gateway.BroadcastCount.ShouldBe(1, "同网络同一时刻只能有一笔在途打油");
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var rows = await db.SweepTasks.AsNoTracking().Where(t => t.NetworkId == network.Id).ToListAsync();
         rows.Count(t => t.GasTxHash != null).ShouldBe(1);
         var activeFuel = rows.Single(t => t.GasTxHash != null);
         activeFuel.GasNonceUsed.ShouldBe(10L);
 
-        // 确认第一笔打油并给 w1 BNB 到位后，下一轮才会释放第二笔打油
         var firstFuelHash = activeFuel.GasTxHash!;
         gateway.HasReceipt = true;
         gateway.ReceiptHashes = [firstFuelHash];
@@ -181,7 +74,7 @@ public class SweepGasHardeningTests : CollectionTestBase
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.SweepTasks.Where(t => t.Id == taskId)
                 .ExecuteUpdateAsync(s => s.SetProperty(t => t.GasBroadcastAt, DateTime.UtcNow.AddMinutes(-4)));
             await uow.CompleteAsync();
@@ -197,7 +90,7 @@ public class SweepGasHardeningTests : CollectionTestBase
         replaceGasWei.ShouldBeGreaterThanOrEqualTo(firstGasWei * 110 / 100 + 1);
 
         using var check = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var checkDb = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var checkDb = await GetCollectionDbAsync();
         var task = await checkDb.SweepTasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
         task.GasTxHash.ShouldBe(replaceCall.Hash);
         task.FuelBumpSteps.ShouldBe(1);
@@ -218,17 +111,16 @@ public class SweepGasHardeningTests : CollectionTestBase
         var (network, token, gasAddress) = await SeedNetworkAsync();
         var (taskId, _, _, watched) = await SeedQueuedTaskAsync(network, token, 20m, 2);
 
-        // 20 Gwei -> fuelBudget ≈ 20 * 5.96 Gwei * 100k * 1.5 ≈ 0.01788 BNB > 0.005 limit
         var gateway = new FakeChainGateway(head: 500) { GasPriceGwei = 20m };
         gateway.SeedTokenBalance(token, watched, 20m);
         gateway.BnbBalances[gasAddress] = 1m;
         gateway.BnbBalances[watched] = 0m;
 
-        await RunRoundAsync(network, token, gateway, fuelLimit: 0.005m);
+        await RunRoundAsync(network, token, gateway);
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             var task = await db.SweepTasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
             task.Status.ShouldBe(SweepTaskStatus.Fueling, "打油超限应保留在 Fueling 等待 gas 回落，不得永久 Failed");
             task.GasTxHash.ShouldBeNull();
@@ -236,7 +128,7 @@ public class SweepGasHardeningTests : CollectionTestBase
         gateway.BroadcastCount.ShouldBe(0);
 
         gateway.GasPriceGwei = 1m;
-        await RunRoundAsync(network, token, gateway, fuelLimit: 0.005m);
+        await RunRoundAsync(network, token, gateway);
         gateway.BroadcastCount.ShouldBe(1);
     }
 
@@ -249,7 +141,6 @@ public class SweepGasHardeningTests : CollectionTestBase
         var gateway = new FakeChainGateway(head: 500) { GasPriceGwei = 1m, TxCountSeed = 7, LatestTxCountSeed = 7 };
         gateway.SeedTokenBalance(token, watched, 20m);
         gateway.BnbBalances[gasAddress] = 1m;
-        // 够首笔 1 Gwei * 100k = 0.0001 BNB，但不够 1 档 1.25 Gwei * 100k = 0.000125 BNB
         gateway.BnbBalances[watched] = 0.000105m;
 
         await RunRoundAsync(network, token, gateway);
@@ -257,10 +148,9 @@ public class SweepGasHardeningTests : CollectionTestBase
         var firstSweepHash = gateway.Broadcasts.Single().Hash;
         gateway.BroadcastGasPrices[firstSweepHash].ShouldBe(BscGasPricePolicy.GweiToWei(1m));
 
-        // 超过重签宽限期：期望抬价 1 档但余额不足以支付，必须退回 Fueling 补油而非静默压价重签
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.SweepTasks.Where(t => t.Id == taskId)
                 .ExecuteUpdateAsync(s => s.SetProperty(t => t.BroadcastAt, DateTime.UtcNow.AddMinutes(-40)));
             await uow.CompleteAsync();
@@ -270,7 +160,7 @@ public class SweepGasHardeningTests : CollectionTestBase
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             var task = await db.SweepTasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
             task.Status.ShouldBe(SweepTaskStatus.Fueling);
             task.GasBumpSteps.ShouldBe(0, "退回 Fueling 时只保留已签发档位，避免回跳加档与后续加档叠加");
@@ -280,7 +170,6 @@ public class SweepGasHardeningTests : CollectionTestBase
         }
         gateway.BroadcastCount.ShouldBe(2);
 
-        // 打油确认、地址 BNB 补足后恢复 Sweeping 并以 bumped gas 重签同 nonce
         var fuelHash = gateway.Broadcasts[1].Hash;
         gateway.HasReceipt = true;
         gateway.ReceiptHashes = [fuelHash];
@@ -296,7 +185,7 @@ public class SweepGasHardeningTests : CollectionTestBase
             .ShouldBeGreaterThanOrEqualTo(gateway.BroadcastGasPrices[firstSweepHash] * 110 / 100 + 1);
         using (var uow2 = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db2 = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db2 = await GetCollectionDbAsync();
             var sweptTask = await db2.SweepTasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
             sweptTask.GasBumpSteps.ShouldBe(1);
         }
@@ -320,7 +209,7 @@ public class SweepGasHardeningTests : CollectionTestBase
 
         gateway.BroadcastCount.ShouldBe(0);
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var task = await db.SweepTasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
         task.Status.ShouldBe(SweepTaskStatus.Failed);
         task.Retryable.ShouldBeFalse();
@@ -337,13 +226,12 @@ public class SweepGasHardeningTests : CollectionTestBase
         gateway.BnbBalances[gasAddress] = 1m;
         gateway.BnbBalances[watched] = 0m;
 
-        // 第 1、2 轮保留在 Fueling 等待节点同步且禁止打油；连续第 3 轮仍不足才转永久失败
         await RunRoundAsync(network, token, gateway);
         await RunRoundAsync(network, token, gateway);
         gateway.BroadcastCount.ShouldBe(0);
         using (var midUow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var midDb = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var midDb = await GetCollectionDbAsync();
             var mid = await midDb.SweepTasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
             mid.Status.ShouldBe(SweepTaskStatus.Fueling);
             mid.PreflightDeficitCount.ShouldBe(2);
@@ -353,7 +241,7 @@ public class SweepGasHardeningTests : CollectionTestBase
 
         gateway.BroadcastCount.ShouldBe(0);
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var task = await db.SweepTasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
         task.Status.ShouldBe(SweepTaskStatus.Failed);
         task.Retryable.ShouldBeFalse();
@@ -370,7 +258,7 @@ public class SweepGasHardeningTests : CollectionTestBase
         var externalSweepHash = "0x" + new string('e', 64);
         var gateway = new FakeChainGateway(head: 500)
         {
-            LatestTxCountSeed = 1, // > 0 known hashes -> trigger discover
+            LatestTxCountSeed = 1,
             HasReceipt = true,
             ReceiptHashes = [externalSweepHash],
             ReceiptConfirmationsMet = true,
@@ -386,7 +274,7 @@ public class SweepGasHardeningTests : CollectionTestBase
 
         gateway.BroadcastCount.ShouldBe(0, "链上已有匹配归集，绝不再打油或重复归集");
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var task = await db.SweepTasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
         task.Status.ShouldBe(SweepTaskStatus.Swept);
         task.TxHash.ShouldBe(externalSweepHash);
@@ -402,14 +290,13 @@ public class SweepGasHardeningTests : CollectionTestBase
         {
             GasPriceGwei = 1m,
             LatestTxCountSeed = 22,
-            TxCountSeed = 23, // pending > latest 且无任何 Fueling 任务认领 nonce=22
+            TxCountSeed = 23,
         };
 
         var manager = NewSweepManager();
         await manager.RunSponsorHeadWatchdogAsync(network, gateway, CancellationToken.None);
         gateway.BroadcastCount.ShouldBe(0, "首次观测不立刻自转");
 
-        // 使用可控时钟验证：首次观测不动，6 分钟后实际发送 0-BNB 自转并记录 ColChainTxAttempt
         var fakeClock = new OffsetClock(DateTime.UtcNow);
         var managerWithFakeClock = new SweepManager(
             GetRequiredService<IDbContextProvider<CollectionDbContext>>(),
@@ -436,22 +323,10 @@ public class SweepGasHardeningTests : CollectionTestBase
         tx.Nonce.ShouldBe(22L);
 
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var attempt = await db.ChainTxAttempts.AsNoTracking()
             .SingleAsync(a => a.NetworkId == network.Id && a.Purpose == ChainTxPurpose.SponsorHeadSelfTransfer);
         attempt.Nonce.ShouldBe(22L);
         attempt.Status.ShouldBe(ChainTxAttemptStatus.Broadcasted);
-    }
-
-    private sealed class OffsetClock(DateTime initialUtc) : Volo.Abp.Timing.IClock
-    {
-        public DateTime UtcNow { get; set; } = initialUtc;
-        public DateTime Now => UtcNow;
-        public DateTimeKind Kind => DateTimeKind.Utc;
-        public bool SupportsMultipleTimezone => true;
-        public DateTime Normalize(DateTime dateTime) => dateTime;
-        public DateTime ConvertToUserTime(DateTime dateTime) => dateTime;
-        public DateTimeOffset ConvertToUserTime(DateTimeOffset dateTimeOffset) => dateTimeOffset;
-        public DateTime ConvertToUtc(DateTime dateTime) => dateTime.Kind == DateTimeKind.Utc ? dateTime : DateTime.SpecifyKind(dateTime, DateTimeKind.Utc);
     }
 }

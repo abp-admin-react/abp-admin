@@ -5,7 +5,6 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using AbpAdmin.Collection.Balances;
 using AbpAdmin.Collection.Chain;
 using AbpAdmin.Collection.Contracts;
 using AbpAdmin.Collection.Data;
@@ -22,18 +21,10 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Withdrawals;
 
-/// <summary>
-/// 提现广播与卡单恢复管理器：每轮依次执行回执确认/卡单仲裁、小额自动审与待广播出款。
-/// 发送前在 AccountSlot 锁内通过 AllocateSerialNonceAsync 单调分配 nonce 并预落库 ColChainTxAttempts，
-/// 按 RetryCount 抬价（热钱包 BNB 不足拒绝静默压价）；Broadcasting 阶段全候选查回执并支持同 nonce
-/// 3 分钟卡死队头加价替换（allowSiblingAttemptHash）；无哈希超时先查本地签名尝试，再按原发送方与 nonce 仲裁。
-/// </summary>
 public class WithdrawBroadcastManager : DomainService
 {
-    /// <summary>签名临界区（进程内串行；跨实例由 worker 的 Redis 轮锁兜底）。</summary>
     private static readonly SemaphoreSlim SignGate = new(1, 1);
 
-    /// <summary>提现队头未出块时同 nonce 抬价替换等待期。</summary>
     internal static readonly TimeSpan WithdrawHeadReplaceAfter = TimeSpan.FromMinutes(3);
 
     private readonly IDbContextProvider<CollectionDbContext> _dbContextProvider;
@@ -71,7 +62,6 @@ public class WithdrawBroadcastManager : DomainService
         _alerts = alerts;
     }
 
-    /// <summary>一轮：卡单恢复 → 小额自动审 → 广播队列。任一段失败不挡下一段。</summary>
     public virtual async Task RunRoundAsync(
         ColNetwork network, IBscChainGateway gateway,
         int autoApproveBatch, int broadcastBatch, CancellationToken ct = default)
@@ -107,7 +97,6 @@ public class WithdrawBroadcastManager : DomainService
         });
     }
 
-    /// <summary>无环境工作单元时自开一个非事务 UoW（读 + 守卫式 ExecuteUpdate 够用）。</summary>
     private async Task WithDbScopeAsync(Func<Task> body)
     {
         if (_unitOfWorkManager.Current != null)
@@ -120,8 +109,6 @@ public class WithdrawBroadcastManager : DomainService
         await body();
         await uow.CompleteAsync();
     }
-
-    // ── ① 回执确认 + 卡单恢复 ─────────────────────────────────────────────────────────────
 
     public virtual Task RecoverStuckBroadcastingAsync(
         ColNetwork network, IBscChainGateway gateway, CancellationToken ct = default)
@@ -139,7 +126,6 @@ public class WithdrawBroadcastManager : DomainService
 
         var tokenCache = new Dictionary<CollectionCurrency, ColToken>();
 
-        // ① 有哈希的 Broadcasting：每轮全候选查回执；长期未出块则对热钱包队头同 nonce 抬价替换
         var withHash = await dbContext.WithdrawOrders.AsNoTracking()
             .Where(o => o.Status == WithdrawStatus.Broadcasting && o.TxHash != null && o.NetworkName == network.Name)
             .OrderBy(o => o.StatusChangedAt)
@@ -237,7 +223,6 @@ public class WithdrawBroadcastManager : DomainService
 
                     if (order.RetryCount + 1 >= maxRetries)
                     {
-                        // 回执失败（revert）= 链上可证未出款：自动退款终态，不等人
                         await AutoRefundAsync(order, WithdrawStatus.Broadcasting,
                             $"链上回执失败且重试次数用尽（RetryCount={order.RetryCount}），自动退款");
                     }
@@ -253,7 +238,6 @@ public class WithdrawBroadcastManager : DomainService
             }
         }
 
-        // ② 无哈希且超时的 Broadcasting：正向证据才能自动重试或退款。
         var stuckNoHash = await dbContext.WithdrawOrders.AsNoTracking()
             .Where(o => o.Status == WithdrawStatus.Broadcasting && o.TxHash == null && o.StatusChangedAt < cutoff
                         && o.NetworkName == network.Name)
@@ -324,15 +308,10 @@ public class WithdrawBroadcastManager : DomainService
         NoMatch,
     }
 
-    /// <summary>
-    /// 按原发送方、收款地址和净额寻找转账，再用原发送方的 nonce 核对交易。
-    /// 转账日志没有 nonce，同地址同金额也可能属于不同单据。哈希未被别单使用且原尝试未变才保存。
-    /// </summary>
     private async Task<AdoptResult> TryAdoptTxHashAsync(
         ColWithdrawOrder order, ColToken token, string sender,
         IBscChainGateway gateway, CancellationToken ct)
     {
-        // 先核对广播前落库的 ColChainTxAttempts（无需外部浏览器即可认领原尝试）
         if (order.NonceUsed is long usedNonce)
         {
             var dbContext = await _dbContextProvider.GetDbContextAsync();
@@ -356,7 +335,7 @@ public class WithdrawBroadcastManager : DomainService
         }
 
         var head = await gateway.GetLatestBlockNumberAsync(ct);
-        var fromBlock = Math.Max(0, head - 43_200); // 超出查找窗口的订单保留人工核对路径。
+        var fromBlock = Math.Max(0, head - 43_200);
         var page = 1;
         const int maxPages = 10;
         while (!ct.IsCancellationRequested)
@@ -414,7 +393,6 @@ public class WithdrawBroadcastManager : DomainService
         return AdoptResult.NoMatch;
     }
 
-    /// <summary>核对原尝试后清除其广播信息，将订单重新排队并递增重试次数。</summary>
     private async Task<bool> RequeueToProcessingAsync(ColWithdrawOrder order, WithdrawStatus from, string reason, CancellationToken ct)
     {
         var dbContext = await _dbContextProvider.GetDbContextAsync();
@@ -435,10 +413,6 @@ public class WithdrawBroadcastManager : DomainService
         return rows > 0;
     }
 
-    /// <summary>
-    /// 自动退款终态：回执失败或 nonce 被另一笔已完结交易占用 → BroadcastFailed → Rejected，
-    /// 净额+手续费自动退回用户可用，告警留痕（可见但不阻塞——不需要人解除状态）。
-    /// </summary>
     private async Task AutoRefundAsync(ColWithdrawOrder order, WithdrawStatus from, string reason)
     {
         if (!await MarkFailedAsync(order, from, reason))
@@ -457,7 +431,6 @@ public class WithdrawBroadcastManager : DomainService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // 失败状态已经提交，退款仍可由管理端处理。
             Logger.LogError(ex, "{Prefix}提现单 {OrderId} 自动退款失败（单据已转 BroadcastFailed），需人工退款",
                 CollectionConsts.AlertPrefixWithdrawHotWallet, order.Id);
             await _alerts.RaiseAsync(null, "提现自动退款失败",
@@ -465,7 +438,6 @@ public class WithdrawBroadcastManager : DomainService
         }
     }
 
-    /// <summary>交易核对通过后同事务完结订单和出款账本，重复提交相同完结哈希直接返回。</summary>
     public virtual async Task CompleteFromReceiptAsync(
         Guid orderId, string txHash, ColWithdrawOrder? verifiedAttempt = null,
         bool attachVerifiedHash = false, bool allowSiblingAttemptHash = false)
@@ -480,7 +452,6 @@ public class WithdrawBroadcastManager : DomainService
         var now = _clock.Now;
         if (verifiedAttempt != null && !await CanClaimHashAsync(dbContext, verifiedAttempt, txHash))
         {
-            // 已成功完结的本单须保持幂等，即使老数据中已有重复哈希。
             var alreadyCompleted = await dbContext.WithdrawOrders.AsNoTracking().AnyAsync(order =>
                 order.Id == orderId && order.Status == WithdrawStatus.Completed && order.TxHash == txHash);
             if (!alreadyCompleted)
@@ -531,13 +502,12 @@ public class WithdrawBroadcastManager : DomainService
                 .SetProperty(o => o.FailReason, (string?)null));
         if (rows == 0)
         {
-            // 区分「已完结幂等」与「状态/哈希不符」：静默成功会让管理端补录假成功
             var current = await dbContext.WithdrawOrders.AsNoTracking()
                 .FirstAsync(o => o.Id == orderId);
             if (current.Status == WithdrawStatus.Completed && current.TxHash == txHash)
             {
                 await uow.CompleteAsync();
-                return; // 已被并发完结：幂等返回
+                return;
             }
 
             throw new BusinessException(CollectionErrorCodes.WithdrawInvalidStatus)
@@ -570,13 +540,11 @@ public class WithdrawBroadcastManager : DomainService
         CollectionDbContext dbContext, ColWithdrawOrder attempt, string txHash, CancellationToken ct = default)
     {
         var identity = $"{attempt.NetworkName}:{txHash}";
-        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+        await dbContext.Database.ExecuteSqlAsync(
             $"SELECT pg_advisory_xact_lock(hashtext('Collection:WithdrawalHash'), hashtext({identity}))", ct);
         return !await dbContext.WithdrawOrders.AsNoTracking().AnyAsync(order => order.Id != attempt.Id
             && order.NetworkName == attempt.NetworkName && order.TxHash == txHash, ct);
     }
-
-    // ── ② 小额自动审 ─────────────────────────────────────────────────────────────────────
 
     public virtual Task AutoApproveSmallOrdersAsync(
         ColNetwork network, IBscChainGateway gateway, int batchSize, CancellationToken ct = default)
@@ -602,10 +570,9 @@ public class WithdrawBroadcastManager : DomainService
 
         if (await IsHaltedAsync())
         {
-            return; // 总闸：整批等下一轮
+            return;
         }
 
-        // 审核前按币种检查本批次的净额合计，实际广播时再次逐单检查。
         var wallet = await _guard.LoadAsync(ct);
         if (wallet == null)
         {
@@ -636,13 +603,10 @@ public class WithdrawBroadcastManager : DomainService
             }
             catch (BusinessException ex)
             {
-                // 单笔业务拒绝（InvalidStatus/余额两桶异常等）：记日志继续下一单
                 Logger.LogWarning(ex, "提现单 {OrderId} 小额自动审被拒（{Code}）", order.Id, ex.Code);
             }
         }
     }
-
-    // ── ③ 广播队列 ───────────────────────────────────────────────────────────────────────
 
     public virtual Task BroadcastQueueAsync(
         ColNetwork network, IBscChainGateway gateway, int batchSize, CancellationToken ct = default)
@@ -666,10 +630,9 @@ public class WithdrawBroadcastManager : DomainService
 
         if (await IsHaltedAsync())
         {
-            return; // 总闸：整批等下一轮
+            return;
         }
 
-        // 复用本轮钱包和代币配置。前一笔交易可能影响余额，广播前仍逐单检查。
         var wallet = await _guard.LoadAsync(ct)
                      ?? throw new BusinessException(CollectionErrorCodes.HotWalletNotConfigured);
         var tokenCache = new System.Collections.Generic.Dictionary<CollectionCurrency, ColToken>();
@@ -694,7 +657,6 @@ public class WithdrawBroadcastManager : DomainService
             }
             catch (Exception ex)
             {
-                // 发送前可能已提交广播尝试，后续由恢复流程按已保存的状态核对。
                 Logger.LogError(ex, "提现单 {OrderId} 广播处理异常，后续按单据状态继续处理", order.Id);
             }
         }
@@ -708,7 +670,6 @@ public class WithdrawBroadcastManager : DomainService
         var token = tokenCache[order.Currency];
         var sender = wallet.Address.ToLowerInvariant();
 
-        // 广播前偿付/熔断/BNB 检查（签名临界区内还有最后一道总闸检查）
         await _guard.EnsureCanPayAsync(wallet, gateway, token, order.ActualAmount, ct);
 
         await SignGate.WaitAsync(ct);
@@ -1025,12 +986,6 @@ public class WithdrawBroadcastManager : DomainService
         }
     }
 
-    // ── 管理端补救路径（BroadcastFailed 单）─────────────────────────────────────────────
-
-    /// <summary>
-    /// 处置 BroadcastFailed：成功回执直接完结；只有重新排队受重试次数限制。
-    /// 无哈希时仅接受同一发送方的 nonce 已被另一笔完结提现占用的证据。
-    /// </summary>
     public virtual async Task RetryAsync(Guid orderId, ColNetwork network, IBscChainGateway gateway, CancellationToken ct = default)
     {
         await WithDbScopeAsync(async () =>
@@ -1081,7 +1036,6 @@ public class WithdrawBroadcastManager : DomainService
 
         if (!string.IsNullOrEmpty(txHash))
         {
-            // 回执失败：清哈希回 Processing（新 nonce 重试）
             await RequeueManualRetryAsync(order, "管理端重试（回执失败）", ct);
             return;
         }
@@ -1103,8 +1057,6 @@ public class WithdrawBroadcastManager : DomainService
                 .WithData("WithdrawOrderId", order.Id);
         }
     }
-
-    // ── 内部 ─────────────────────────────────────────────────────────────────────────────
 
     private async Task<ColToken> FindTokenAsync(CollectionDbContext dbContext, ColNetwork network, CollectionCurrency currency, CancellationToken ct)
     {
@@ -1131,10 +1083,8 @@ public class WithdrawBroadcastManager : DomainService
         return rows > 0;
     }
 
-    private async Task<bool> IsHaltedAsync()
-    {
-        return await _settings.IsTrueAsync(CollectionSettings.Withdraw.Halt);
-    }
+    private Task<bool> IsHaltedAsync() =>
+        _settings.IsTrueAsync(CollectionSettings.Withdraw.Halt);
 
     private async Task MarkWithdrawAttemptStatusAsync(
         Guid networkId, string txHash, ChainTxAttemptStatus status, CancellationToken ct)

@@ -14,7 +14,6 @@ using AbpAdmin.Collection.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using Volo.Abp;
 using Volo.Abp.Domain.Services;
 using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Security.Encryption;
@@ -23,12 +22,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>
-/// 每轮先核对在途交易，再分别处理冷却重试、排队、打油和待广播任务。各阶段优先处理等待最久的任务。
-/// 归集代币与打油前均先落库签名尝试（<see cref="ColChainTxAttempt"/>）、哈希和 nonce，
-/// 避免节点收到交易但响应丢失后重发或产生孤儿交易；超时重签与队头清理按 <see cref="BscGasPricePolicy"/> 严格抬价。
-/// 任务状态按原尝试条件更新。确认与转账核对通过后，任务完结、余额和凭证在同一事务提交。
-/// </summary>
 public class SweepManager : DomainService
 {
     private static readonly TimeSpan StageBudget = TimeSpan.FromSeconds(12);
@@ -72,19 +65,12 @@ public class SweepManager : DomainService
     private string? MasterKey => _masterKey;
     private string? _masterKey;
 
-    /// <summary>用于解密归集密钥的主密钥，由 worker 组装。为空时无法执行签名。</summary>
     public SweepManager WithMasterKey(string? masterKey)
     {
         _masterKey = masterKey;
         return this;
     }
 
-    /// <summary>
-    /// Gas Sponsor 队头看门狗（由 worker 每网每轮调用一次）：
-    /// 先经 VerifyDeployedCodeAsync 复核未遭 EIP-7702 委托（仅读数不一致亦暂停自转并告警），
-    /// 再于 pending &gt; latest 持续超过 5 分钟（SponsorHeadWatch.StuckAfter）且无 Fueling 任务持有 latest 时，
-    /// 在 AccountSlot 锁内预落库 Signed 尝试并广播 0-BNB 自转同 nonce 替换。状态持久化在 ColNetwork，跨 Pod 共享时间线。
-    /// </summary>
     public virtual async Task RunSponsorHeadWatchdogAsync(
         ColNetwork network, IBscChainGateway gateway, CancellationToken ct)
     {
@@ -233,7 +219,6 @@ public class SweepManager : DomainService
         await uow.CompleteAsync(ct);
     }
 
-    /// <summary>每种状态独立取批，回执先于新单。批次大小也约束同轮新激活和首播。</summary>
     public virtual async Task RunTokenRoundAsync(
         ColNetwork network, ColToken token, IBscChainGateway gateway,
         int confirmations, decimal? sweepRoundLimit, decimal fuelBnbLimit,
@@ -247,7 +232,6 @@ public class SweepManager : DomainService
         await using var changes = new ChainRecordChanges(dbContext, token.Symbol, _pushNotifier, Logger);
         var now = _clock.Now;
 
-        // 调用方传入的网络来自另一个工作单元，重读后才能保存心跳和告警时间。
         network = await dbContext.Networks.SingleAsync(n => n.Id == network.Id, ct);
         network.SweepHeartbeatAt = now;
 
@@ -263,7 +247,6 @@ public class SweepManager : DomainService
 
         if (string.IsNullOrEmpty(token.VaultAddress))
         {
-            // 停止签署新转账后仍核对已签名时保存的金库地址，以便已到账的资金完成结算。
             await RunStageAsync(dbContext, sweeping.Where(t => t.TxHash != null && t.BroadcastVaultAddress != null),
                 batchSize, "已广播回执", DriveSweepAsync, changes, ct);
             await dbContext.SaveChangesAsync(ct);
@@ -314,7 +297,6 @@ public class SweepManager : DomainService
         await uow.CompleteAsync();
     }
 
-    /// <summary>先记录本次处理时间再处理。失败或耗时的任务轮到队尾，其余阶段保留自己的时间预算。</summary>
     private async Task RunStageAsync(CollectionDbContext db, IQueryable<ColSweepTask> query, int batchSize,
         string stage, Func<ColSweepTask, CancellationToken, Task> processAsync, ChainRecordChanges changes, CancellationToken ct)
     {
@@ -349,7 +331,6 @@ public class SweepManager : DomainService
         }
     }
 
-    /// <summary>确定归集批次并转入 Fueling。已有同地址在途任务时等待下轮。</summary>
     private async Task TryActivateAsync(ColSweepTask candidate, decimal? roundLimit, ChainRecordChanges changes, CancellationToken ct)
     {
         using var activateUow = _unitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
@@ -387,7 +368,6 @@ public class SweepManager : DomainService
             return;
         }
 
-        // 对重试任务保留已激活的进款集合，已确认失败并清掉广播证据也不改变批次。
         var hasActivatedOrders = linked.Any(o => o.Status == DepositOrderStatus.Sweeping);
         var keepBatch = hasBroadcast || hasActivatedOrders;
         if (hasActivatedOrders)
@@ -395,7 +375,6 @@ public class SweepManager : DomainService
             linked.RemoveAll(o => o.Status != DepositOrderStatus.Sweeping);
         }
 
-        // 新批次至少选一笔，避免单笔金额超过上限后永远排队。
         decimal sum = 0m;
         var pickedIds = new List<Guid>();
         for (var i = 0; i < linked.Count; i++)
@@ -420,7 +399,6 @@ public class SweepManager : DomainService
 
         var now = _clock.Now;
 
-        // 占用任务、标记入选单据和解绑其余单据必须一起提交，确保入账集合与待广播金额一致。
         int claimed;
         try
         {
@@ -433,7 +411,6 @@ public class SweepManager : DomainService
         }
         catch (PostgresException ex) when (ex.SqlState == "23505")
         {
-            // 地址的在途状态受唯一索引保护；冲突时当前激活事务回滚。
             Logger.LogWarning("归集任务 {TaskId} 激活时地址已有在途任务，本轮跳过", task.Id);
             return;
         }
@@ -452,7 +429,6 @@ public class SweepManager : DomainService
             return;
         }
 
-        // 未入选单据继续保持 Confirmed，由扫链轮加入后续任务。
         await txDb.DepositOrders
             .Where(o => o.SweepTaskId == task.Id && o.Status == DepositOrderStatus.Confirmed
                         && !pickedIds.Contains(o.Id))
@@ -462,12 +438,6 @@ public class SweepManager : DomainService
         foreach (var id in confirmedIds) changes.DepositChanged(id);
     }
 
-    /// <summary>
-    /// 驱动 Fueling 任务：在广播前以 AccountSlot 锁串行化同网 Gas Sponsor，预落库 Signed 尝试与 nonce；
-    /// 已在途打油按同 nonce 全候选查回执，队头卡池 ≥ 3 分钟（SponsorHeadReplaceAfter）按 +10%+1 wei 同 nonce 替换；
-    /// 打油前统一按 RequiredSweepGasWei 校验与计算差额补油，并经 balanceOf + eth_call 模拟及有界 discover 拦截无效打油；
-    /// 估算打油超过 FuelBnbLimit 时保持 Fueling 延后等待 gas 回落。
-    /// </summary>
     private async Task DriveFuelingAsync(
         ColNetwork network, ColToken token, IBscChainGateway gateway, CollectionDbContext dbContext,
         ColSweepTask task, Func<CancellationToken, Task<long>> getHeadAsync, int confirmations,
@@ -476,7 +446,6 @@ public class SweepManager : DomainService
     {
         var now = _clock.Now;
 
-        // 1. 先检查已有打油交易回执（查同 nonce 槽位全部候选 Attempt + task.GasTxHash）
         var gasNonce = task.GasNonceUsed;
         long? minedGasBlock = null;
         var fuelAttempts = gasNonce.HasValue
@@ -539,11 +508,10 @@ public class SweepManager : DomainService
             }
         }
 
-        // 2. 无打油交易且无归集交易时：先检查代币余额 + eth_call 预模拟（不足则有界 discover），拦截无效打油
         if (task.GasTxHash == null && task.TxHash == null)
         {
             var preflight = await TryPreflightTokenAndDiscoverAsync(
-                network, token, gateway, dbContext, task, getHeadAsync, confirmations, changes, ct);
+                token, gateway, dbContext, task, getHeadAsync, confirmations, changes, ct);
             if (preflight != PreflightOutcome.Proceed)
             {
                 return;
@@ -573,14 +541,12 @@ public class SweepManager : DomainService
 
         if (minedGasBlock is long gasBlock)
         {
-            // 已成功打油后仍不足以归集，等待最终确认再转人工，避免自动重复给同一地址转 BNB。
             if (await getHeadAsync(ct) - gasBlock >= confirmations)
                 await FailAsync(dbContext, task.Id, SweepTaskStatus.Fueling, retryable: false,
                     reason: "打油交易已确认，但地址余额仍不足以支付归集费用，请核对", now);
             return;
         }
 
-        // 3. 已有在途打油交易（尚无回执）
         if (task.GasTxHash != null)
         {
             if (MasterKey != null && !string.IsNullOrEmpty(network.MnemonicCipher) && task.GasNonceUsed is long trackedGasNonce)
@@ -657,8 +623,6 @@ public class SweepManager : DomainService
                     var oldGasHash = task.GasTxHash;
                     var replaceHash = replacement.Hash.ToLowerInvariant();
 
-                    // 先只持久化新候选 Attempt（Status=Signed），绝不在广播确认前覆写 GasTxHash/GasBroadcastAt；
-                    // 这样若替换被节点拒收，旧 GasTxHash 与冷却计时均保持准确且下轮可立刻重抬档。
                     bool reserved;
                     using (var replaceUow = _unitOfWorkManager.Begin(requiresNew: true, isTransactional: true))
                     {
@@ -726,16 +690,13 @@ public class SweepManager : DomainService
             return;
         }
 
-        // 4. 全新打油交易（先算差额预算、再检查全局 Sponsor 串行、再签名落库广播）
         var (fuelAmount, valueWei) = ComputeDeltaFuelBudget(networkGasWei, sweepDesiredGasWei, addressBnbWei);
         if (fuelAmount > fuelBnbLimit)
         {
-            // gas 暴涨超过打油上限属于链况暂时性问题：留在 Fueling 延后恢复，避免永久 Failed 须人工逐笔点重试
             await RaiseFuelLimitDeferAlertAsync(network, dbContext, fuelAmount, fuelBnbLimit, now, ct);
             return;
         }
 
-        // Gas Sponsor 全网严格单笔在途串行，避免负载均衡节点 pending 漂移导致互相阻塞
         var sponsorBusy = await dbContext.SweepTasks.AsNoTracking().AnyAsync(t =>
             t.NetworkId == task.NetworkId
             && t.Id != task.Id
@@ -761,7 +722,6 @@ public class SweepManager : DomainService
             var nextPending = await gateway.GetTransactionCountAsync(gasAddress, ct);
             if (nextPending > gasNonce.Value)
             {
-                // pending 只表示可能在途。只有足够深的区块也已消耗该 nonce，才结束无哈希旧任务的自动重试。
                 var confirmedBlock = Math.Max(0, await getHeadAsync(ct) - confirmations);
                 if (await gateway.GetTransactionCountAtBlockAsync(gasAddress, confirmedBlock, ct) > gasNonce.Value)
                     await FailAsync(dbContext, task.Id, SweepTaskStatus.Fueling, retryable: false,
@@ -776,7 +736,6 @@ public class SweepManager : DomainService
 
         if (gasBalance < fuelAmount)
         {
-            // Gas 不足：保持 Fueling 等运维补币（下轮再试），不置 Failed（可再试类）
             Logger.LogWarning("Gas 地址余额 {Balance} BNB 不足以打油 {Fuel}，任务 {TaskId} 等待补币",
                 gasBalance, fuelAmount, task.Id);
             return;
@@ -784,7 +743,6 @@ public class SweepManager : DomainService
 
         var gasKeyForNew = HdKeyService.DerivePrivateKey(mnemonic.Words, HdKeyService.GasAddressIndex);
         var nonce = gasNonce ?? latestFuelNonce;
-        // 另一任务已占用该 nonce 时重播原签名，避免将同一笔 BNB 改付给其他地址。
         var reservedTask = await dbContext.SweepTasks.AsNoTracking().Where(t => t.NetworkId == task.NetworkId
                 && t.Id != task.Id && t.GasNonceUsed == nonce && t.GasSignedTransaction != null && t.GasTxHash != null)
             .Select(t => new SignedChainTransaction(t.GasTxHash!, t.GasSignedTransaction!, null, null)).FirstOrDefaultAsync(ct);
@@ -953,10 +911,6 @@ public class SweepManager : DomainService
         }
     }
 
-    /// <summary>
-    /// 驱动 Sweeping 任务：轮询全部候选归集哈希回执；超过宽限未出块时复用原 nonce 按 RequiredSweepGasWei 抬价重签（先落库 Signed 再广播）；
-    /// 地址 BNB 不足期望抬价时禁止静默压价（超 2 分钟打油平衡同步宽限后退回 Fueling 补油）。任一候选通过确认与转账核对即可完成入账。
-    /// </summary>
     private async Task DriveSweepingAsync(
         ColNetwork network, ColToken token, IBscChainGateway gateway, CollectionDbContext dbContext,
         ColSweepTask task, Func<CancellationToken, Task<long>> getHeadAsync, int confirmations,
@@ -975,14 +929,12 @@ public class SweepManager : DomainService
                 return;
             }
 
-            // 无 nonce 的历史哈希只能继续查回执。上次发送结果不明时保留完整等待窗口。
             if (uncertain || (task.TxHash != null && task.NonceUsed == null)
                 || (task.BroadcastAt.HasValue && now - task.BroadcastAt.Value <= rebroadcastGrace))
             {
                 return;
             }
 
-            // 补齐旧批次的状态时以任务金额为上限，防止仍关联的多余单据变成待入账。
             var sweepingGross = await dbContext.DepositOrders.AsNoTracking()
                 .Where(o => o.SweepTaskId == task.Id && o.Status == DepositOrderStatus.Sweeping)
                 .SumAsync(o => (decimal?)o.Amount ?? 0m, ct);
@@ -1020,7 +972,6 @@ public class SweepManager : DomainService
                 .ToListAsync(ct);
             if (linkable.Count == 0 || linkable.Sum(o => o.Amount ?? 0m) != task.Amount)
             {
-                // 没有关联进款可结算，停在失败状态等待核对。
                 await FailAsync(dbContext, task.Id, SweepTaskStatus.Sweeping, retryable: false,
                     reason: "关联进款毛额与归集任务不一致，拒绝广播", now);
                 return;
@@ -1034,17 +985,15 @@ public class SweepManager : DomainService
             }
             catch (OverflowException)
             {
-                // 合计金额超出 decimal 可换算范围（10 位整数上限的单不该聚到一起）：仅人工
                 await FailAsync(dbContext, task.Id, SweepTaskStatus.Sweeping, retryable: false,
                     reason: $"任务金额 {task.Amount} 超出可换算范围", now);
                 return;
             }
 
-            // 首笔未广播时再次做 balanceOf + eth_call 预模拟（覆盖地址自带 BNB 绕过 Fueling 的任务）
             if (task.TxHash == null)
             {
                 var preflight = await TryPreflightTokenAndDiscoverAsync(
-                    network, token, gateway, dbContext, task, getHeadAsync, confirmations, changes, ct);
+                    token, gateway, dbContext, task, getHeadAsync, confirmations, changes, ct);
                 if (preflight != PreflightOutcome.Proceed)
                 {
                     return;
@@ -1064,7 +1013,6 @@ public class SweepManager : DomainService
                 desiredGasWei, addressBnbWei, BscGasPricePolicy.Erc20TransferGasLimit);
             if (affordableGasWei <= 0 || desiredGasWei > affordableGasWei)
             {
-                // 刚打完油读到余额不足可能是 RPC 视图滞后：宽限内等待下轮重读，禁止双打油
                 if (!isReplacement && task.GasTxHash != null
                     && task.GasBroadcastAt.HasValue && now - task.GasBroadcastAt.Value < FuelSettleGrace)
                 {
@@ -1074,8 +1022,6 @@ public class SweepManager : DomainService
                     return;
                 }
 
-                // 禁止静默压价广播（会导致重复哈希或长期卡池）：退回 Fueling 补油；
-                // 不提前递增 GasBumpSteps（只保留已签名档位），避免 Fueling ↔ Sweeping 档位漂移与乒乓。
                 Logger.LogWarning(
                     "归集任务 {TaskId} 地址 BNB（{Bnb}）不足以支付抬价后 gas（DesiredWei={DesiredWei}），退回打油（CommittedBumpSteps={BumpSteps}）",
                     task.Id, addressBnb, desiredGasWei, task.GasBumpSteps);
@@ -1146,7 +1092,6 @@ public class SweepManager : DomainService
             return;
         }
 
-        // 回执可能来自首次签名或后续替换，结算采用确认通过的哈希。
         if (receipt.Status is not (0 or 1))
         {
             return;
@@ -1159,7 +1104,6 @@ public class SweepManager : DomainService
 
         if (receipt.Status == 0)
         {
-            // 只有已达到确认深度的失败回执才允许人工重试使用新 nonce。
             if (head - receiptBlock < confirmations)
             {
                 return;
@@ -1183,7 +1127,6 @@ public class SweepManager : DomainService
             return;
         }
 
-        // 回执在块里：确认数不够 → 保持 Sweeping 和原哈希，下轮再看（不增加替换档、不重签）
         await MatchSweepAttempt(dbContext, task)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.TxBlockNumber, receiptBlock), ct);
         if (head - receiptBlock < confirmations)
@@ -1193,7 +1136,7 @@ public class SweepManager : DomainService
 
         var winningHash = receipt.TxHash.ToLowerInvariant();
         await TryRecordSweepGasFeeLogAsync(network, ChainTxPurpose.SweepTransfer, task.Id, winningHash, receipt, task.SweepTxGasPriceWei, ct, task.Address);
-        await SettleSweepTaskAsync(dbContext, network, token, task, winningHash, receiptBlock, vaultOverride: null, now, changes, ct);
+        await SettleSweepTaskAsync(token, task, winningHash, receiptBlock, vaultOverride: null, now, changes, ct);
     }
 
     private enum PreflightOutcome
@@ -1211,14 +1154,8 @@ public class SweepManager : DomainService
         Deferred = 2,
     }
 
-    /// <summary>
-    /// 签发打油或首笔归集前，在安全链头校验充值地址代币余额并做 eth_call 模拟（安全头低于进款块时暂缓等待同步）：
-    /// 1) 余额充足但 eth_call 确定 revert → 转人工失败并告警，不烧 BNB；模拟未决则本轮暂缓；
-    /// 2) 余额不足 → 经有界 nonce 预检与分块 getLogs（每轮最多 DiscoverMaxCallsPerRound=16 次）发现已确认外部归集；
-    ///    连续 PreflightDeficitThreshold=3 轮仍不足且未发现归集，才转人工失败。
-    /// </summary>
     private async Task<PreflightOutcome> TryPreflightTokenAndDiscoverAsync(
-        ColNetwork network, ColToken token, IBscChainGateway gateway, CollectionDbContext dbContext,
+        ColToken token, IBscChainGateway gateway, CollectionDbContext dbContext,
         ColSweepTask task, Func<CancellationToken, Task<long>> getHeadAsync, int confirmations,
         ChainRecordChanges changes, CancellationToken ct)
     {
@@ -1235,7 +1172,6 @@ public class SweepManager : DomainService
             .ToListAsync(ct);
         if (linked.Count == 0)
         {
-            // 无关联进款由各自阶段的完整性门禁报错（如 zero-linked 失败文案），不在预检阶段掩盖
             return PreflightOutcome.Proceed;
         }
 
@@ -1313,9 +1249,8 @@ public class SweepManager : DomainService
             return PreflightOutcome.Proceed;
         }
 
-        // 余额不足：先做有界链上发现；确认无匹配转出时需连续多轮验证（防负载均衡读滞后单次误杀）才转人工失败
         var discovered = await TryDiscoverCompletedSweepAsync(
-            network, token, gateway, dbContext, task, linked, vaultAddress, getHeadAsync, confirmations, changes, ct);
+            token, gateway, dbContext, task, linked, vaultAddress, getHeadAsync, confirmations, changes, ct);
         if (discovered == DiscoverOutcome.Found)
         {
             return PreflightOutcome.Settled;
@@ -1345,7 +1280,7 @@ public class SweepManager : DomainService
     }
 
     private async Task<DiscoverOutcome> TryDiscoverCompletedSweepAsync(
-        ColNetwork network, ColToken token, IBscChainGateway gateway, CollectionDbContext dbContext,
+        ColToken token, IBscChainGateway gateway, CollectionDbContext dbContext,
         ColSweepTask task, List<ColDepositOrder> linked, string vaultAddress,
         Func<CancellationToken, Task<long>> getHeadAsync, int confirmations, ChainRecordChanges changes, CancellationToken ct)
     {
@@ -1355,7 +1290,6 @@ public class SweepManager : DomainService
             return DiscoverOutcome.NotFound;
         }
 
-        // 同址其他任务已使用过的所有归集哈希集合（防同一笔外部归集被两个任务重复认领）
         var otherTasks = await dbContext.SweepTasks.AsNoTracking()
             .Where(t => t.AddressId == task.AddressId && t.Id != task.Id && (t.TxHash != null || t.PreviousTxHashes != null))
             .Select(t => new { t.TxHash, t.PreviousTxHashes })
@@ -1379,8 +1313,6 @@ public class SweepManager : DomainService
             }
         }
 
-        // Nonce 预检：只统计已确认/已入账（Swept）任务消耗的去重链上 nonce 数，
-        // 绝不能把未上链的 PreviousTxHashes 替换哈希计入分母，否则替换过的地址会永久跳过外部归集发现。
         var sweptNonces = await dbContext.SweepTasks.AsNoTracking()
             .Where(t => t.AddressId == task.AddressId && t.Status == SweepTaskStatus.Swept)
             .Select(t => t.NonceUsed)
@@ -1417,7 +1349,6 @@ public class SweepManager : DomainService
             }
             if (!complete)
             {
-                // 单块仍不完整，保存游标等下轮
                 await dbContext.SweepTasks.Where(t => t.Id == task.Id)
                     .ExecuteUpdateAsync(s => s.SetProperty(t => t.DiscoverCursorBlock, chunkFrom), ct);
                 return DiscoverOutcome.Deferred;
@@ -1451,7 +1382,7 @@ public class SweepManager : DomainService
                     if (hasProof)
                     {
                         var settled = await SettleSweepTaskAsync(
-                            dbContext, network, token, task, matched.TxHash.ToLowerInvariant(),
+                            token, task, matched.TxHash.ToLowerInvariant(),
                             matched.BlockNumber, vaultAddress, _clock.Now, changes, ct);
                         if (settled)
                         {
@@ -1479,11 +1410,10 @@ public class SweepManager : DomainService
     }
 
     private async Task<bool> SettleSweepTaskAsync(
-        CollectionDbContext dbContext, ColNetwork network, ColToken token,
+        ColToken token,
         ColSweepTask task, string winningHash, long receiptBlock, string? vaultOverride,
         DateTime now, ChainRecordChanges changes, CancellationToken ct)
     {
-        // 确认总转账与关联单据毛额一致后，任务、余额、凭证和单据状态才一同提交。
         using var creditUow = _unitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var creditDbContext = await _dbContextProvider.GetDbContextAsync();
         var linked = await creditDbContext.DepositOrders
@@ -1521,7 +1451,6 @@ public class SweepManager : DomainService
 
         foreach (var order in linked)
         {
-            // 用户余额记净额。账本分别记毛额和手续费，用户负债的净变动与余额一致。
             var gross = order.Amount ?? 0m;
             var credit = CollectionLedgerPoster.ResolveCreditAmount(
                 order.Amount, order.ActualAmount, order.Fee);
@@ -1534,7 +1463,6 @@ public class SweepManager : DomainService
             order.Status = DepositOrderStatus.Swept;
         }
 
-        // 解绑旧批次里残留的 Confirmed 单据，供下轮重新挂队。
         var detached = await creditDbContext.Database.SqlQuery<Guid>($"""
             WITH updated AS (UPDATE "ColDepositOrders" SET "SweepTaskId" = NULL
                 WHERE "SweepTaskId" = {task.Id} AND "Status" = {(int)DepositOrderStatus.Confirmed} RETURNING "Id")
@@ -1549,7 +1477,6 @@ public class SweepManager : DomainService
         return true;
     }
 
-    /// <summary>坏回执只影响对应哈希，旧候选继续核对。缺少可靠查单结果时保持原 nonce 和候选。</summary>
     private async Task<(TransactionReceipt? Receipt, bool Uncertain, bool TransferMismatch)> FindSweepReceiptAsync(
         CollectionDbContext db, IBscChainGateway gateway, ColSweepTask task, ColToken token, long head, int confirmations, CancellationToken ct)
     {
@@ -1748,7 +1675,7 @@ public class SweepManager : DomainService
                 .SetProperty(t => t.StatusChangedAt, now));
     }
 
-    /// <summary>ERC20 transfer(address,uint256) calldata：0xa9059cbb + pad32(to) + pad32(amount)。</summary>
+    // 外部约束：ERC20 transfer 要求选择子 0xa9059cbb 后依次附上各占 32 字节的地址和金额。修改风险：错误的补位会使合约解码失败。
     internal static string BuildErc20TransferData(string to, decimal amount, int decimals)
     {
         return "0xa9059cbb"
@@ -1756,11 +1683,8 @@ public class SweepManager : DomainService
                + ToRawHex(amount, decimals).PadLeft(64, '0');
     }
 
-    /// <summary>decimal（token 单位）→ 原始整数（10^decimals 单位）的十六进制数字串（无 0x 前缀）。</summary>
     internal static string ToRawHex(decimal amount, int decimals)
     {
-        // checked：金额 × 10^18 溢出 decimal（约 7.9e10 token）时抛 OverflowException，
-        // 由调用方转「仅人工」失败，绝不带着错误金额上链
         var scaled = checked(decimal.Round(amount * Pow10(decimals), 0));
         var raw = scaled.ToString(CultureInfo.InvariantCulture);
         return raw == "0" ? "" : BigInteger.Parse(raw).ToString("x");

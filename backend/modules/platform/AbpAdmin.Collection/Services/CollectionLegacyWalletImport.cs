@@ -59,7 +59,7 @@ public partial class CollectionNetworkAdminAppService
         [FromBody] ImportLegacyWalletInput input, [FromQuery] Guid? networkId = null,
         CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var (mnemonic, rows) = ValidateLegacyWallet(input, cancellationToken);
 
         await using var mnemonicLock = await AcquireLegacyWalletLockAsync(CollectionConsts.MnemonicLockKey, cancellationToken);

@@ -1,4 +1,3 @@
-using System;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -45,7 +44,7 @@ public class AddressTransferFallbackTests
         var page = await NewGateway(http).GetTransfersForAddressAsync(Contract, Watched, 101, 101, 1, 2);
 
         handler.ReceiptRequests.ShouldBe(1);
-        page.Incomplete.ShouldBeTrue(); // 分页取决于浏览器原始行数
+        page.Incomplete.ShouldBeTrue();
         page.HasUnresolvedLogs.ShouldBeFalse();
         page.Logs.Select(log => log.LogIndex).ShouldBe(new[] { 14, 15 });
         page.Logs.All(log => log.BlockNumber == 101 && log.To == Watched && log.TxHash == Hash).ShouldBeTrue();

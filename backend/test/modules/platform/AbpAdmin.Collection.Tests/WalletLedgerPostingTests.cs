@@ -3,7 +3,6 @@ using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Balances;
 using AbpAdmin.Collection.Contracts;
-using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Ledger;
 using AbpAdmin.Collection.Settings;
@@ -47,7 +46,7 @@ public class WalletLedgerPostingTests : CollectionTestBase
     private async Task<decimal> WalletAsync()
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var row = await db.Balances.AsNoTracking().SingleAsync(b => b.UserId == User1);
         await uow.CompleteAsync();
         return row.Balance;
@@ -128,6 +127,89 @@ public class WalletLedgerPostingTests : CollectionTestBase
         (await Poster.GetUserAvailableBalanceAsync(User1, CollectionCurrency.Usdt)).ShouldBe(100m);
         (await Poster.GetOrderPrepayBalanceAsync(User1, CollectionCurrency.Usdt)).ShouldBe(0m);
         (await Poster.HasOrderDebitVoucherAsync(txnId)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Disabling_Dual_Write_Skips_The_Hold_And_Rejects_The_Refund()
+    {
+        await FundAsync(100m);
+        await EnforceAsync();
+        var txnId = await Balances.DebitAsync("order", Guid.NewGuid(), User1, CollectionCurrency.Usdt, 40m);
+        await GetRequiredService<ISettingManager>().SetGlobalAsync(CollectionSettings.WalletLedger.Enforce, "false");
+        var payments = GetRequiredService<ICollectionIntegrationService>();
+
+        var hold = await payments.HoldWalletRefundAsync(txnId, "hold", 10m);
+        hold.Applied.ShouldBeFalse();
+        var error = await Should.ThrowAsync<BusinessException>(() => payments.RefundWalletAsync(txnId, "refund", 10m));
+
+        error.Code.ShouldBe(CollectionErrorCodes.WalletLedgerNotEnforced);
+        (await payments.HasWalletRefundAsync(txnId)).ShouldBeFalse();
+        (await WalletAsync()).ShouldBe(60m);
+        (await Poster.GetUserAvailableBalanceAsync(User1, CollectionCurrency.Usdt)).ShouldBe(60m);
+    }
+
+    [Fact]
+    public async Task External_Refund_Hold_Survives_A_Dual_Write_Pause_Without_Crediting_The_Wallet()
+    {
+        await FundAsync(100m);
+        await EnforceAsync();
+        var debit = await Balances.DebitAsync("order", Guid.NewGuid(), User1, CollectionCurrency.Usdt, 40m);
+        var payments = GetRequiredService<ICollectionIntegrationService>();
+        const string request = "external";
+        var hold = await payments.HoldWalletRefundAsync(debit, request, 10m);
+        hold.RefundId.ShouldNotBeNull();
+        (await payments.HasWalletRefundAsync(debit)).ShouldBeTrue();
+
+        await GetRequiredService<ISettingManager>().SetGlobalAsync(CollectionSettings.WalletLedger.Enforce, "false");
+        (await Should.ThrowAsync<BusinessException>(() => payments.ConfirmWalletRefundHoldAsync(debit, request)))
+            .Code.ShouldBe(CollectionErrorCodes.WalletLedgerNotEnforced);
+
+        await EnforceAsync();
+        var retry = await payments.HoldWalletRefundAsync(debit, request, 10m);
+        retry.RefundId.ShouldBe(hold.RefundId);
+        (await Should.ThrowAsync<BusinessException>(() => payments.HoldWalletRefundAsync(debit, request, 11m)))
+            .Code.ShouldBe(CollectionErrorCodes.WalletRefundConflict);
+        (await Should.ThrowAsync<BusinessException>(() => payments.RefundWalletAsync(debit, request, 10m)))
+            .Code.ShouldBe(CollectionErrorCodes.WalletRefundConflict);
+
+        await payments.ConfirmWalletRefundHoldAsync(debit, request);
+        (await Should.ThrowAsync<BusinessException>(() => payments.ConfirmWalletRefundHoldAsync(debit, request)))
+            .Code.ShouldBe(CollectionErrorCodes.WalletRefundNotAllowed);
+        (await Should.ThrowAsync<BusinessException>(() => payments.RefundWalletAsync(debit, request, 10m)))
+            .Code.ShouldBe(CollectionErrorCodes.WalletRefundConflict);
+        (await payments.HasWalletRefundAsync(debit)).ShouldBeTrue();
+        (await RefundRowCountAsync(debit)).ShouldBe(1);
+        (await WalletAsync()).ShouldBe(60m);
+        (await Poster.GetUserAvailableBalanceAsync(User1, CollectionCurrency.Usdt)).ShouldBe(60m);
+        (await Poster.GetOrderPrepayBalanceAsync(User1, CollectionCurrency.Usdt)).ShouldBe(40m);
+    }
+
+    [Fact]
+    public async Task Refund_Rejects_Invalid_Request_Ids_And_Amounts_Without_Consuming_The_Debit()
+    {
+        await FundAsync(40m);
+        await EnforceAsync();
+        var debit = await Balances.DebitAsync("order", Guid.NewGuid(), User1, CollectionCurrency.Usdt, 40m);
+        var payments = GetRequiredService<ICollectionIntegrationService>();
+        var request = new string('r', 64);
+        foreach (var invalid in new[] { "", "   ", "r\n1", request + "x" })
+        {
+            (await Should.ThrowAsync<BusinessException>(() => payments.RefundWalletAsync(debit, invalid, 40m)))
+                .Code.ShouldBe(CollectionErrorCodes.InvalidAmount);
+        }
+        foreach (var invalid in new[] { 0m, -1m })
+        {
+            (await Should.ThrowAsync<BusinessException>(() => payments.RefundWalletAsync(debit, request, invalid)))
+                .Code.ShouldBe(CollectionErrorCodes.InvalidAmount);
+        }
+
+        (await payments.HasWalletRefundAsync(debit)).ShouldBeFalse();
+        (await WalletAsync()).ShouldBe(0m);
+        var refund = await payments.RefundWalletAsync(debit, request, 40m);
+        refund.Applied.ShouldBeTrue();
+        refund.RequestId.ShouldBe(request);
+        (await WalletAsync()).ShouldBe(40m);
+        (await Poster.GetUserAvailableBalanceAsync(User1, CollectionCurrency.Usdt)).ShouldBe(40m);
     }
 
     [Fact]
@@ -241,7 +323,7 @@ public class WalletLedgerPostingTests : CollectionTestBase
     private async Task<decimal> RefundOccupiedAsync(Guid debitId)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var sum = await db.WalletRefunds.Where(row => row.OriginalDebitTxnId == debitId).SumAsync(row => row.Amount);
         await uow.CompleteAsync();
         return sum;
@@ -250,7 +332,7 @@ public class WalletLedgerPostingTests : CollectionTestBase
     private async Task<int> RefundRowCountAsync(Guid debitId)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var count = await db.WalletRefunds.CountAsync(row => row.OriginalDebitTxnId == debitId);
         await uow.CompleteAsync();
         return count;
@@ -291,7 +373,7 @@ public class WalletLedgerPostingTests : CollectionTestBase
             .Code.ShouldBe(CollectionErrorCodes.WalletRefundNotAllowed);
 
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var debit = await db.BalanceTxns.SingleAsync(txn => txn.Id == first);
         debit.ReversedAt.ShouldBeNull();
         (await db.WalletRefunds.CountAsync(row => row.OriginalDebitTxnId == first && row.Status == WalletRefundStatus.Succeeded))

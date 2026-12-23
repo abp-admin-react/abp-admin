@@ -18,11 +18,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>
-/// 每个代币维护独立游标，初始位置为链头减确认数。完整读取区间后推进游标；
-/// 区间过宽时通过按 (TokenId, ProviderId) 隔离的 AIMD 自适应窗口缩半自愈，单块仍读不全时按地址分批兜底。
-/// 低于最低金额或超出存储精度的进款记录为终态，不参与归集入账。
-/// </summary>
 public class DepositScanManager : DomainService
 {
     private const int AddressFallbackPageSize = 200;
@@ -35,7 +30,6 @@ public class DepositScanManager : DomainService
     private readonly Volo.Abp.Guids.IGuidGenerator _guidGenerator;
     private readonly Contracts.IChainPushNotifier? _pushNotifier;
 
-    // 管理器按轮创建，告警冷却存储在进程内，供各轮共用。
     private static readonly Dictionary<Guid, DateTime> SkipRatioAlertedAt = new();
     private static readonly Dictionary<Guid, DateTime> FallbackAlertedAt = new();
     private static readonly ConcurrentDictionary<Guid, DateTime> AllProvidersFailedAlertedAt = new();
@@ -57,7 +51,6 @@ public class DepositScanManager : DomainService
         _pushNotifier = serviceProvider?.GetService(typeof(Contracts.IChainPushNotifier)) as Contracts.IChainPushNotifier;
     }
 
-    /// <summary>扫一个代币通道；一种币连续失败不挡住另一种（调用方逐币 try/catch）。</summary>
     public virtual Task RunTokenRoundAsync(
         ColNetwork network, ColToken token, IBscChainGateway gateway,
         int confirmations, int blockRange, int scanBehindBlocks,
@@ -81,7 +74,6 @@ public class DepositScanManager : DomainService
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         var now = _clock.Now;
 
-        // 在当前工作单元重读网络和代币，确保游标和心跳可以保存。
         network = await dbContext.Networks.SingleAsync(n => n.Id == network.Id, ct);
         token = await dbContext.Tokens.SingleAsync(t => t.Id == token.Id, ct);
         await using var changes = new ChainRecordChanges(dbContext, token.Symbol, _pushNotifier, Logger);
@@ -96,7 +88,6 @@ public class DepositScanManager : DomainService
             return;
         }
 
-        // 后续归集用地址的派生索引签名，匹配日志时保留该索引。
         var watched = await dbContext.DepositAddresses.AsNoTracking()
             .Where(a => a.NetworkId == network.Id && !a.IsRetired)
             .Select(a => new { a.Id, a.Address, a.UserId, a.AddressIndex })
@@ -117,7 +108,6 @@ public class DepositScanManager : DomainService
             }
             else if (token.LastScannedBlock == null)
             {
-                // 首轮只保存起始游标，即使尚无充值地址也不回扫历史区块。
                 token.LastScannedBlock = target;
             }
         }
@@ -135,11 +125,8 @@ public class DepositScanManager : DomainService
         }
         network.LatestChainHead = head;
 
-        // 确认推进：块龄够的 PendingConfirm → Confirmed → 并入（或新建）Queued 归集任务
         await ConfirmPendingAsync(network, token, dbContext, head, confirmations, changes, ct);
 
-        // 游标前进判据在 ScanRangeAsync 内已把完整读到的末端写回 token.LastScannedBlock；
-        // 这里只做心跳、落后告警与跳过比例
         token.LastScanAt = now;
         network.ScanHeartbeatAt = now;
 
@@ -207,7 +194,6 @@ public class DepositScanManager : DomainService
                 if (!readLogs && safeHead > 0 && (replacingLegacy || failure != null
                     || token.LastScanFailure != null || token.LastScanProvider == null))
                 {
-                    // A head response alone does not prove that a newly configured or recovered key can read logs.
                     await ReadProviderWindowAsync(source, token.ContractAddress, watched, safeHead, safeHead,
                         providerBudget.Token);
                     readLogs = true;
@@ -244,7 +230,6 @@ public class DepositScanManager : DomainService
 
             await RecordProviderDepositsAsync(network, token, dbContext, byAddress, logs, changes, ct);
 
-            // Keep the legacy RPC available across failed saves, probes and scans until a managed log read succeeds.
             if (replacingLegacy && readLogs)
             {
                 network.LegacyDepositRpcCipher = null;
@@ -266,7 +251,6 @@ public class DepositScanManager : DomainService
 
             if (token.ScanReplayFromBlock is long replayFrom && token.ScanReplayToBlock is long replayTo)
             {
-                // The indexed provider may stay first indefinitely. A lower-ranked RPC can still reconcile history.
                 var replaySource = source.RequiresReconciliation
                     ? providers.SkipWhile(candidate => candidate.Id != provider.Id).Skip(1)
                         .FirstOrDefault(candidate => candidate.Source is { RequiresReconciliation: false }
@@ -299,7 +283,6 @@ public class DepositScanManager : DomainService
         return null;
     }
 
-    /// <summary>Commits replay progress only after a trusted RPC returns a complete confirmed block range.</summary>
     private async Task ReplayProviderWindowAsync(IBscDepositScanSource source, Guid providerId, ColNetwork network, ColToken token,
         CollectionDbContext dbContext, Dictionary<string, (Guid Id, Guid UserId, int AddressIndex)> byAddress,
         IReadOnlySet<string> watched, long from, long to, int blockRange, int? verifyConfirmations, ChainRecordChanges changes, CancellationToken ct)
@@ -384,7 +367,6 @@ public class DepositScanManager : DomainService
         return (end, []);
     }
 
-    /// <summary>扫 [from, to]；未读完就缩区间重试，缩到 1 块仍不行走按地址兜底（告警一次）。</summary>
     private async Task ScanRangeAsync(
         ColNetwork network, ColToken token, IBscChainGateway gateway, CollectionDbContext dbContext,
         Dictionary<string, (Guid Id, Guid UserId, int AddressIndex)> byAddress,
@@ -406,12 +388,10 @@ public class DepositScanManager : DomainService
 
             if (range > 1)
             {
-                // 未读完的区间不能推进游标。
                 range = Math.Max(1, range / 2);
                 continue;
             }
 
-            // 缩到 1 块仍读不完：这一块按地址分批查询并告警（进程内 30 分钟冷却防每轮刷屏）
             if (ChainAlertService.ShouldAlert(
                     FallbackAlertedAt.TryGetValue(token.Id, out var lastFb) ? lastFb : null,
                     TimeSpan.FromMinutes(30), _clock.Now))
@@ -424,7 +404,6 @@ public class DepositScanManager : DomainService
             break;
         }
 
-        // 同一哈希和日志索引只建一单；重扫时仍须核对已有凭证和块高。
         var matched = 0;
         foreach (var log in logs)
         {
@@ -435,7 +414,6 @@ public class DepositScanManager : DomainService
             }
         }
 
-        // 游标前进：确认读完才推进
         var advanced = false;
         if (complete)
         {
@@ -451,7 +429,6 @@ public class DepositScanManager : DomainService
             token.Symbol, from, end, logs.Count, matched, advanced ? "已推进" : "未推进");
     }
 
-    /// <summary>按地址分批兜底。有效日志可以先落库，任一地址未读全则保留游标重试。</summary>
     private async Task<(IReadOnlyList<TokenTransferLog> Logs, bool Complete)> FallbackByAddressAsync(
         IBscChainGateway gateway, ColToken token, IEnumerable<string> addresses, long from, long to, CancellationToken ct)
     {
@@ -505,7 +482,6 @@ public class DepositScanManager : DomainService
         var now = _clock.Now;
         var amount = TryScaleRaw(log.RawAmount, token.Decimals, out var overflow);
 
-        // 建单时固定费率和净额，供归集确认时入账。
         var (feeRate, fee, actual) = Ledger.CollectionLedgerPoster.SnapshotDepositFee(network.DepositFeeRate, amount);
 
         DepositOrderStatus status;
@@ -525,7 +501,6 @@ public class DepositScanManager : DomainService
         }
         else if (actual <= 0)
         {
-            // 净额为零的进款保留手续费快照并跳过归集。
             status = DepositOrderStatus.SkippedBelowMinDeposit;
             finalAmount = amount;
             finalFee = fee;
@@ -565,7 +540,6 @@ public class DepositScanManager : DomainService
             UNION ALL SELECT "Id", matches, FALSE FROM prior WHERE NOT EXISTS (SELECT FROM moved)
             """);
         var result = (await write.ToListAsync(ct)).SingleOrDefault();
-        // A concurrent insert can win ON CONFLICT after the statement snapshot. Re-read its committed evidence.
         result ??= (await write.ToListAsync(ct)).Single();
         if (!result.Matches)
         {
@@ -575,7 +549,6 @@ public class DepositScanManager : DomainService
         if (result.Changed) changes.DepositChanged(result.Id);
         if (result.Id == id && status == DepositOrderStatus.PrecisionOverflow)
         {
-            // 超精度进款要告警（告警清单；冷却靠「同哈希只建一次单」天然节流）
             await _alerts.RaiseAsync(null, "精度放不下的转入",
                 $"代币 {token.Symbol} 进款 {log.RawAmount} 超出 numeric(28,18)，已记进款单（{txHash}#{log.LogIndex}）。");
         }
@@ -588,7 +561,6 @@ public class DepositScanManager : DomainService
         public bool Changed { get; set; }
     }
 
-    /// <summary>确认成熟进款，并在地址锁内挂队。批次截尾后的人工放行单保留入队资格。</summary>
     private async Task ConfirmPendingAsync(
         ColNetwork network, ColToken token, CollectionDbContext dbContext,
         long head, int confirmations, ChainRecordChanges changes, CancellationToken ct)
@@ -647,7 +619,6 @@ public class DepositScanManager : DomainService
         }
 
         var since = now - window;
-        // 单次条件聚合（避免 COUNT×2 每轮全扫）
         var counts = await dbContext.DepositOrders
             .Where(o => o.TokenId == token.Id && o.CreationTime >= since)
             .GroupBy(o => o.TokenId)
@@ -674,12 +645,10 @@ public class DepositScanManager : DomainService
         }
     }
 
-    // ERC-20 transfer values are unsigned 256-bit integers. The original text is retained in varchar(96).
     private static bool IsRawTokenAmount(string? raw) =>
         !string.IsNullOrEmpty(raw) && raw.Length <= 96 && !raw.AsSpan().ContainsAnyExceptInRange('0', '9')
         && (raw.Length < 78 || BigInteger.Parse(raw, NumberStyles.None, CultureInfo.InvariantCulture).GetBitLength() <= 256);
 
-    /// <summary>换算为可在 numeric(28,18) 原样存储的金额；非法输入或需要舍入时返回 null。</summary>
     internal static decimal? TryScaleRaw(string? raw, int decimals, out bool overflow)
     {
         overflow = true;
@@ -691,7 +660,6 @@ public class DepositScanManager : DomainService
             return 0m;
         }
 
-        // A token may have more than 18 decimal places if the excess raw digits are all zero.
         while (decimals > CollectionAmounts.Scale && digits[^1] == '0')
         {
             digits = digits[..^1];

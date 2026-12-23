@@ -9,26 +9,16 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>
-/// EVM 账户槽位协调器：按 (NetworkId, SenderAddress) 串行化 Nonce 分配、
-/// 同槽位候选查询与胜出结算，供打油、归集、提现与管理员清理共用。
-/// </summary>
 internal static class ChainTxSlotCoordinator
 {
-    /// <summary>按 (NetworkId, SenderAddress) 获取 PostgreSQL 事务级咨询锁。</summary>
     internal static Task LockAccountSlotAsync(
         CollectionDbContext db, Guid networkId, string senderAddress, CancellationToken ct)
     {
         var key = $"{networkId:N}:{senderAddress.ToLowerInvariant()}";
-        return db.Database.ExecuteSqlInterpolatedAsync(
+        return db.Database.ExecuteSqlAsync(
             $"SELECT pg_advisory_xact_lock(hashtext('Collection:AccountSlot'), hashtext({key}))", ct);
     }
 
-    /// <summary>
-    /// 在账户槽位锁内为串行发送方（如提现热钱包）分配单调递增 Nonce：
-    /// 取 max(chainLatest, chainPending, maxOpenAttemptNonce + 1, maxBroadcastingWithdrawNonce + 1)，
-    /// 彻底避免负载均衡节点 pending 滞后导致同批多笔交易撞 Nonce。
-    /// </summary>
     internal static async Task<long> AllocateSerialNonceAsync(
         CollectionDbContext db,
         Guid networkId,
@@ -60,7 +50,6 @@ internal static class ChainTxSlotCoordinator
         return Math.Max(chainFloor, dbNext);
     }
 
-    /// <summary>加载同一 (NetworkId, Purpose, RefId, Nonce) 槽位的全部候选签名尝试（按 AttemptNo 倒序）。</summary>
     internal static Task<List<ColChainTxAttempt>> LoadSlotAttemptsAsync(
         CollectionDbContext db,
         Guid networkId,
@@ -78,10 +67,6 @@ internal static class ChainTxSlotCoordinator
             .ToListAsync(ct);
     }
 
-    /// <summary>
-    /// 结算某个账户槽位：将实际出块胜出哈希标为 Confirmed/Reverted，
-    /// 并将同槽位其余非 Rejected 候选全部标为 Replaced 并清空原始签名载荷。
-    /// </summary>
     internal static async Task MarkSlotSettledAsync(
         CollectionDbContext db,
         Guid networkId,
@@ -116,10 +101,6 @@ internal static class ChainTxSlotCoordinator
             .SetProperty(a => a.RawSignedTx, (string?)null), ct);
     }
 
-    /// <summary>
-    /// 判断广播异常是否属于节点确定性拒收（如 replacement underpriced / nonce too low / insufficient funds）。
-    /// 网络超时、连接断开或 5xx 返回 false，调用方应保留 Signed 状态以便后续全候选回执兜底认领。
-    /// </summary>
     internal static bool IsDeterministicTxRejection(Exception ex)
     {
         if (ex is not ChainRpcException cre)

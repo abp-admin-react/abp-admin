@@ -1,36 +1,43 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
-using AbpAdmin.Collection.Balances;
 using AbpAdmin.Collection.Contracts;
 using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Services;
+using AbpAdmin.DataScopes;
 using AbpAdmin.Grids;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
+using AbpAdmin.Identity;
 using NSubstitute;
 using Shouldly;
 using Volo.Abp;
 using Volo.Abp.Authorization.Permissions;
+using Volo.Abp.Data;
 using Volo.Abp.DependencyInjection;
+using Volo.Abp.Domain.Repositories;
 using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Identity;
 using Volo.Abp.MultiTenancy;
+using Volo.Abp.PermissionManagement;
 using Volo.Abp.Uow;
+using Volo.Abp.Users;
 using Volo.Abp.Validation;
 using Xunit;
 
 namespace AbpAdmin.Collection;
 
-/// <summary>
-/// 会员资金查询 + 资金看板聚合锁：
-/// 会员端——余额两币不缺项（无行补 0）、流水按 Seq 倒序分页；
-/// 看板——状态桶计数/金额、今日 UTC 口径、双侧手续费（Swept/Completed）、
-/// 在途提现净额、用户余额合计按币。
-/// </summary>
 public class TreasuryDashboardTests : CollectionTestBase
 {
+    private Task AddDirectoryAdministratorAsync() => WithUnitOfWorkAsync(async () =>
+    {
+        var roles = GetRequiredService<IIdentityRoleRepository>();
+        var admin = await roles.FindByNormalizedNameAsync("ADMIN")
+                    ?? await roles.InsertAsync(new IdentityRole(Guid.NewGuid(), "admin"));
+        var user = new IdentityUser(GetRequiredService<ICurrentUser>().GetId(), "funds-admin", "admin@funds.test");
+        user.AddRole(admin.Id);
+        await GetRequiredService<IIdentityUserRepository>().InsertAsync(user);
+    });
+
     [Fact]
     public async Task Member_Balances_Fill_Both_Currencies_And_Txns_Page()
     {
@@ -39,13 +46,13 @@ public class TreasuryDashboardTests : CollectionTestBase
 
         var admin = GetRequiredService<CollectionBalanceAdminAppService>();
         var balances = await admin.GetMemberBalancesAsync(userId);
-        balances.Items.Count.ShouldBe(2); // USDT + USDC 不缺项
+        balances.Items.Count.ShouldBe(2);
         var usdt = balances.Items.Single(b => b.Currency == "Usdt");
         usdt.Balance.ShouldBe("100");
         usdt.Frozen.ShouldBe("5");
         usdt.Total.ShouldBe("105");
         var usdc = balances.Items.Single(b => b.Currency == "Usdc");
-        usdc.Balance.ShouldBe("0"); // 无行补 0
+        usdc.Balance.ShouldBe("0");
 
         var txns = await admin.GetMemberTxnsAsync(userId, 0, 50);
         txns.TotalCount.ShouldBe(0);
@@ -90,6 +97,7 @@ public class TreasuryDashboardTests : CollectionTestBase
     [Fact]
     public async Task Account_Grid_Sorts_And_Filters_All_Aggregated_Accounts_With_Exact_Decimals()
     {
+        await AddDirectoryAdministratorAsync();
         var oldest = Guid.NewGuid();
         var middle = Guid.NewGuid();
         var newest = Guid.NewGuid();
@@ -100,8 +108,9 @@ public class TreasuryDashboardTests : CollectionTestBase
         await InsertBalanceAsync(newest, CollectionCurrency.Usdt, 2m, 1m, day.AddDays(2));
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            await GetRequiredService<IIdentityUserRepository>().InsertAsync(
-                new IdentityUser(oldest, "grid-member", "grid-member@example.test"));
+            var member = new IdentityUser(oldest, "grid-member", "grid-member@example.test");
+            member.SetProperty(AbpAdmin.Identity.UserNickname.PropertyName, "余额测试员工");
+            await GetRequiredService<IIdentityUserRepository>().InsertAsync(member);
             await uow.CompleteAsync();
         }
 
@@ -113,6 +122,10 @@ public class TreasuryDashboardTests : CollectionTestBase
         sorted.TotalCount.ShouldBe(3);
         sorted.Items.Single().UserId.ShouldBe(oldest);
         sorted.Items.Single().UserName.ShouldBe("grid-member");
+        sorted.Items.Single().UserDisplayName.ShouldBe("余额测试员工");
+        (await admin.GetMemberBalancesAsync(oldest)).UserDisplayName.ShouldBe("余额测试员工");
+        (await admin.QueryMemberBalanceAccountsAsync(new GridQueryInput { Keyword = "余额测试员工" }))
+            .Items.Single().UserId.ShouldBe(oldest);
         sorted.Items.Single().UsdtBalance.ShouldBe("10.000000000000000002");
 
         input.Filters =
@@ -149,6 +162,7 @@ public class TreasuryDashboardTests : CollectionTestBase
     [Fact]
     public async Task Account_Grid_Combines_Authorized_Identity_Matches_With_Amount_Filters_Before_Paging()
     {
+        await AddDirectoryAdministratorAsync();
         var idHit = Guid.NewGuid();
         var token = idHit.ToString("D")[..8];
         var nameHit = Guid.NewGuid();
@@ -183,6 +197,7 @@ public class TreasuryDashboardTests : CollectionTestBase
         byId.TotalCount.ShouldBe(1);
         byId.Items.Single().UserId.ShouldBe(idHit);
         byId.Items.Single().UserName.ShouldBeNull();
+        byId.Items.Single().UserDisplayName.ShouldBeNull();
 
         permissions.IsGrantedAsync(IdentityPermissions.Users.Default).Returns(true);
         var byName = await admin.QueryMemberBalanceAccountsAsync(input);
@@ -190,10 +205,13 @@ public class TreasuryDashboardTests : CollectionTestBase
         byName.Items.Single().UserId.ShouldBe(nameHit);
         var readOnlyAccount = await admin.QueryMemberBalanceAccountsAsync(new GridQueryInput { Keyword = emailLoginHit.ToString() });
         readOnlyAccount.Items.Single().UserName.ShouldBeNull();
+        readOnlyAccount.Items.Single().UserDisplayName.ShouldBeNull();
         input.Filters = [new() { Field = "usdtBalance", Conditions = [new() { Op = "gt", Value = "1" }] }];
         (await admin.QueryMemberBalanceAccountsAsync(input)).TotalCount.ShouldBe(1);
 
         permissions.IsGrantedAsync(IdentityPermissions.Users.Update).Returns(true);
+        (await admin.QueryMemberBalanceAccountsAsync(input)).TotalCount.ShouldBe(1);
+        permissions.IsGrantedAsync(EmployeeDirectoryPermissions.ViewContact).Returns(true);
         var byEmail = await admin.QueryMemberBalanceAccountsAsync(input);
         byEmail.TotalCount.ShouldBe(3);
         byEmail.Items.Single().UserId.ShouldBe(emailLoginHit);
@@ -202,6 +220,112 @@ public class TreasuryDashboardTests : CollectionTestBase
         (await admin.QueryMemberBalanceAccountsAsync(input)).Items.Single().UserId.ShouldBe(emailHit);
         input.SkipCount = 2;
         (await admin.QueryMemberBalanceAccountsAsync(input)).Items.Single().UserId.ShouldBe(nameHit);
+    }
+
+    [Fact]
+    public async Task Account_Grid_Preserves_Balances_But_Only_Shows_And_Searches_Visible_Employees()
+    {
+        var self = GetRequiredService<ICurrentUser>().GetId();
+        var other = Guid.NewGuid();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var users = GetRequiredService<IIdentityUserRepository>();
+            await users.InsertAsync(new IdentityUser(self, "own-login", "own@funds.test"));
+            await users.InsertAsync(new IdentityUser(other, "unknown-login", "private@funds.test"));
+        });
+        foreach (var id in new[] { self, other })
+            await InsertBalanceAsync(id, CollectionCurrency.Usdt, 3m, 0m, DateTime.UtcNow);
+
+        var admin = GetRequiredService<CollectionBalanceAdminAppService>();
+        var noDirectory = await admin.QueryMemberBalanceAccountsAsync(new GridQueryInput());
+        noDirectory.Items.Single(x => x.UserId == self).UserName.ShouldBeNull();
+        await WithUnitOfWorkAsync(() => GetRequiredService<IPermissionGrantRepository>().InsertAsync(
+            new PermissionGrant(Guid.NewGuid(), IdentityPermissions.Users.Default, "U", self.ToString())));
+        var grid = await admin.QueryMemberBalanceAccountsAsync(new GridQueryInput());
+        grid.TotalCount.ShouldBe(2);
+        grid.Items.Single(x => x.UserId == self).UserName.ShouldBe("own-login");
+        var hidden = grid.Items.Single(x => x.UserId == other);
+        hidden.UsdtBalance.ShouldBe("3");
+        hidden.UserName.ShouldBeNull();
+        hidden.UserDisplayName.ShouldBeNull();
+        hidden.Email.ShouldBeNull();
+        (await admin.GetMemberBalancesAsync(other)).UserDisplayName.ShouldBeNull();
+        foreach (var keyword in new[] { "unknown-login", "private@funds.test" })
+            (await admin.QueryMemberBalanceAccountsAsync(new GridQueryInput { Keyword = keyword })).TotalCount.ShouldBe(0);
+
+        var unit = new OrganizationUnit(Guid.NewGuid(), "资金组");
+        var usersManager = GetRequiredService<IdentityUserManager>();
+        await WithUnitOfWorkAsync(async () =>
+        {
+            await GetRequiredService<OrganizationUnitManager>().CreateAsync(unit);
+            var role = new IdentityRole(Guid.NewGuid(), "funds-department");
+            await GetRequiredService<IIdentityRoleRepository>().InsertAsync(role, autoSave: true);
+            (await usersManager.AddToRoleAsync(await usersManager.GetByIdAsync(self), role.Name)).Succeeded.ShouldBeTrue();
+            await GetRequiredService<IPermissionGrantRepository>().InsertAsync(
+                new PermissionGrant(Guid.NewGuid(), IdentityPermissions.Users.Default, "R", role.Name, null));
+            await GetRequiredService<IRepository<RoleDataScope, Guid>>().InsertAsync(new RoleDataScope(
+                Guid.NewGuid(), role.Name, DataScopeTypeEnum.CurrentOu, purpose: DataScopePurposeEnum.Employees));
+            await usersManager.SetOrganizationUnitsAsync(self, [unit.Id]);
+            await usersManager.SetOrganizationUnitsAsync(other, [unit.Id]);
+        });
+        var byName = new GridQueryInput { Keyword = "unknown-login" };
+        (await admin.QueryMemberBalanceAccountsAsync(byName)).Items.Single().UserId.ShouldBe(other);
+        (await admin.GetMemberBalancesAsync(other)).UserDisplayName.ShouldBe("unknown-login");
+        await WithUnitOfWorkAsync(() => usersManager.SetOrganizationUnitsAsync(other, []));
+        (await admin.QueryMemberBalanceAccountsAsync(byName)).TotalCount.ShouldBe(0);
+        (await admin.GetMemberBalancesAsync(other)).UserDisplayName.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task All_employee_names_do_not_expand_department_contact_search_or_phone_logins()
+    {
+        var self = GetRequiredService<ICurrentUser>().GetId();
+        var unit = new OrganizationUnit(Guid.NewGuid(), "资金组");
+        var manager = GetRequiredService<IdentityUserManager>();
+        var staff = new IdentityUser(Guid.NewGuid(), "13800009999", "private@funds.test");
+        staff.SetPhoneNumber(staff.UserName, true);
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var users = GetRequiredService<IIdentityUserRepository>();
+            var roles = GetRequiredService<IIdentityRoleRepository>();
+            var grants = GetRequiredService<IPermissionGrantRepository>();
+            var scopes = GetRequiredService<IRepository<RoleDataScope, Guid>>();
+            await GetRequiredService<OrganizationUnitManager>().CreateAsync(unit);
+            var reader = await roles.InsertAsync(new IdentityRole(Guid.NewGuid(), "funds-reader"));
+            var contact = await roles.InsertAsync(new IdentityRole(Guid.NewGuid(), "funds-contact"));
+            var actor = new IdentityUser(self, "finance", "finance@funds.test");
+            actor.AddRole(reader.Id);
+            actor.AddRole(contact.Id);
+            await users.InsertAsync(actor);
+            await users.InsertAsync(staff, autoSave: true);
+            foreach (var role in new[] { reader, contact })
+                await grants.InsertAsync(new PermissionGrant(Guid.NewGuid(), EmployeeDirectoryPermissions.Query, "R", role.Name, null));
+            await grants.InsertAsync(new PermissionGrant(Guid.NewGuid(), EmployeeDirectoryPermissions.ViewContact, "R", contact.Name, null));
+            await scopes.InsertAsync(new RoleDataScope(Guid.NewGuid(), reader.Name, DataScopeTypeEnum.All, purpose: DataScopePurposeEnum.Employees));
+            await scopes.InsertAsync(new RoleDataScope(Guid.NewGuid(), contact.Name, DataScopeTypeEnum.CurrentOu, purpose: DataScopePurposeEnum.Employees));
+            await manager.SetOrganizationUnitsAsync(self, [unit.Id]);
+            await manager.SetOrganizationUnitsAsync(staff.Id, [unit.Id]);
+        });
+        await InsertBalanceAsync(staff.Id, CollectionCurrency.Usdt, 3m, 0m);
+        await InsertBalanceAsync(staff.Id, CollectionCurrency.Usdc, 5m, 0m);
+        var admin = GetRequiredService<CollectionBalanceAdminAppService>();
+        foreach (var keyword in new[] { staff.UserName, staff.Email })
+        {
+            var visible = (await admin.QueryMemberBalanceAccountsAsync(new GridQueryInput { Keyword = keyword })).Items.Single();
+            visible.Email.ShouldBe(staff.Email);
+            visible.UserName.ShouldBe(staff.UserName);
+            visible.UserDisplayName.ShouldBeNull();
+        }
+
+        await WithUnitOfWorkAsync(() => manager.SetOrganizationUnitsAsync(staff.Id, []));
+        var masked = (await admin.QueryMemberBalanceAccountsAsync(new GridQueryInput())).Items.Single();
+        masked.UserName.ShouldBeNull();
+        masked.UserDisplayName.ShouldBeNull();
+        masked.Email.ShouldBe("p****@funds.test");
+        masked.UsdtBalance.ShouldBe("3");
+        masked.UsdcBalance.ShouldBe("5");
+        foreach (var keyword in new[] { staff.UserName, staff.Email, "funds.test" })
+            (await admin.QueryMemberBalanceAccountsAsync(new GridQueryInput { Keyword = keyword })).TotalCount.ShouldBe(0);
     }
 
     [Fact]
@@ -226,8 +350,7 @@ public class TreasuryDashboardTests : CollectionTestBase
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await DbAsync();
-            // 今日三笔（Swept 含手续费 / Confirmed 未挂任务=大额门持有 / 昨日一笔不计入今日）
+            var dbContext = await GetCollectionDbAsync();
             dbContext.DepositOrders.Add(new ColDepositOrder(Guid.NewGuid())
             {
                 NetworkId = Guid.NewGuid(),
@@ -263,11 +386,9 @@ public class TreasuryDashboardTests : CollectionTestBase
                 ActualAmount = 1.998m,
                 BlockNumber = 101,
                 BlockTime = DateTime.UtcNow,
-                Status = DepositOrderStatus.Confirmed, // 未挂任务 = 大额门持有
+                Status = DepositOrderStatus.Confirmed,
                 CreationTime = DateTime.UtcNow,
             });
-            // UTC 日界精确锁：今日 0 点前 1ms 排除、后 1ms 计入——窗口口径漂移（ToLocalTime/
-            // 48h 粗窗）此断言即红；计入行算进 Today 计数（Today 断言随之 +1）
             var todayStart = DateTime.UtcNow.Date;
             dbContext.DepositOrders.Add(new ColDepositOrder(Guid.NewGuid())
             {
@@ -286,7 +407,7 @@ public class TreasuryDashboardTests : CollectionTestBase
                 BlockNumber = 98,
                 BlockTime = DateTime.UtcNow,
                 Status = DepositOrderStatus.Swept,
-                CreationTime = todayStart.AddMilliseconds(-1), // 前一毫秒：排除
+                CreationTime = todayStart.AddMilliseconds(-1),
             });
             dbContext.DepositOrders.Add(new ColDepositOrder(Guid.NewGuid())
             {
@@ -305,7 +426,7 @@ public class TreasuryDashboardTests : CollectionTestBase
                 BlockNumber = 97,
                 BlockTime = DateTime.UtcNow,
                 Status = DepositOrderStatus.Swept,
-                CreationTime = todayStart.AddMilliseconds(1), // 后一毫秒：计入
+                CreationTime = todayStart.AddMilliseconds(1),
             });
             dbContext.WithdrawOrders.Add(new ColWithdrawOrder(Guid.NewGuid())
             {
@@ -332,7 +453,7 @@ public class TreasuryDashboardTests : CollectionTestBase
                 Fee = 0.08m,
                 ActualAmount = 19.92m,
                 FeeRate = 0.004m,
-                Status = WithdrawStatus.Processing, // 在途
+                Status = WithdrawStatus.Processing,
                 StatusChangedAt = DateTime.UtcNow,
                 CreationTime = DateTime.UtcNow,
             });
@@ -342,8 +463,7 @@ public class TreasuryDashboardTests : CollectionTestBase
 
         using (var uow2 = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var db2 = await DbAsync();
-            // 同币两行留痕：看板必须只取最新（旧缺口行浮出=取最旧回归；无留痕数据测不到此路径）
+            var db2 = await GetCollectionDbAsync();
             db2.VaultChecks.Add(new AbpAdmin.Collection.Entities.ColVaultCheck(Guid.NewGuid())
             {
                 NetworkId = Guid.NewGuid(), TokenId = Guid.NewGuid(), Symbol = "USDT",
@@ -360,28 +480,27 @@ public class TreasuryDashboardTests : CollectionTestBase
             await uow2.CompleteAsync();
         }
 
-        // 看板端点已移入 CollectionBalanceAdminAppService（收款查看权限位，与菜单/路由一致）
         var admin = GetRequiredService<CollectionBalanceAdminAppService>();
         var dashboard = await admin.GetDashboardAsync();
 
         dashboard.DepositByStatus.Single(b => b.Status == nameof(DepositOrderStatus.Swept))
             .Count.ShouldBe(3);
-        dashboard.HeldDepositCount.ShouldBe(1); // Confirmed 且未挂任务
-        dashboard.DepositFeeTotal.ShouldBe("0.0051"); // 只算 Swept（0.001 + 边界两笔 0.0041）
+        dashboard.HeldDepositCount.ShouldBe(1);
+        dashboard.DepositFeeTotal.ShouldBe("0.0051");
         dashboard.WithdrawByStatus.Single(b => b.Status == nameof(WithdrawStatus.Completed))
             .Count.ShouldBe(1);
-        dashboard.WithdrawFeeTotal.ShouldBe("0.04"); // 只算 Completed
-        dashboard.WithdrawInFlightAmount.ShouldBe("19.92"); // Processing 净额
-        dashboard.DepositTodayCount.ShouldBe(3); // 边界前 1ms 排除、后 1ms 计入（UTC 日界精确）
+        dashboard.WithdrawFeeTotal.ShouldBe("0.04");
+        dashboard.WithdrawInFlightAmount.ShouldBe("19.92");
+        dashboard.DepositTodayCount.ShouldBe(3);
         dashboard.WithdrawTodayCount.ShouldBe(2);
 
         var vault = dashboard.VaultChecks.Single(v => v.Symbol == "USDT");
-        vault.VaultBalance.ShouldBe("105"); // 取最新一行（昨天的 -10 缺口不浮出）
+        vault.VaultBalance.ShouldBe("105");
         vault.Difference.ShouldBe("5");
         vault.UserTotal.ShouldBe("100");
 
         var usdtBucket = dashboard.UserBalances.Single(b => b.Currency == "Usdt");
-        usdtBucket.Balance.ShouldBe("140"); // 100 + 40
+        usdtBucket.Balance.ShouldBe("140");
         usdtBucket.Frozen.ShouldBe("5");
         dashboard.UserBalances.Single(b => b.Currency == "Usdc").Balance.ShouldBe("7");
     }
@@ -390,7 +509,7 @@ public class TreasuryDashboardTests : CollectionTestBase
         Guid userId, CollectionCurrency currency, decimal balance, decimal frozen, DateTime? updatedAt = null)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var dbContext = await DbAsync();
+        var dbContext = await GetCollectionDbAsync();
         dbContext.Balances.Add(new ColBalance(Guid.NewGuid())
         {
             UserId = userId,
@@ -402,7 +521,4 @@ public class TreasuryDashboardTests : CollectionTestBase
         await dbContext.SaveChangesAsync();
         await uow.CompleteAsync();
     }
-
-    private async Task<CollectionDbContext> DbAsync()
-        => await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
 }

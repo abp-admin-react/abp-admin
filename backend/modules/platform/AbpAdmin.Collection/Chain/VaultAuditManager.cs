@@ -14,9 +14,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>
-/// 按币留存金库确认块、余额快照和已核实的归集记账时差。缺口与证据不足分别告警。
-/// </summary>
 public class VaultAuditManager : DomainService
 {
     private readonly IDbContextProvider<CollectionDbContext> _dbContextProvider;

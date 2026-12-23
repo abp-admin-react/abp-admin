@@ -16,9 +16,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Jobs;
 
-/// <summary>
-/// 初始化宿主的 BSC 网络、USDT/USDC 和默认停用的金库核对作业。按部署配置补齐尚未保存的全局开关。
-/// </summary>
 public class CollectionChainSeedContributor : IDataSeedContributor, ITransientDependency
 {
     private readonly IRepository<ColNetwork, Guid> _networkRepository;
@@ -67,8 +64,6 @@ public class CollectionChainSeedContributor : IDataSeedContributor, ITransientDe
             {
                 Name = CollectionConsts.BscNetworkName,
                 ChainId = 56,
-                // 充值手续费/大额放行（对齐线上默认）：费率 0 = 不收费；自动归集额度 5000，
-                // 0 是「全部等人放行」哨兵不是「不限制」——既有行更新时不覆盖（运维显式改）
                 DepositFeeRate = 0m,
                 AutoCreditMaxAmount = 5000m,
                 CreationTime = _clock.Now,
@@ -111,12 +106,6 @@ public class CollectionChainSeedContributor : IDataSeedContributor, ITransientDe
         }
     }
 
-    /// <summary>
-    /// 开关的一次性部署引导：Collection:Bootstrap:ScanEnabled 等配置为 true 时把对应设置（全局）写成开。
-    /// 幂等口径：只写「从未显式设置过」的键（G 存储无值）——之后再跑种子不会覆盖设置页的管理动作
-    /// （部署时开了、运营中在设置页关掉，重跑迁移不会又被翻开）。用途：首次部署/e2e 用环境变量打开
-    /// 扫链/归集/提现，之后一律设置页热改。
-    /// </summary>
     private async Task SeedBootstrapSwitchesAsync()
     {
         foreach (var (bootstrapKey, settingKey) in new[]

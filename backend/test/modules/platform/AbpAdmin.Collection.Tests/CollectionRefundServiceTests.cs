@@ -128,10 +128,9 @@ public class CollectionRefundServiceTests : CollectionTestBase
         refund.ChannelResultUnknown.ShouldBeTrue();
         firstRefundNo.ShouldBe(refund.MerchantRefundNo);
 
-        // 模拟进程退出后提交租约过期，补偿按同一商户退款号恢复。
         await WithUnitOfWorkAsync(async () =>
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.Set<ColCollectionRefund>().Where(row => row.Id == refund.Id)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.NextSubmissionAt, DateTime.UtcNow.AddMinutes(-2)));
         });
@@ -159,7 +158,7 @@ public class CollectionRefundServiceTests : CollectionTestBase
             InScopeAsync(refunds => refunds.QueryAsync(refund.Id)),
             InScopeAsync(refunds => refunds.QueryAsync(refund.Id)));
         (await service.GetAsync(refund.Id)).Status.ShouldBe(CollectionRefundStatus.Succeeded);
-        calls.ShouldBe(2); // 首次超时 + 一次原单重试
+        calls.ShouldBe(2);
         (await CountRefundEventsAsync(refund.Id)).ShouldBe(1);
     }
 
@@ -257,7 +256,7 @@ public class CollectionRefundServiceTests : CollectionTestBase
         };
         await WithUnitOfWorkAsync(async () =>
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             db.Collections.Add(collection);
             await db.SaveChangesAsync();
         });

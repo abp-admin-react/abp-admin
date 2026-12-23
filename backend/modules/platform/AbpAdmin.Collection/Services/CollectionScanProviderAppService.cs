@@ -68,7 +68,7 @@ public class CollectionScanProviderAppService(
     [HttpGet(Route)]
     public virtual async Task<ScanProvidersDto> GetListAsync(CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var db = await dbContextProvider.GetDbContextAsync();
         var rows = await OrderedProviders(db).AsNoTracking().ToListAsync(cancellationToken);
         var legacy = await BscNetworks(db).AsNoTracking().Select(x => new
@@ -97,7 +97,7 @@ public class CollectionScanProviderAppService(
     [HttpDelete(Route + "/{id:guid}")]
     public virtual async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var db = await LockConfigurationAsync(cancellationToken);
         db.ScanProviders.Remove(await RequireProviderAsync(db, id, cancellationToken));
@@ -110,7 +110,7 @@ public class CollectionScanProviderAppService(
     public virtual async Task ReorderAsync([FromBody] ReorderScanProvidersInput input,
         CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var db = await LockConfigurationAsync(cancellationToken);
         var rows = await OrderedProviders(db).ToDictionaryAsync(x => x.Id, cancellationToken);
@@ -137,7 +137,7 @@ public class CollectionScanProviderAppService(
     public virtual async Task<ScanProviderTestDto> TestAsync([FromBody] TestScanProviderInput input,
         CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var db = await dbContextProvider.GetDbContextAsync();
         if (!await BscNetworks(db).AnyAsync(x => x.Id == input.NetworkId, cancellationToken))
         {
@@ -176,7 +176,7 @@ public class CollectionScanProviderAppService(
     [HttpGet(Route + "/{id:guid}/balance")]
     public virtual async Task<AnkrBalanceDto> GetBalanceAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var row = await RequireProviderAsync(await dbContextProvider.GetDbContextAsync(), id, cancellationToken);
         return await ReadBalanceAsync(row.PlatformAuthKeyCipher, row.Group, cancellationToken);
     }
@@ -188,7 +188,7 @@ public class CollectionScanProviderAppService(
     public virtual async Task<AnkrBalanceDto> TestBalanceAsync([FromBody] TestScanBalanceInput input,
         CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var key = Normalize(input.PlatformAuthKey);
         var group = Normalize(input.Group);
         ValidatePlatformSettings(key, group);
@@ -206,7 +206,7 @@ public class CollectionScanProviderAppService(
     [HttpPost(Route + "/{id:guid}/claim-legacy-balance")]
     public virtual async Task ClaimLegacyBalanceAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var db = await LockConfigurationAsync(cancellationToken);
         var row = await RequireProviderAsync(db, id, cancellationToken);
@@ -228,7 +228,7 @@ public class CollectionScanProviderAppService(
     [HttpGet(Route + "/dashboard-balance")]
     public virtual async Task<ScanDashboardBalanceDto> GetDashboardBalanceAsync(CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         if (!await AuthorizationService.IsGrantedAsync(CollectionPermissions.Collections.Default)
             && !await AuthorizationService.IsGrantedAsync(CollectionPermissions.Network.Admin))
         {
@@ -253,7 +253,7 @@ public class CollectionScanProviderAppService(
 
     private async Task<ScanProviderDto> SaveAsync(Guid? id, SaveScanProviderInput input, CancellationToken cancellationToken)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var provider = ParseProvider(input.Provider);
         var key = Normalize(input.ApiKey);
         var platformKey = Normalize(input.PlatformAuthKey);
@@ -368,7 +368,6 @@ public class CollectionScanProviderAppService(
         return db;
     }
 
-    /// <summary>Starts a managed scan trial without discarding the only proven RPC in the configuration transaction.</summary>
     private static async Task PreferManagedScanProvidersAsync(CollectionDbContext db, IEnumerable<ColScanProviderNetwork> networks,
         CancellationToken ct)
     {
@@ -458,12 +457,4 @@ public class CollectionScanProviderAppService(
     }
 
     private string ScanText(string name) => localizer[name];
-
-    private void AssertHost()
-    {
-        if (CurrentTenant.Id != null)
-        {
-            throw new BusinessException(CollectionErrorCodes.HostOnly);
-        }
-    }
 }

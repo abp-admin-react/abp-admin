@@ -1,7 +1,6 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Data;
@@ -13,10 +12,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>
-/// 共享确认回执 Gas 实耗台账落库器（<see cref="SweepManager"/> 与提现广播共用，避免重复台账逻辑）。
-/// 按 (NetworkId, TxHash) 幂等写入；回执未返回 GasUsed 时跳过（兼容不模拟 gasUsed 的离线测试）。
-/// </summary>
 internal static class ChainGasFeeRecorder
 {
     internal static async Task TryRecordAsync(

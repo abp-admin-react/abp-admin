@@ -9,10 +9,7 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection.Jobs;
 
-/// <summary>
-/// 收款模块的作业种子（流水合计核对，计划第 5.5 节）。与 OrderingJobDataSeedContributor
-/// 同一纪律：Host 专用（租户上下文不插行）、默认停用——上线由人打开。
-/// </summary>
+/// <summary>余额表没有租户列。作业仅在宿主初始化且默认停用，避免各租户重复核对同一批流水。</summary>
 public class CollectionJobDataSeedContributor : IDataSeedContributor, ITransientDependency
 {
     private readonly IRepository<ScheduledJob, System.Guid> _jobRepository;

@@ -11,7 +11,6 @@ namespace AbpAdmin.Collection.Chain;
 
 internal static class DepositSweepQueue
 {
-    /// <summary>串行化同充值地址的挂队和激活。无事务时 PostgreSQL 会立即释放锁。</summary>
     internal static Task LockAddressAsync(CollectionDbContext db, Guid addressId, CancellationToken ct = default)
     {
         if (db.Database.CurrentTransaction == null)
@@ -19,11 +18,10 @@ internal static class DepositSweepQueue
             throw new InvalidOperationException("Deposit sweep queue requires an active transaction.");
         }
         var key = addressId.ToString("D");
-        return db.Database.ExecuteSqlInterpolatedAsync(
+        return db.Database.ExecuteSqlAsync(
             $"SELECT pg_advisory_xact_lock(hashtext('Collection:DepositSweepQueue'), hashtext({key}))", ct);
     }
 
-    /// <summary>调用者持有该地址锁，将新任务和同地址同币种的进款关联一起提交。</summary>
     internal static async Task<Guid?> EnqueueAsync(
         CollectionDbContext db, IReadOnlyList<ColDepositOrder> orders, Func<Guid> newId,
         DateTime now, CancellationToken ct = default)

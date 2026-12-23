@@ -79,7 +79,6 @@ internal static class CollectionNetworkQueries
     }
 }
 
-/// <summary>按网络读取钱包角色与余额。任何密钥均不出现在响应中。</summary>
 [Authorize]
 public class CollectionWalletAdminAppService(
     IDbContextProvider<CollectionDbContext> dbContextProvider,
@@ -182,10 +181,7 @@ public class CollectionWalletAdminAppService(
 
     private async Task CheckAccessAsync()
     {
-        if (CurrentTenant.Id != null)
-        {
-            throw new BusinessException(CollectionErrorCodes.HostOnly);
-        }
+        CurrentTenant.AssertHost();
         if (!await AuthorizationService.IsGrantedAsync(CollectionPermissions.Network.Admin)
             && !await AuthorizationService.IsGrantedAsync(CollectionPermissions.Withdraw.Admin))
         {

@@ -147,7 +147,6 @@ public class DepositScannerRegressionTests : CollectionTestBase
         await ScanAsync(NewScanner(alerts), network, token, [first, second]);
         ankr.HeadCalls.ShouldBe(1);
 
-        // Cooldowns are process-local. The database survives the restart and still knows what needs replaying.
         var restartedHealth = new DepositScanProviderHealth();
         ankr.ReadHead = () => 115;
         ankr.ReadLogs = (from, to) => (from, to) switch
@@ -238,10 +237,9 @@ public class DepositScannerRegressionTests : CollectionTestBase
         moved.Id.ShouldBe(id);
         moved.BlockNumber.ShouldBe(102);
 
-        // A replay may then observe the original height. The later, more conservative height wins.
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.Tokens.Where(t => t.Id == token.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.LastScannedBlock, 100L));
             await uow.CompleteAsync();
         }
@@ -251,7 +249,7 @@ public class DepositScannerRegressionTests : CollectionTestBase
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.DepositOrders.Where(o => o.Id == id).ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, DepositOrderStatus.Swept));
             await uow.CompleteAsync();
         }
@@ -272,7 +270,7 @@ public class DepositScannerRegressionTests : CollectionTestBase
         var (network, token) = await SeedAsync();
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             var row = await db.Networks.SingleAsync(item => item.Id == network.Id);
             row.LegacyDepositRpcCipher = "retained";
             row.PreferManagedScanProviders = true;
@@ -296,7 +294,7 @@ public class DepositScannerRegressionTests : CollectionTestBase
         async Task<ColNetwork> ReadNetwork()
         {
             using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             return await db.Networks.AsNoTracking().SingleAsync(item => item.Id == network.Id);
         }
     }
@@ -389,7 +387,7 @@ public class DepositScannerRegressionTests : CollectionTestBase
         var factory = GetRequiredService<BscDepositScanProviderFactory>();
         var encryptor = GetRequiredService<IStringEncryptionService>();
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         network = await db.Networks.SingleAsync(row => row.Id == network.Id);
         network.RpcCipher = HdKeyService.Protect("https://rpc.example.com/transaction-only", "test-master-key", encryptor);
         var ankr = AddProvider(ChainApiKeyProvider.RpcBsc, 10, new string('a', 64));
@@ -448,7 +446,7 @@ public class DepositScannerRegressionTests : CollectionTestBase
     private async Task<(ColNetwork Network, ColToken Token)> SeedAsync(decimal autoCreditMax = 0)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var now = GetRequiredService<IClock>().Now;
         var network = new ColNetwork(Guid.NewGuid())
         {
@@ -485,7 +483,7 @@ public class DepositScannerRegressionTests : CollectionTestBase
     private async Task<(long? Cursor, List<ColDepositOrder> Orders)> ReadAsync(Guid tokenId)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var token = await db.Tokens.SingleAsync(t => t.Id == tokenId);
         var orders = await db.DepositOrders.Where(o => o.TokenId == tokenId).ToListAsync();
         await uow.CompleteAsync();
@@ -495,7 +493,7 @@ public class DepositScannerRegressionTests : CollectionTestBase
     private async Task<(long? Cursor, long? From, long? To, string? Provider, DateTime? ProviderAt, string? Failure)> ReadProviderStateAsync(Guid tokenId)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var token = await db.Tokens.SingleAsync(t => t.Id == tokenId);
         await uow.CompleteAsync();
         return (token.LastScannedBlock, token.ScanReplayFromBlock, token.ScanReplayToBlock, token.LastScanProvider,

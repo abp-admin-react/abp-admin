@@ -1,5 +1,6 @@
 using AbpAdmin.Grids;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -46,7 +47,7 @@ public class CollectionBalanceAdjustmentAppService(
     private async Task<PagedResultDto<CollectionBalanceAdjustmentDto>> ReadListPageAsync(GridQueryInput? grid,
         CollectionBalanceAdjustmentListInput input, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = unitOfWorkManager.Begin(requiresNew: true, isTransactional: false);
         var db = await dbContextProvider.GetDbContextAsync();
         var query = db.BalanceAdjustments.AsNoTracking();
@@ -81,38 +82,53 @@ public class CollectionBalanceAdjustmentAppService(
             ? query.OrderByDescending(row => row.CreationTime).ThenByDescending(row => row.Id)
             : definition.OrderBy(query, grid, "creationTime", true, x => x.Id))
             .Skip(grid?.SkipCount ?? input.SkipCount).Take(grid?.MaxResultCount ?? Math.Min(input.MaxResultCount, 200)).ToListAsync(cancellationToken);
+        var items = rows.Select(Map).ToList();
+        await AttachNamesAsync(items, cancellationToken);
         await uow.CompleteAsync(cancellationToken);
-        return new(count, rows.Select(Map).ToList());
+        return new(count, items);
     }
 
     [HttpGet("api/app/collection-balance-adjustment/{id}")]
     [UnitOfWork(IsDisabled = true)]
     public virtual async Task<CollectionBalanceAdjustmentDto> GetAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = unitOfWorkManager.Begin(requiresNew: true, isTransactional: false);
         var db = await dbContextProvider.GetDbContextAsync();
         var row = await db.BalanceAdjustments.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, cancellationToken)
             ?? throw new EntityNotFoundException(typeof(ColBalanceAdjustment), id);
+        var dto = Map(row);
+        await AttachNamesAsync([dto], cancellationToken);
         await uow.CompleteAsync(cancellationToken);
-        return Map(row);
+        return dto;
     }
 
-    /// <summary>创建待审核申请。同一申请人以原请求号和相同内容重试时返回原申请。</summary>
+    private async Task AttachNamesAsync(IReadOnlyList<CollectionBalanceAdjustmentDto> items, CancellationToken cancellationToken)
+    {
+        var names = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>()
+            .UserDisplayNamesAsync(items.SelectMany(x => new Guid?[] { x.UserId, x.ApplicantId, x.ReviewerId }), cancellationToken);
+        foreach (var item in items)
+        {
+            item.UserDisplayName = names.GetValueOrDefault(item.UserId);
+            item.ApplicantName = names.GetValueOrDefault(item.ApplicantId);
+            item.ReviewerName = item.ReviewerId is { } reviewer ? names.GetValueOrDefault(reviewer) : null;
+        }
+    }
+
     [HttpPost("api/app/collection-balance-adjustment")]
     [Authorize(CollectionPermissions.BalanceAdjustments.Create)]
     [UnitOfWork(IsDisabled = true)]
     public virtual async Task<CollectionBalanceAdjustmentDto> CreateAsync(
         CreateCollectionBalanceAdjustmentInput input, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var applicant = RequireCurrentUser();
         var amount = ParseAmount(input);
         var reason = RequiredReason(input.Reason);
         using var uow = unitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var db = await dbContextProvider.GetDbContextAsync();
         var key = input.RequestId.ToString("D");
-        await db.Database.ExecuteSqlInterpolatedAsync(
+        await db.Database.ExecuteSqlAsync(
             $"SELECT pg_advisory_xact_lock(hashtext('Collection:BalanceAdjustment'), hashtext({key}))", cancellationToken);
         var existing = await db.BalanceAdjustments.SingleOrDefaultAsync(row => row.RequestId == input.RequestId, cancellationToken);
         if (existing != null)
@@ -135,14 +151,12 @@ public class CollectionBalanceAdjustmentAppService(
         return Map(adjustment);
     }
 
-    /// <summary>审批、可用余额、余额流水和总账凭证一起提交。重复通过返回原审批结果。</summary>
-    /// <exception cref="AbpAuthorizationException">自审未获得显式用户授权。</exception>
     [HttpPost("api/app/collection-balance-adjustment/{id}/approve")]
     [Authorize(CollectionPermissions.BalanceAdjustments.Approve)]
     [UnitOfWork(IsDisabled = true)]
     public virtual async Task<CollectionBalanceAdjustmentDto> ApproveAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var reviewer = RequireCurrentUser();
         using var uow = unitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var db = await dbContextProvider.GetDbContextAsync();
@@ -170,14 +184,13 @@ public class CollectionBalanceAdjustmentAppService(
         return Map(adjustment);
     }
 
-    /// <summary>拒绝待审申请。重复提交同一拒绝原因时返回原结果。</summary>
     [HttpPost("api/app/collection-balance-adjustment/{id}/reject")]
     [Authorize(CollectionPermissions.BalanceAdjustments.Reject)]
     [UnitOfWork(IsDisabled = true)]
     public virtual async Task<CollectionBalanceAdjustmentDto> RejectAsync(
         Guid id, RejectCollectionBalanceAdjustmentInput input, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var reviewer = RequireCurrentUser();
         var reason = RequiredReason(input.Reason);
         using var uow = unitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
@@ -201,7 +214,7 @@ public class CollectionBalanceAdjustmentAppService(
 
     private static async Task<ColBalanceAdjustment> LockAsync(CollectionDbContext db, Guid id, CancellationToken cancellationToken)
     {
-        var rows = await db.BalanceAdjustments.FromSqlInterpolated($"""
+        var rows = await db.BalanceAdjustments.FromSql($"""
             SELECT * FROM "ColBalanceAdjustments" WHERE "Id" = {id} FOR UPDATE
             """).ToListAsync(cancellationToken);
         return rows.SingleOrDefault() ?? throw new EntityNotFoundException(typeof(ColBalanceAdjustment), id);
@@ -252,14 +265,6 @@ public class CollectionBalanceAdjustmentAppService(
     }
 
     private Guid RequireCurrentUser() => CurrentUser.Id ?? throw new AbpAuthorizationException();
-
-    private void AssertHost()
-    {
-        if (CurrentTenant.Id != null)
-        {
-            throw new BusinessException(CollectionErrorCodes.HostOnly);
-        }
-    }
 
     private static CollectionBalanceAdjustmentDto Map(ColBalanceAdjustment row) => new()
     {

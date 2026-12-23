@@ -49,7 +49,6 @@ public sealed class CollectionPaymentReconciliationWorker(
                     await using var discovery = scopeFactory.CreateAsyncScope();
                     foreach (var route in routes(discovery.ServiceProvider).Distinct())
                     {
-                        // 同一商户的上一轮仍在运行时跳过该商户，其余商户继续排队。
                         if (!running.ContainsKey(route)) running.Add(route, RunAsync(route));
                     }
                 }
@@ -140,7 +139,6 @@ public sealed class CollectionPaymentReconciliationWorker(
                 {
                     var db = await dbProvider.GetDbContextAsync();
                     var deferUntil = clock.Now.AddSeconds(30);
-                    // 先提交下次查询时间，避免失败记录在后续批次中持续占据队首。
                     var updated = await db.Collections.Where(row => row.Id == id && row.Status == CollectionStatus.Pending &&
                         (row.ChannelCreateLeaseUntil == null || row.ChannelCreateLeaseUntil <= now) &&
                         (row.NextChannelQueryAt == null || row.NextChannelQueryAt <= now))

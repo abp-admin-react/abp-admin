@@ -15,7 +15,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>Read-only BSC deposit APIs. No transaction signing or broadcast methods are exposed here.</summary>
 public sealed class BscDepositProviderClient(IHttpRemoteService http) : ITransientDependency
 {
     internal const string HttpClientName = "collection-deposit-scan";
@@ -25,7 +24,7 @@ public sealed class BscDepositProviderClient(IHttpRemoteService http) : ITransie
     private const int MaxPages = 10;
     private const int ReceiptBatchLimit = 16;
 
-    /// <summary>Ankr BSC eth_getLogs topic 数组过滤单次最多 32 个接收地址。</summary>
+    // 外部约束：Ankr BSC 单次 eth_getLogs 最多过滤 32 个接收地址。修改风险：超过限制会被节点拒绝。
     internal const int MaxRpcRecipientBatchSize = 32;
 
     internal async Task<string> ProbeAsync(ChainApiKeyProvider provider, string key, CancellationToken ct)
@@ -236,7 +235,6 @@ public sealed class BscDepositProviderClient(IHttpRemoteService http) : ITransie
 
     private sealed class RpcSource(BscDepositProviderClient owner, string endpoint, int cap) : IBscDepositScanSource
     {
-        // 单块内连续两次不明确 -32000 熔断：交由上层故障转移到备用服务商，避免退化为 2N 次二分无效请求。
         private const int MaxSingleBlockInternalErrors = 2;
 
         public bool RequiresReconciliation => false;
@@ -262,7 +260,6 @@ public sealed class BscDepositProviderClient(IHttpRemoteService http) : ITransie
             }
             catch (DepositScanReadException ex) when (ex.Code == DepositScanFailure.RangeIncomplete && from == to && watched.Count > 0)
             {
-                // A busy single block can still be read completely by querying batches of watched recipients.
                 var matches = new List<TokenTransferLog>();
                 var internalErrors = new int[1];
                 foreach (var addresses in watched.Chunk(MaxRpcRecipientBatchSize))
@@ -384,7 +381,6 @@ public sealed class BscDepositProviderClient(IHttpRemoteService http) : ITransie
                     {
                         if (from != to && receiptHashes.Add(log.Transfer.TxHash) && receiptHashes.Count > ReceiptBatchLimit)
                         {
-                            // Split before sending a burst of verification calls. A single block remains indivisible.
                             throw new DepositScanReadException(DepositScanFailure.RangeIncomplete);
                         }
                         matches.Add(log);

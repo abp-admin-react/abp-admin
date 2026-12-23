@@ -110,7 +110,6 @@ namespace AbpAdmin.Collection.Migrations
                 table: "ColScanProviders",
                 columns: new[] { "Provider", "KeyHash" });
 
-            // Copy encrypted credentials only. The existing transaction pool stays independent.
             migrationBuilder.Sql("""
                 WITH ranked AS (
                     SELECT key.*, network."Name" AS "NetworkName",
@@ -166,7 +165,6 @@ namespace AbpAdmin.Collection.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            // The older scanner has no replay marker. Let it rescan all unresolved blocks using existing deduplication.
             migrationBuilder.Sql("""
                 UPDATE "ColTokens"
                 SET "LastScannedBlock" = LEAST("LastScannedBlock", GREATEST("ScanReplayFromBlock" - 1, 0))

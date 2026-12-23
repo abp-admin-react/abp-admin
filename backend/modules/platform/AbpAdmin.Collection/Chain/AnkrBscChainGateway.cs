@@ -14,29 +14,17 @@ using Microsoft.Extensions.Logging;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>
-/// BSC JSON-RPC 网关，支持按地址使用 Etherscan 补查。节点日志接近上限时，调用方保留游标并缩小区间。
-/// 同一服务商仅在配额或认证失败时尝试下一把密钥。签名使用 EIP-155，并在广播前计算交易哈希。
-/// </summary>
 public class AnkrBscChainGateway : IBscChainGateway
 {
-    /// <summary>keccak256("Transfer(address,address,uint256)")。</summary>
     public const string TransferTopic = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
-    /// <summary>节点返回条数达到配置上限的八成时，按可能截断处理。</summary>
     public const double TruncateRatio = 0.8;
 
-    /// <summary>Ankr 项目密钥使用的 BSC RPC 地址前缀。</summary>
     public const string AnkrBscRpcUrlBase = "https://rpc.ankr.com/bsc/";
     public const string DefaultEtherscanV2Endpoint = "https://api.etherscan.io/v2/api";
 
-    /// <summary>Etherscan V2 端点里 key 参数名（从配置端点截取基座，chainid 等参数跟配置走）。</summary>
     public const string EtherscanApiKeyParam = "apikey=";
 
-    /// <summary>
-    /// 组装 Etherscan V2 转账请求 URL。端点可来自密钥池或宿主配置，保留端点已指定的参数并补齐默认项。
-    /// 转账查询参数以 "&" 开头。
-    /// </summary>
     internal static string BuildEtherscanUrl(string endpoint, string query)
     {
         var queryStart = endpoint.IndexOf('?');
@@ -64,7 +52,6 @@ public class AnkrBscChainGateway : IBscChainGateway
     private readonly int _rpcStart;
     private readonly int _etherscanStart;
 
-    /// <summary>需要至少一个 RPC 端点。Etherscan 端点为空时停用按地址补查。</summary>
     public AnkrBscChainGateway(
         HttpClient http, string[] rpcEndpoints, string[] etherscanEndpoints, int nodeLogResultCap,
         int rpcStartOffset, int etherscanStartOffset, ILogger<AnkrBscChainGateway> logger)
@@ -114,7 +101,6 @@ public class AnkrBscChainGateway : IBscChainGateway
         }
         catch (Exception ex) when (ex is ChainRpcException || ex is InvalidOperationException)
         {
-            // 节点拒绝查询或缺少 result 时，返回未读完，让调用方缩小区间重试。
             _logger.LogWarning(ex, "getLogs 未读完（{From}..{To}）", fromBlock, toBlock);
             return (Array.Empty<TokenTransferLog>(), false);
         }
@@ -182,7 +168,6 @@ public class AnkrBscChainGateway : IBscChainGateway
             throw new ChainRpcException("Etherscan 查询不可用，请配置启用的节点密钥。");
         }
 
-        // 按地址和区块区间补查转账，仍需用日志索引与 RPC 扫描结果去重。
         var query = $"&contractaddress={contractAddress}&address={address}" +
                     $"&startblock={fromBlock}&endblock={toBlock}" +
                     $"&page={page}&offset={pageSize}&sort=asc";
@@ -212,14 +197,12 @@ public class AnkrBscChainGateway : IBscChainGateway
                     reason += " " + r.GetString();
                 }
 
-                // 配额/认证类（"Max rate limit reached"/"Invalid API Key"…）→ 换 key 再试
                 if (IsQuotaOrAuthMessage(reason) && attempt < _etherscanEndpoints.Length - 1)
                 {
                     _logger.LogWarning("Etherscan key#{Idx} 额度不足或认证失败，切下一把", idx);
                     continue;
                 }
 
-                // status=0 且 message=No transactions found 不是错误
                 if (items.ValueKind == JsonValueKind.Array && items.GetArrayLength() == 0
                     && string.Equals(reason, "No transactions found", StringComparison.OrdinalIgnoreCase))
                 {
@@ -232,7 +215,6 @@ public class AnkrBscChainGateway : IBscChainGateway
             return await ParseEtherscanTransfersAsync(items, contractAddress, address, fromBlock, toBlock, pageSize, ct);
         }
 
-        // 循环必然 return/throw（末次尝试不再 continue）；到达这里说明逻辑有洞，显式失败
         throw new ChainRpcException("etherscan-v2: 轮换循环意外退出");
     }
 
@@ -245,7 +227,6 @@ public class AnkrBscChainGateway : IBscChainGateway
         foreach (var t in items.EnumerateArray())
         {
             var txHash = t.GetProperty("hash").GetString()!.ToLowerInvariant();
-            // tokentx 可能不返回 logIndex。同一交易可发出多条 Transfer，transactionIndex 无法替代日志索引。
             if (!MatchesContract(t, "contractAddress", contractAddress)
                 || !t.TryGetProperty("logIndex", out var index) || !TryReadLogIndex(index, out var logIndex))
             {
@@ -289,7 +270,6 @@ public class AnkrBscChainGateway : IBscChainGateway
         string txHash, string contractAddress, long block, CancellationToken ct = default)
         => ReadReceiptTransfersCoreAsync(txHash, contractAddress, block, block, ct);
 
-    /// <summary>同一条回执解析路径供归集证明和地址兜底使用，空成功回执与证据未读到分别返回。</summary>
     private async Task<(IReadOnlyList<TokenTransferLog> Logs, bool Complete)> ReadReceiptTransfersCoreAsync(
         string hash, string contractAddress, long fromBlock, long toBlock, CancellationToken ct)
     {
@@ -383,7 +363,7 @@ public class AnkrBscChainGateway : IBscChainGateway
 
     private async Task<string> ReadTokenBalanceAsync(string contractAddress, string address, string blockTag, CancellationToken ct)
     {
-        // balanceOf(address) 选择子 0x70a08231 + pad32(address)
+        // 外部约束：ERC20 balanceOf 要求地址占满 32 字节。修改风险：补位不足会让节点拒绝调用。
         var data = "0x70a08231" + address.ToLowerInvariant().TrimStart('0', 'x').PadLeft(64, '0');
         var result = await RpcAsync("eth_call", new object[] { new Dictionary<string, string> { ["to"] = contractAddress, ["data"] = data }, blockTag }, ct);
         if (result is not { ValueKind: JsonValueKind.String } value || value.GetString() is not { Length: 66 } word
@@ -662,7 +642,6 @@ public class AnkrBscChainGateway : IBscChainGateway
             }
         }
 
-        // 仅单节点可用时，执行第二次独立 eth_getCode 复核，避免单次畸形/抖动响应误拉闸
         var retryResult = await RpcOnceAsync(_rpcEndpoints[primaryIdx], "eth_getCode", new object[] { address, "latest" }, ct);
         var retryCode = retryResult?.ValueKind == JsonValueKind.String ? (retryResult.Value.GetString() ?? "0x") : "0x";
         return BscGasPricePolicy.HasDeployedCode(retryCode)
@@ -691,9 +670,6 @@ public class AnkrBscChainGateway : IBscChainGateway
         throw new InvalidOperationException("unreachable: eth_getCode 端点轮换循环必然 return 或上抛");
     }
 
-    // ── JSON-RPC 通道（多 key 轮换）───────────────────────────────────────────────────────
-
-    /// <summary>从起始偏移开始逐个端点尝试；配额/认证类错误切下一把，其它错误原样上抛。</summary>
     private async Task<JsonElement?> RpcAsync(string method, object[] parameters, CancellationToken ct)
     {
         for (var attempt = 0; attempt < _rpcEndpoints.Length; attempt++)
@@ -705,7 +681,6 @@ public class AnkrBscChainGateway : IBscChainGateway
             }
             catch (Exception ex) when (IsKeyWorthRotating(ex) && attempt < _rpcEndpoints.Length - 1)
             {
-                // 只记录 key 序号不打 URL——URL 里含项目密钥
                 _logger.LogWarning("RPC key#{Idx} 调 {Method} 时额度不足或认证失败，切下一把", idx, method);
             }
         }
@@ -727,7 +702,6 @@ public class AnkrBscChainGateway : IBscChainGateway
         using var resp = await _http.PostAsync(endpoint, content, ct);
         if (IsKeyWorthRotating(resp.StatusCode))
         {
-            // 带状态码的 HttpRequestException——轮换过滤器按 StatusCode 识别（EnsureSuccessStatusCode 同款）
             throw new HttpRequestException($"{method}: HTTP {(int)resp.StatusCode}", null, resp.StatusCode);
         }
 
@@ -748,28 +722,22 @@ public class AnkrBscChainGateway : IBscChainGateway
             throw new ChainRpcException($"{method}: 节点拒绝请求（错误码 {codeLabel}）。", isKeyError, errCode, errMessage);
         }
 
-        // 返回值需要独立于即将释放的 JsonDocument。
         return root.TryGetProperty("result", out var result) ? result.Clone() : null;
     }
 
-    // ── key 轮换判定 ─────────────────────────────────────────────────────────────────────
-
-    /// <summary>HTTP 层配额/认证状态：值得换一把 key 再试（StatusCode 为 nullable，null=不切换）。</summary>
     internal static bool IsKeyWorthRotating(HttpStatusCode? statusCode)
     {
-        return statusCode is HttpStatusCode.Unauthorized        // 401 key 无效
-            or HttpStatusCode.Forbidden                          // 403 被禁
-            or HttpStatusCode.TooManyRequests;                   // 429 限流
+        return statusCode is HttpStatusCode.Unauthorized
+            or HttpStatusCode.Forbidden
+            or HttpStatusCode.TooManyRequests;
     }
 
-    /// <summary>异常是否「换 key 有意义」：HTTP 401/403/429，或节点/浏览器返回的配额认证类消息。</summary>
     internal static bool IsKeyWorthRotating(Exception ex)
     {
         return ex is HttpRequestException hre && IsKeyWorthRotating(hre.StatusCode)
                || ex is ChainRpcException { IsKeyError: true };
     }
 
-    /// <summary>JSON-RPC/浏览器层错误消息是否配额或认证类（英文消息，大小写不敏感）。</summary>
     internal static bool IsQuotaOrAuthMessage(string? message)
     {
         if (string.IsNullOrEmpty(message))
@@ -794,12 +762,6 @@ public class AnkrBscChainGateway : IBscChainGateway
                || msg.Contains("known transaction", StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static bool IsReplacementUnderpriced(Exception ex)
-    {
-        var msg = ex is ChainRpcException cre ? cre.RpcErrorMessage ?? cre.Message : ex.Message;
-        return msg.Contains("underpriced", StringComparison.OrdinalIgnoreCase);
-    }
-
     internal static bool IsExecutionRevert(ChainRpcException ex)
     {
         if (ex.RpcErrorCode == 3)
@@ -815,11 +777,8 @@ public class AnkrBscChainGateway : IBscChainGateway
                || msg.Contains("blacklist", StringComparison.OrdinalIgnoreCase);
     }
 
-    // ── 规整工具 ─────────────────────────────────────────────────────────────────────────
-
     internal static string ToHex(long value) => "0x" + value.ToString("x");
 
-    /// <summary>"0x.." hex → BigInteger（uint256 数值，非负）。</summary>
     internal static System.Numerics.BigInteger HexStringToBigInteger(string hex)
     {
         var digits = hex.StartsWith("0x") ? hex[2..] : hex;
@@ -834,7 +793,7 @@ public class AnkrBscChainGateway : IBscChainGateway
 
     internal static string ToAddress(string topic) => "0x" + topic[^40..];
 
-    /// <summary>JSON-RPC 数量可能有奇数个十六进制数字。按无符号整数解析，保留全部位及 uint256 精度。</summary>
+    // 外部约束：JSON-RPC 数量可能有奇数个十六进制数字。修改风险：未按无符号整数完整解析会损失 uint256 精度。
     internal static string HexToDecimalString(string hex) =>
         HexStringToBigInteger(hex).ToString(CultureInfo.InvariantCulture);
 
@@ -845,7 +804,6 @@ public class AnkrBscChainGateway : IBscChainGateway
     }
 }
 
-/// <summary>节点报错（getLogs 限流/超时等）——按游标纪律当「没读完」处理。</summary>
 public class ChainRpcException : Exception
 {
     public ChainRpcException(string message) : this(message, isKeyError: false, rpcErrorCode: null, rpcErrorMessage: null)

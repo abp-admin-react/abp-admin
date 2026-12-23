@@ -21,12 +21,8 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Collection;
 
-/// <summary>
-/// 收款侧的本地状态机。调用渠道前提交收款准备或关单意图，渠道响应在新的工作单元回写。
-/// </summary>
 public class CollectionIntegrationService : Contracts.ICollectionIntegrationService, ITransientDependency
 {
-    /// <summary>Stripe Checkout 会话的有效期下限（创建后至少 30 分钟）。</summary>
     public static readonly TimeSpan StripeMinimumValidity = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan ChannelCreateLease = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan ChannelCallTimeout = TimeSpan.FromMinutes(1);
@@ -170,7 +166,6 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
             return prepared;
         }
 
-        // 渠道收到请求前，本地已持久化商户收款号和业务关联，回调可用原单号确认。
         ChannelCreateResult result;
         try
         {
@@ -194,7 +189,7 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
     }
 
     private Task<CollectionDto> ReadAdmittedCollectionAsync(CreateCollectionInput input, decimal amount) =>
-        ReadAsync(async () =>
+        _unitOfWorkManager.ReadAsync(async () =>
         {
             var db = await _dbContextProvider.GetDbContextAsync();
             var existing = await FindActiveCollectionAsync(db, input.BusinessType, input.BusinessId);
@@ -211,8 +206,6 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
                 result.ChannelPayload = null;
             }
 
-            // This branch only returns durable state. It must not bind a new order
-            // snapshot, renew a create lease or touch the existing merchant account.
             return result;
         });
 
@@ -237,7 +230,6 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
 
     public virtual async Task<CancelCollectionResult> CancelAsync(Guid collectionId)
     {
-        // 先提交关单意图，渠道超时或创建租约未释放时由查单继续处理。
         CollectionSnapshot snapshot;
         using (var uow = _unitOfWorkManager.Begin(requiresNew: true, isTransactional: true))
         {
@@ -310,7 +302,6 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
                 return await ApplyChannelStateAsync(snapshot, ChannelState.Closed, cancellationToken);
             case ChannelQueryOutcome.Pending:
             case ChannelQueryOutcome.OrderNotFound:
-                // 普通查单的「未找到」不能证明不可支付；有取消意图时由关单接口给出终态。
                 var observed = query.Outcome == ChannelQueryOutcome.Pending ? ChannelState.Pending : ChannelState.Unknown;
                 var pending = await ApplyChannelStateAsync(snapshot, observed, cancellationToken);
                 if (retryClose && snapshot.CloseRequested && pending.Status == CollectionStatus.Pending)
@@ -378,7 +369,7 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
 
     public virtual Task<Contracts.CollectionDto?> GetAsync(Guid collectionId)
     {
-        return ReadAsync(async () =>
+        return _unitOfWorkManager.ReadAsync(async () =>
         {
             var dbContext = await _dbContextProvider.GetDbContextAsync();
             var row = await dbContext.Collections.AsNoTracking().FirstOrDefaultAsync(c => c.Id == collectionId);
@@ -388,7 +379,7 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
 
     public virtual Task<List<Contracts.CollectionDto>> ListByBusinessAsync(string businessType, Guid businessId)
     {
-        return ReadAsync(async () =>
+        return _unitOfWorkManager.ReadAsync(async () =>
         {
             var dbContext = await _dbContextProvider.GetDbContextAsync();
             var rows = await dbContext.Collections.AsNoTracking()
@@ -399,21 +390,6 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
         });
     }
 
-    /// <summary>读取助手：没有环境工作单元时（直连场景/测试）自开一个非事务 UoW 再读。</summary>
-    private async Task<T> ReadAsync<T>(Func<Task<T>> read)
-    {
-        if (_unitOfWorkManager.Current != null)
-        {
-            return await read();
-        }
-
-        using var uow = _unitOfWorkManager.Begin();
-        var result = await read();
-        await uow.CompleteAsync();
-        return result;
-    }
-
-    /// <summary>加入调用方的事务，使扣款和订单支付状态一起提交。</summary>
     public virtual async Task<Contracts.DebitBalanceResult> DebitBalanceAsync(Contracts.DebitBalanceInput input)
     {
         if (!CollectionAmounts.TryParsePositiveExact(input.Amount, input.Currency, out var amount))
@@ -424,7 +400,6 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
         return new Contracts.DebitBalanceResult { BalanceTxnId = txnId };
     }
 
-    /// <summary>回冲该业务单未回冲的扣款；重复回冲只生效一次，没有未回冲扣款时直接成功。</summary>
     public virtual Task ReverseDebitAsync(string businessType, Guid businessId)
     {
         return _balanceManager.ReverseAsync(businessType, businessId);
@@ -455,7 +430,6 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
         return _balanceManager.HasWalletRefundAsync(balanceTxnId);
     }
 
-    /// <summary>按业务单号读取未回冲扣款（补状态作业判断「已扣未标支付」）。</summary>
     public virtual async Task<Contracts.DebitDto?> GetDebitAsync(string businessType, Guid businessId)
     {
         var debit = await _balanceManager.FindUnreversedDebitAsync(businessType, businessId);
@@ -475,16 +449,11 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
         };
     }
 
-    /// <summary>正向读取新增充值流水，按独立游标分页重扫同一七日窗口。</summary>
     public virtual Task<Contracts.ListCreditedTxnsResult> ListCreditedTxnsAsync(long afterSeq, int maxCount, long rescanBeforeSeq = 0, DateTime? rescanStartedAt = null)
     {
         return _balanceManager.ListCreditedAsync(afterSeq, maxCount, rescanBeforeSeq, rescanStartedAt);
     }
 
-    /// <summary>
-    /// 充值地址（计划第 3.1 节）：扫链跑过一轮后允许派生；已有地址时未开放也照常返回（附说明）。
-    /// 有副作用（可能派生新地址），不是纯查询。
-    /// </summary>
     public virtual async Task<Contracts.DepositAddressDto> GetDepositAddressAsync(Guid userId)
     {
         var (address, enabled, notice, estimatedArrivalMinutes) =
@@ -498,8 +467,6 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
             EstimatedArrivalMinutes = estimatedArrivalMinutes,
         };
     }
-
-    // ── 内部 ─────────────────────────────────────────────────────────────────────────────
 
     private ICollectionChannelGateway ResolveGateway(Contracts.CollectionChannel channel)
     {
@@ -516,8 +483,6 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
     private async Task AssertWithinChannelLimitAsync(
         Contracts.CollectionChannel channel, Contracts.CollectionCurrency currency, decimal amount)
     {
-        // 机械上限按渠道、币种配置（与 X_min 各管一头：下限在保存报价费率时校验，订单模块负责）。
-        // 空值 = 不限。
         var key = (channel, currency) switch
         {
             (Contracts.CollectionChannel.WechatNative, Contracts.CollectionCurrency.Cny) => CollectionSettings.MaxAmount.WechatNativeCny,
@@ -539,7 +504,6 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
 
         if (!Contracts.CollectionAmounts.TryParse(raw, out var limit) || limit < amount)
         {
-            // 配置了非法值按「限制存在但读不出」处理：拒绝，避免坏配置静默放开上限
             throw new BusinessException(Contracts.CollectionErrorCodes.AmountExceedsChannelLimit)
                 .WithData("Channel", channel)
                 .WithData("Currency", currency)
@@ -672,7 +636,6 @@ public class CollectionIntegrationService : Contracts.ICollectionIntegrationServ
 
     private string NextCollectionNo()
     {
-        // COL + 毫秒级时间戳 + 6 位随机数；唯一索引兜底
         return "COL" + _clock.Now.ToString("yyyyMMddHHmmssfff")
                + Random.Shared.Next(100000, 1000000).ToString(System.Globalization.CultureInfo.InvariantCulture);
     }

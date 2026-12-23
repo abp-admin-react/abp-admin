@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Channels;
 using AbpAdmin.Collection.Contracts;
-using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Payments;
 using Microsoft.EntityFrameworkCore;
@@ -12,7 +11,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Shouldly;
-using Volo.Abp.EntityFrameworkCore;
 using Xunit;
 
 namespace AbpAdmin.Collection;
@@ -54,7 +52,6 @@ public class CollectionMerchantReconciliationTests : CollectionTestBase
             await Task.WhenAll(paymentEntered, refundEntered).WaitAsync(TimeSpan.FromSeconds(10));
             var (payment, refund) = await SeedAsync(Fast);
             await WaitForSettlementAsync(payment, refund);
-            // A concurrent manual round sees the same merchant lock as the scheduled round.
             await GetRequiredService<ICollectionRefundService>().ReconcileAsync().WaitAsync(TimeSpan.FromSeconds(5));
             var slowRefunds = ServiceProvider.GetServices<ICollectionRefundChannelGateway>().Single(g => g.MerchantAccountId == Slow);
             await slowRefunds.Received(1).QueryRefundAsync(Arg.Any<CollectionRefundChannelRequest>(), Arg.Any<CancellationToken>());
@@ -132,7 +129,7 @@ public class CollectionMerchantReconciliationTests : CollectionTestBase
         var refundId = Guid.NewGuid();
         await WithUnitOfWorkAsync(async () =>
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             db.Collections.AddRange(pending, paid);
             db.Set<ColCollectionRefund>().Add(new ColCollectionRefund(refundId)
             {
@@ -164,7 +161,7 @@ public class CollectionMerchantReconciliationTests : CollectionTestBase
         {
             var settled = await WithUnitOfWorkAsync(async () =>
             {
-                var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+                var db = await GetCollectionDbAsync();
                 return (!payment.HasValue || await db.Collections.AnyAsync(row => row.Id == payment && row.Status == CollectionStatus.Completed))
                     && await db.Set<ColCollectionRefund>().AnyAsync(row => row.Id == refund && row.Status == CollectionRefundStatus.Succeeded);
             });

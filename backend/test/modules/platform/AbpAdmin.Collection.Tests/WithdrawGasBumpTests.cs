@@ -1,21 +1,14 @@
 using System;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Balances;
 using AbpAdmin.Collection.Chain;
 using AbpAdmin.Collection.Contracts;
-using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Ledger;
-using AbpAdmin.Collection.Settings;
 using AbpAdmin.Collection.Withdrawals;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
-using Volo.Abp;
-using Volo.Abp.EntityFrameworkCore;
-using Volo.Abp.SettingManagement;
 using Volo.Abp.Uow;
 using Xunit;
 
@@ -37,7 +30,7 @@ public class WithdrawGasBumpTests : CollectionTestBase
     private async Task<FakeChainGateway> ArrangeWalletAsync()
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true);
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var network = await dbContext.Networks.OrderBy(n => n.CreationTime).FirstAsync();
         network.WithdrawVaultAddress = HotWallet;
         network.WithdrawVaultKeyCipher = await Guard.ProtectKeyAsync(HotWalletKey);
@@ -53,7 +46,7 @@ public class WithdrawGasBumpTests : CollectionTestBase
     private async Task<ColNetwork> GetNetworkAsync()
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var net = await dbContext.Networks.AsNoTracking().OrderBy(n => n.CreationTime).FirstAsync();
         await uow.CompleteAsync();
         return net;
@@ -71,7 +64,7 @@ public class WithdrawGasBumpTests : CollectionTestBase
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.WithdrawOrders.Where(o => o.Id == order.Id)
                 .ExecuteUpdateAsync(s => s.SetProperty(o => o.RetryCount, 2));
             await uow.CompleteAsync();
@@ -85,7 +78,7 @@ public class WithdrawGasBumpTests : CollectionTestBase
         gateway.BroadcastGasPrices[sentHash].ShouldBe(expectedGasWei);
 
         using var check = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var checkDb = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var checkDb = await GetCollectionDbAsync();
         var attempt = await checkDb.ChainTxAttempts.AsNoTracking()
             .SingleAsync(a => a.Purpose == ChainTxPurpose.WithdrawPayout && a.RefId == order.Id);
         attempt.TxHash.ShouldBe(sentHash);
@@ -104,12 +97,11 @@ public class WithdrawGasBumpTests : CollectionTestBase
         var order = await Manager.SubmitAsync(User1, CollectionCurrency.Usdt, "0x3333333333333333333333333333333333333333", 50m);
         await Manager.ApproveAsync(order.Id, null, "ok");
 
-        // MinHotWalletBnb 默认 0.005m; 若设 RetryCount=4 且 GasPrice=50 Gwei -> 50 * 1.25^4 = 122 Gwei -> 100k*122 Gwei = 0.0122 BNB > 0.006 BNB
         gateway.GasPriceGwei = 50m;
         gateway.BnbBalances[HotWallet] = 0.006m;
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.WithdrawOrders.Where(o => o.Id == order.Id)
                 .ExecuteUpdateAsync(s => s.SetProperty(o => o.RetryCount, 4));
             await uow.CompleteAsync();
@@ -119,7 +111,7 @@ public class WithdrawGasBumpTests : CollectionTestBase
 
         gateway.BroadcastCount.ShouldBe(0, "BNB 不足抬价后期望 gas 时禁止静默压价广播");
         using var check = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var checkDb = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var checkDb = await GetCollectionDbAsync();
         (await checkDb.WithdrawOrders.AsNoTracking().SingleAsync(o => o.Id == order.Id)).Status.ShouldBe(WithdrawStatus.Processing);
     }
 
@@ -133,27 +125,25 @@ public class WithdrawGasBumpTests : CollectionTestBase
         var order = await Manager.SubmitAsync(User1, CollectionCurrency.Usdt, "0x3333333333333333333333333333333333333333", 50m);
         await Manager.ApproveAsync(order.Id, null, "ok");
 
-        // 模拟发送后节点已接收但保存 Order.TxHash 失败：ColChainTxAttempts 已在广播前落库
         await Broadcast.BroadcastQueueAsync(network, gateway, 10);
         var broadcastHash = gateway.Broadcasts.Single().Hash;
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             await db.WithdrawOrders.Where(o => o.Id == order.Id).ExecuteUpdateAsync(s => s
                 .SetProperty(o => o.TxHash, (string?)null)
                 .SetProperty(o => o.StatusChangedAt, DateTime.UtcNow.AddHours(-2)));
             await uow.CompleteAsync();
         }
 
-        // 回执可见但 GetTransfersForAddress 未配置任何 Etherscan 数据 → 凭 ColChainTxAttempts 认领并下轮完结
         gateway.HasReceipt = true;
         gateway.ReceiptHashes = [broadcastHash];
 
         await Broadcast.RecoverStuckBroadcastingAsync(network, gateway);
         using (var checkUow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true))
         {
-            var adopted = await (await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync())
+            var adopted = await (await GetCollectionDbAsync())
                 .WithdrawOrders.AsNoTracking().SingleAsync(o => o.Id == order.Id);
             await checkUow.CompleteAsync();
             adopted.TxHash.ShouldBe(broadcastHash);
@@ -161,7 +151,7 @@ public class WithdrawGasBumpTests : CollectionTestBase
 
         await Broadcast.RecoverStuckBroadcastingAsync(network, gateway);
         using var finalUow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-        var finalOrder = await (await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync())
+        var finalOrder = await (await GetCollectionDbAsync())
             .WithdrawOrders.AsNoTracking().SingleAsync(o => o.Id == order.Id);
         await finalUow.CompleteAsync();
         finalOrder.Status.ShouldBe(WithdrawStatus.Completed);

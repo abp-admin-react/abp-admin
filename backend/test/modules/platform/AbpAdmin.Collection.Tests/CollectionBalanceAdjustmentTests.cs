@@ -10,7 +10,6 @@ using AbpAdmin.Collection.Ledger;
 using AbpAdmin.Collection.Permissions;
 using AbpAdmin.Collection.Services;
 using AbpAdmin.Ledger.Data;
-using AbpAdmin.Ledger.Entities;
 using AbpAdmin.Ledger.Integration.Contracts;
 using AbpAdmin.Ledger.Settings;
 using Microsoft.AspNetCore.Authorization;

@@ -6,7 +6,6 @@ using AbpAdmin.Collection.Contracts;
 using AbpAdmin.Collection.Permissions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Volo.Abp;
 using Volo.Abp.Application.Services;
 using Volo.Abp.Uow;
 
@@ -24,7 +23,7 @@ public class CollectionPaymentOperationsAppService(
     public virtual async Task<CollectionPaymentAdminDto> QueryPaymentAsync(
         Guid id, CancellationToken cancellationToken)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         await collections.QueryChannelAsync(id, cancellationToken);
         return await paymentRecords.GetAsync(id, cancellationToken);
     }
@@ -33,7 +32,7 @@ public class CollectionPaymentOperationsAppService(
     public virtual Task<IReadOnlyList<CollectionRefundDto>> GetRefundsAsync(
         Guid id, CancellationToken cancellationToken)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         return refunds.ListAsync(id, cancellationToken);
     }
 
@@ -43,7 +42,7 @@ public class CollectionPaymentOperationsAppService(
     public virtual Task<CollectionRefundDto> CreateRefundAsync(
         RequestCollectionRefundInput input, CancellationToken cancellationToken)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         return refunds.RequestAsync(input, cancellationToken);
     }
 
@@ -52,15 +51,7 @@ public class CollectionPaymentOperationsAppService(
     [UnitOfWork(IsDisabled = true)]
     public virtual Task<CollectionRefundDto> QueryRefundAsync(Guid id, CancellationToken cancellationToken)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         return refunds.QueryAsync(id, cancellationToken);
-    }
-
-    private void AssertHost()
-    {
-        if (CurrentTenant.Id != null)
-        {
-            throw new BusinessException(CollectionErrorCodes.HostOnly);
-        }
     }
 }

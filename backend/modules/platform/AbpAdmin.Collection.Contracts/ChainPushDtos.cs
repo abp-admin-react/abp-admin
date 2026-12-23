@@ -1,10 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.Threading.Tasks;
 
 namespace AbpAdmin.Collection.Contracts;
 
-/// <summary>代币通道扫链进度推送载荷（ChainStatusHub:ChainScanProgress）。</summary>
 [Serializable]
 public class ChainScanProgressEto
 {
@@ -16,7 +14,6 @@ public class ChainScanProgressEto
     public bool IsEnabled { get; set; }
 }
 
-/// <summary>进款单变更推送载荷（ChainStatusHub:ChainDepositChanged）。</summary>
 [Serializable]
 public class ChainDepositChangedEto
 {
@@ -30,7 +27,6 @@ public class ChainDepositChangedEto
     public DateTime CreationTime { get; set; }
 }
 
-/// <summary>归集任务状态变更推送载荷（ChainStatusHub:ChainSweepChanged）。</summary>
 [Serializable]
 public class ChainSweepChangedEto
 {
@@ -42,7 +38,6 @@ public class ChainSweepChangedEto
     public DateTime StatusChangedAt { get; set; }
 }
 
-/// <summary>金库核对留痕推送载荷（ChainStatusHub:ChainVaultCheck）。</summary>
 [Serializable]
 public class ChainVaultCheckEto
 {
@@ -60,7 +55,6 @@ public class ChainVaultCheckEto
     public DateTime CheckedAt { get; set; }
 }
 
-/// <summary>热钱包监控流水新增/异常推送载荷（ChainStatusHub:ChainHotWalletChanged）。</summary>
 [Serializable]
 public class ChainHotWalletChangedEto
 {
@@ -74,11 +68,6 @@ public class ChainHotWalletChangedEto
     public long BlockNumber { get; set; }
 }
 
-/// <summary>
-/// 收付款实时推送出口（契约侧接口；宿主用 SignalR IHubContext 实现，
-/// 测试/迁移进程可用空实现）。Collection 模块的 Worker/Manager 调它，
-/// 不直接依赖 SignalR（保持模块自包含）。
-/// </summary>
 public interface IChainPushNotifier
 {
     Task PushScanProgressAsync(ChainScanProgressEto progress);

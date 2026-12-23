@@ -4,21 +4,14 @@ namespace AbpAdmin.Collection.Chain;
 
 public enum SponsorHeadAction
 {
-    /// <summary>无动作：队头为空 / 刚出现 / 有任务跟踪 / 最近无 pending 证据 / 冷却中。</summary>
+    /// <summary>刚出现、已跟踪、冷却中或缺少近期 pending 证据的交易不能自动替换，否则可能覆盖正常在途交易。</summary>
     None = 0,
 
-    /// <summary>发一笔 Gas Sponsor 自转（to=自己, value=0, nonce=latest）清理无主卡死队头。</summary>
     Replace = 1,
 
-    /// <summary>连续抬价用尽，进入 1 小时冷却等待外因恢复。</summary>
     GiveUp = 2,
 }
 
-/// <summary>
-/// Gas Sponsor 无主队头看门狗状态机（无 IO 状态转移判定器）。
-/// 通过 <see cref="FromSnapshot"/> / <see cref="ToSnapshot"/> 在 <c>ColNetwork.SponsorWatch*</c> 持久化跨 Pod 共享时间线；
-/// 当 Sponsor 存在无主卡池交易（pending &gt; latest 且无 Fueling 任务持有 latest）持续超过 5 分钟时，触发 0-BNB 自转同 nonce 替换。
-/// </summary>
 public sealed class SponsorHeadWatch
 {
     private readonly object _sync = new();
@@ -159,7 +152,6 @@ public sealed class SponsorHeadWatch
     }
 }
 
-/// <summary>持久化快照（用于 ColNetwork 跨 Pod 共享看门狗时间线）。</summary>
 public sealed record SponsorHeadWatchSnapshot(
     long? HeadNonce,
     DateTime? StuckSince,

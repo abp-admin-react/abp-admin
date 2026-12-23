@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using AbpAdmin.Grids;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Threading;
@@ -11,7 +12,6 @@ using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Permissions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
-using Volo.Abp;
 using Volo.Abp.Application.Dtos;
 using Volo.Abp.Application.Services;
 using Volo.Abp.Domain.Entities;
@@ -19,7 +19,6 @@ using Volo.Abp.EntityFrameworkCore;
 
 namespace AbpAdmin.Collection.Services;
 
-/// <summary>宿主管理端的外部收款单列表和详情。</summary>
 [Authorize(CollectionPermissions.Payments.View)]
 public class CollectionPaymentAdminAppService(
     IDbContextProvider<CollectionDbContext> dbContextProvider) : ApplicationService
@@ -31,10 +30,9 @@ public class CollectionPaymentAdminAppService(
     public virtual Task<PagedResultDto<CollectionPaymentAdminDto>> QueryListAsync([FromBody] GridQueryInput grid, [FromQuery] CollectionPaymentListInput input, CancellationToken cancellationToken = default) =>
         ReadListPageAsync(grid, input, cancellationToken);
 
-    /// <summary>列表与表格共用宿主收款查询。默认按创建时间、ID 倒序，表格可指定排序。</summary>
     private async Task<PagedResultDto<CollectionPaymentAdminDto>> ReadListPageAsync(GridQueryInput? grid, CollectionPaymentListInput input, CancellationToken cancellationToken)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
 
         var dbContext = await dbContextProvider.GetDbContextAsync();
         var query = dbContext.Collections.AsNoTracking();
@@ -81,28 +79,29 @@ public class CollectionPaymentAdminAppService(
             .Select(RecordFields)
             .ToListAsync(cancellationToken);
 
+        var names = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>()
+            .UserDisplayNamesAsync(items.Select(x => (Guid?)x.UserId), cancellationToken);
+        foreach (var item in items)
+        {
+            item.UserDisplayName = names.GetValueOrDefault(item.UserId);
+        }
         return new PagedResultDto<CollectionPaymentAdminDto>(totalCount, items);
     }
 
     public virtual async Task<CollectionPaymentAdminDto> GetAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
 
         var dbContext = await dbContextProvider.GetDbContextAsync();
-        return await dbContext.Collections.AsNoTracking().Where(item => item.Id == id).Select(RecordFields)
+        var payment = await dbContext.Collections.AsNoTracking().Where(item => item.Id == id).Select(RecordFields)
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(typeof(ColCollection), id);
+        var names = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>()
+            .UserDisplayNamesAsync([payment.UserId], cancellationToken);
+        payment.UserDisplayName = names.GetValueOrDefault(payment.UserId);
+        return payment;
     }
 
-    private void AssertHost()
-    {
-        if (CurrentTenant.Id != null)
-        {
-            throw new BusinessException(CollectionErrorCodes.HostOnly);
-        }
-    }
-
-    // 投影在取数时排除渠道凭据；仅把 DTO 需要的金额交给应用层做精确格式化。
     private static readonly Expression<Func<ColCollection, CollectionPaymentAdminDto>> RecordFields = row => new CollectionPaymentAdminDto
     {
         Id = row.Id,

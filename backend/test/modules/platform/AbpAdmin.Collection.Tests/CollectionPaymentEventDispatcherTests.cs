@@ -3,13 +3,11 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Contracts;
-using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Payments;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Volo.Abp.DependencyInjection;
-using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.EventBus.Distributed;
 using Xunit;
 
@@ -29,7 +27,7 @@ public class CollectionPaymentEventDispatcherTests : CollectionTestBase
         };
         await WithUnitOfWorkAsync(async () =>
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             CollectionPaymentEventOutbox.Enqueue(db, message);
         });
 
@@ -38,11 +36,11 @@ public class CollectionPaymentEventDispatcherTests : CollectionTestBase
         PaymentEventTestHandler.Attempts.ShouldBe(1);
         await WithUnitOfWorkAsync(async () =>
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             (await db.Database.SqlQuery<int>($"""
                 SELECT "FailedAttempts" AS "Value" FROM "ColPaymentEvents" WHERE "Id" = {id} AND "DeliveredAt" IS NULL
                 """).SingleAsync()).ShouldBe(1);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
+            await db.Database.ExecuteSqlAsync($"""
                 UPDATE "ColPaymentEvents" SET "NextAttemptAt" = {DateTime.UtcNow.AddSeconds(-1)} WHERE "Id" = {id}
                 """);
         });
@@ -53,7 +51,7 @@ public class CollectionPaymentEventDispatcherTests : CollectionTestBase
         PaymentEventTestHandler.Attempts.ShouldBe(2);
         await WithUnitOfWorkAsync(async () =>
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             (await db.Database.SqlQuery<int>($"""
                 SELECT count(*)::int AS "Value" FROM "ColPaymentEvents" WHERE "Id" = {id} AND "DeliveredAt" IS NOT NULL
                 """).SingleAsync()).ShouldBe(1);

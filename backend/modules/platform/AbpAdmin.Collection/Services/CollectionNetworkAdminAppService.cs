@@ -9,7 +9,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Chain;
@@ -69,7 +68,6 @@ public class ConfigureNetworkInput
     public string DepositFeeRate { get; set; } = default!;
     public string AutoCreditMaxAmount { get; set; } = default!;
 
-    /// <summary>BSC 充值展示的预计到账分钟数。显式 null 恢复默认值。</summary>
     public int? EstimatedArrivalMinutes
     {
         get => _estimatedArrivalMinutes;
@@ -139,7 +137,6 @@ public class TestNodeCredentialInput
     internal bool HasGroup { get; private set; }
 }
 
-// Passed 表示服务商验证结果；拒绝凭据也正常返回 HTTP 200。余额字段仅在 Ankr Platform 验证成功时提供。
 public record TestNodeCredentialDto(bool Passed, string Message, string? Credits = null, string? BalanceUsd = null);
 
 public class ConfigureNetworkTokenInput
@@ -150,7 +147,6 @@ public class ConfigureNetworkTokenInput
     public bool IsEnabled { get; set; }
 }
 
-/// <summary>链网运行状态（含代币通道进度）。</summary>
 public class NetworkStatusDto
 {
     public Guid Id { get; set; }
@@ -168,28 +164,21 @@ public class NetworkStatusDto
     public bool ScanEnabled { get; set; }
     public bool SweepEnabled { get; set; }
 
-    /// <summary>热钱包逐笔监控开关，由 SetChainSwitchesAsync 写入。</summary>
     public bool HotWalletWatchEnabled { get; set; }
 
-    /// <summary>已确认、尚未挂归集任务且等待人工放行的充值单数。</summary>
     public int HeldDepositCount { get; set; }
 
-    /// <summary>持有中进款毛额合计（十进制字符串）。</summary>
     public string HeldDepositTotal { get; set; } = default!;
 
-    /// <summary>充值手续费率（网络级，[0,1]；建单时快照，改费率只影响新单）。</summary>
     public decimal DepositFeeRate { get; set; }
 
-    /// <summary>BSC 充值展示的预计到账分钟数，其他网络为 null。</summary>
     public int? EstimatedArrivalMinutes { get; set; }
 
-    /// <summary>大额放行门（毛额超过它的进款单停在 Confirmed 等放行；0 = 全部等放行；十进制字符串）。</summary>
     public string AutoCreditMaxAmount { get; set; } = default!;
 
     public List<TokenStatusDto> Tokens { get; set; } = new();
 }
 
-/// <summary>代币通道运行状态。</summary>
 public class TokenStatusDto
 {
     public Guid Id { get; set; }
@@ -204,40 +193,34 @@ public class TokenStatusDto
     public string? LastScanFailure { get; set; }
     public long? ScanReplayFromBlock { get; set; }
     public bool IsEnabled { get; set; }
-    /// <summary>落后块数（链头 - 游标），粗略健康信号。</summary>
     public long? BlocksBehind { get; set; }
 }
 
-/// <summary>进款单列表行。</summary>
 public class DepositOrderListDto
 {
     public Guid Id { get; set; }
     public string TxHash { get; set; } = default!;
     public int LogIndex { get; set; }
     public Guid UserId { get; set; }
+    public string? UserDisplayName { get; set; }
     public string ToAddress { get; set; } = default!;
     public string FromAddress { get; set; } = default!;
     public string? Amount { get; set; }
 
-    /// <summary>充值手续费（建单快照；历史单 null）。</summary>
     public string? Fee { get; set; }
 
-    /// <summary>入账净额（建单快照；历史单 null=回退毛额）。</summary>
     public string? ActualAmount { get; set; }
     public string RawAmount { get; set; } = default!;
     public string Symbol { get; set; } = default!;
-    /// <summary>来源网络名（ColNetwork.Name，如 "BSC"）——多链就绪的网络维度列。</summary>
     public string NetworkName { get; set; } = default!;
     public long BlockNumber { get; set; }
     public string Status { get; set; } = default!;
     public Guid? SweepTaskId { get; set; }
-    /// <summary>同一用户、同一充值幂等键的贷记流水；尚未入账或历史无关联时为 null。</summary>
     public Guid? BalanceTxnId { get; set; }
     public bool ManuallyReleased { get; set; }
     public DateTime CreationTime { get; set; }
 }
 
-/// <summary>归集任务列表行。</summary>
 public class SweepTaskListDto
 {
     public Guid Id { get; set; }
@@ -256,20 +239,16 @@ public class SweepTaskListDto
     public DateTime CreationTime { get; set; }
 }
 
-/// <summary>金库核对留痕行。</summary>
 public class VaultCheckListDto : VaultCheckLatestDto
 {
     public Guid Id { get; set; }
 }
 
-/// <summary>扫链 API KEY 行（只回掩码：**** + 尾 4 位）。</summary>
 public class ChainApiKeyDto
 {
     public Guid Id { get; set; }
-    /// <summary>RpcBsc / EtherscanV2。</summary>
     public string Provider { get; set; } = default!;
     public string? Label { get; set; }
-    /// <summary>掩码（尾 4 位可辨识，明文不出库）。</summary>
     public string MaskedKey { get; set; } = default!;
     public bool IsEnabled { get; set; }
     public DateTime? LastUsedAt { get; set; }
@@ -277,21 +256,14 @@ public class ChainApiKeyDto
     public DateTime CreationTime { get; set; }
 }
 
-/// <summary>扫链 KEY 池全量（两类服务商各一列 + 回退来源可见度）。</summary>
 public class ChainApiKeysDto
 {
     public List<ChainApiKeyDto> RpcKeys { get; set; } = new();
     public List<ChainApiKeyDto> EtherscanKeys { get; set; } = new();
-    /// <summary>RPC 池为空时实际使用的回退来源（网络行 RpcCipher 掩码）；null = 无回退。</summary>
     public string? RpcFallbackMasked { get; set; }
-    /// <summary>Etherscan 池为空时的回退来源：宿主配置端点是否存在。</summary>
     public bool EtherscanFallbackPresent { get; set; }
 }
 
-/// <summary>
-/// 宿主链网管理接口。配置和凭据测试需要 Network.Admin；运营查询也接受 Collections 权限。
-/// 密钥保存在加密字段中。任务在下一轮读取后台保存的设置。
-/// </summary>
 [Authorize]
 public partial class CollectionNetworkAdminAppService : ApplicationService
 {
@@ -335,19 +307,18 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
     [HttpGet("api/app/collection-network-admin/runtime-settings")]
     public virtual async Task<ChainRuntimeSettingsDto> GetRuntimeSettingsAsync()
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var result = await _runtimeSettings.ReadAsync()
             ?? CollectionChainWorkerOptions.FromConfiguration(_configuration).ToRuntimeSettings();
         result.HasEncryptionKey = !string.IsNullOrWhiteSpace(await _chainKeys.GetAsync());
         return result;
     }
 
-    /// <summary>保存整组运行设置。空名单覆盖部署收件人，设置从下一轮任务起生效。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     [HttpPut("api/app/collection-network-admin/runtime-settings")]
     public virtual async Task<ChainRuntimeSettingsDto> UpdateRuntimeSettingsAsync([FromBody] ChainRuntimeSettingsDto input)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var recipients = input.AlertRecipientUserIds;
         if (!ChainRuntimeSettings.IsValidBudget(input.ChainRoundBudgetSeconds)
             || !ChainRuntimeSettings.IsValidBudget(input.WithdrawRoundBudgetSeconds)
@@ -377,7 +348,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
             AlertRecipientUserIds = uniqueRecipients,
             UseLegacyExplorerFallback = input.UseLegacyExplorerFallback,
         };
-        // Use the same transactional lock for first insert and subsequent updates across host instances.
         var db = await _dbContextProvider.GetDbContextAsync();
         await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtext('Collection:RuntimeSettings'))");
         var hasEncryptionKey = !string.IsNullOrWhiteSpace(await _chainKeys.GetAsync());
@@ -387,13 +357,12 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         return settings;
     }
 
-    /// <summary>首次生成加密密钥。已有密钥和已有密文保留原来的解密关系。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     [DisableAuditing]
     [HttpPost("api/app/collection-network-admin/initialize-encryption")]
     public virtual async Task InitializeEncryptionAsync()
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var db = await _dbContextProvider.GetDbContextAsync();
         await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtext('Collection:InitializeEncryption'))");
@@ -416,26 +385,22 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         await uow.CompleteAsync();
     }
 
-    // ── 查询 ─────────────────────────────────────────────────────────────────────────────
-
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task<List<CollectionNetworkSummaryDto>> GetNetworksAsync()
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: false);
         var result = await CollectionNetworkQueries.ListAsync(await _dbContextProvider.GetDbContextAsync());
         await uow.CompleteAsync();
         return result;
     }
 
-    /// <summary>链网运行状态（含代币通道进度/告警冷却/开关状态）。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task<NetworkStatusDto> GetStatusAsync(Guid? networkId = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: false);
         var dbContext = await _dbContextProvider.GetDbContextAsync();
-        // networkId 缺省取最早网络（单网络现状）；显式传入用于多网络/测试隔离
         var network = networkId.HasValue
             ? await dbContext.Networks.FirstOrDefaultAsync(n => n.Id == networkId.Value)
             : await dbContext.Networks.OrderBy(n => n.CreationTime).FirstOrDefaultAsync();
@@ -450,7 +415,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
             .ToListAsync();
         var head = network.LatestChainHead ?? 0;
 
-        // 大额门持有敞口（Confirmed 且未挂归集任务）：运维状态卡一眼看到等放行的规模
         var held = await dbContext.DepositOrders.AsNoTracking()
             .Where(o => o.NetworkId == network.Id && o.Status == DepositOrderStatus.Confirmed
                         && o.SweepTaskId == null && !o.ManuallyReleased)
@@ -500,17 +464,14 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         };
     }
 
-    /// <summary>
-    /// 更新显式传入的扫链、归集和热钱包监控开关。任务下一轮读取，写入权限为 Network.Admin。
-    /// </summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task SetChainSwitchesAsync(
         bool? scanEnabled = null, bool? sweepEnabled = null, bool? hotWalletWatchEnabled = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         if (scanEnabled == null && sweepEnabled == null && hotWalletWatchEnabled == null)
         {
-            return; // 幂等空操作
+            return;
         }
 
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
@@ -532,11 +493,10 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         await uow.CompleteAsync();
     }
 
-    /// <summary>人工放行已确认的充值单，保存跨归集批次的放行资格。关联任务已存在时重复请求成功。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task ApproveLargeDepositAsync(Guid id)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var db = await _dbContextProvider.GetDbContextAsync();
         var addressId = await db.DepositOrders.AsNoTracking().Where(o => o.Id == id)
@@ -551,7 +511,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         if (order.SweepTaskId != null
             && order.Status is DepositOrderStatus.Confirmed or DepositOrderStatus.Sweeping or DepositOrderStatus.Swept)
         {
-            // 已自动挂队但尚未激活时，仍记录收到的人工放行，供截尾重排使用。
             if (order.Status == DepositOrderStatus.Confirmed)
             {
                 order.ManuallyReleased = true;
@@ -571,14 +530,10 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         await uow.CompleteAsync();
     }
 
-    /// <summary>
-    /// 将失败任务重新排队并跳过冷却，下一次失败由 worker 重新判定能否自动重试。
-    /// 条件更新避免覆盖其他请求已推进的状态，关联充值单仍处于 Sweeping。
-    /// </summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task RetrySweepTaskAsync(Guid id)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         var task = await dbContext.SweepTasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id);
@@ -625,16 +580,12 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         [FromQuery] Guid? depositId = null, [FromQuery] Guid? sweepTaskId = null, CancellationToken cancellationToken = default) =>
         ReadDepositOrdersPageAsync(grid, grid.SkipCount, grid.MaxResultCount, status, symbol, depositId, sweepTaskId, cancellationToken);
 
-    /// <summary>先限定宿主运营可见记录，再分页并为当页充值匹配同一账户的入账流水。</summary>
-    /// <returns>总数和当前页。缺少历史代币或网络配置时仍保留充值记录。</returns>
-    /// <exception cref="AbpValidationException">传入未知状态或无效表格条件。</exception>
     private async Task<PagedResultDto<DepositOrderListDto>> ReadDepositOrdersPageAsync(GridQueryInput? grid,
         int skipCount, int maxResultCount, string? status, string? symbol,
         Guid? depositId, Guid? sweepTaskId, CancellationToken cancellationToken)
     {
         await CheckOperationsReadAccessAsync();
         if (maxResultCount <= 0 || maxResultCount > 200) maxResultCount = 20;
-        // 入金状态和关联的余额流水必须取自同一已提交快照，否则并发结算会让同一行自相矛盾。
         using var uow = UnitOfWorkManager.Begin(new AbpUnitOfWorkOptions
         {
             IsTransactional = true,
@@ -705,7 +656,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
                 CreationTime = o.CreationTime,
             }).ToListAsync(cancellationToken);
 
-        // 只按当页充值 ID 查询流水。同一幂等键还须属于同一账户，避免关联错误历史数据。
         if (items.Count > 0)
         {
             var creditKeys = items.Select(o => BalanceIdempotencyKeys.ForDepositOrder(o.Id)).ToList();
@@ -721,11 +671,16 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
                 }
             }
         }
+        var names = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>()
+            .UserDisplayNamesAsync(items.Select(x => (Guid?)x.UserId), cancellationToken);
+        foreach (var item in items)
+        {
+            item.UserDisplayName = names.GetValueOrDefault(item.UserId);
+        }
         await uow.CompleteAsync(cancellationToken);
         return new PagedResultDto<DepositOrderListDto>(total, items);
     }
 
-    /// <summary>归集任务分页。</summary>
     public virtual Task<PagedResultDto<SweepTaskListDto>> GetSweepTasksAsync(
         int skipCount, int maxResultCount, string? status = null, Guid? sweepTaskId = null, CancellationToken cancellationToken = default) =>
         ReadSweepTasksPageAsync(null, skipCount, maxResultCount, status, sweepTaskId, cancellationToken);
@@ -736,9 +691,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         CancellationToken cancellationToken = default) =>
         ReadSweepTasksPageAsync(grid, grid.SkipCount, grid.MaxResultCount, status, sweepTaskId, cancellationToken);
 
-    /// <summary>两个运营入口共用状态限制和稳定排序，从当前页投影代币名称。</summary>
-    /// <returns>匹配的归集任务总数和当前页。</returns>
-    /// <exception cref="AbpValidationException">传入未知状态或无效表格条件。</exception>
     private async Task<PagedResultDto<SweepTaskListDto>> ReadSweepTasksPageAsync(GridQueryInput? grid,
         int skipCount, int maxResultCount, string? status, Guid? sweepTaskId, CancellationToken cancellationToken)
     {
@@ -799,7 +751,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         return new PagedResultDto<SweepTaskListDto>(total, items);
     }
 
-    /// <summary>金库核对留痕分页。</summary>
     public virtual Task<PagedResultDto<VaultCheckListDto>> GetVaultChecksAsync(
         int skipCount, int maxResultCount, CancellationToken cancellationToken = default) =>
         ReadVaultChecksPageAsync(null, skipCount, maxResultCount, cancellationToken);
@@ -808,8 +759,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
     public virtual Task<PagedResultDto<VaultCheckListDto>> QueryVaultChecksAsync([FromBody] GridQueryInput grid, CancellationToken cancellationToken = default) =>
         ReadVaultChecksPageAsync(grid, grid.SkipCount, grid.MaxResultCount, cancellationToken);
 
-    /// <summary>按核对时间与唯一 ID 稳定分页，同批生成的多币种记录可跨页核对。</summary>
-    /// <returns>核对记录总数和当前页。</returns>
     private async Task<PagedResultDto<VaultCheckListDto>> ReadVaultChecksPageAsync(GridQueryInput? grid,
         int skipCount, int maxResultCount, CancellationToken cancellationToken)
     {
@@ -862,13 +811,11 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         return new PagedResultDto<VaultCheckListDto>(total, items);
     }
 
-    // ── 写入 ─────────────────────────────────────────────────────────────────────────────
-
     [Authorize(CollectionPermissions.Network.Admin)]
     [HttpGet("api/app/collection-network-admin/ankr-settings")]
     public virtual async Task<AnkrSettingsDto> GetAnkrSettingsAsync(Guid? networkId = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var db = await _dbContextProvider.GetDbContextAsync();
         var network = await RequireAnkrNetworkAsync(db, networkId);
         var interval = await SettingProvider.GetScanIntervalSecondsAsync();
@@ -883,7 +830,7 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
     [HttpPost("api/app/collection-network-admin/configure-ankr")]
     public virtual async Task ConfigureAnkrAsync([FromBody] ConfigureAnkrInput input)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var key = string.IsNullOrWhiteSpace(input.PlatformAuthKey) ? null : input.PlatformAuthKey.Trim();
         var group = string.IsNullOrWhiteSpace(input.Group) ? null : input.Group.Trim();
         if ((input.ClearPlatformAuthKey && key != null) || !IsValidPlatformKey(key) || !IsValidAnkrGroup(group)
@@ -943,7 +890,7 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
     public virtual async Task<TestNodeCredentialDto> TestNodeCredentialAsync(
         [FromBody] TestNodeCredentialInput input, CancellationToken cancellationToken = default)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var key = string.IsNullOrWhiteSpace(input.Key) ? null : input.Key.Trim();
         var provider = input.Provider switch
         {
@@ -1031,7 +978,7 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
     [HttpGet("api/app/collection-network-admin/transaction-rpc")]
     public virtual async Task<TransactionRpcDto> GetTransactionRpcAsync(Guid networkId)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var network = await RequireNetworkAsync(await _dbContextProvider.GetDbContextAsync(), networkId);
         return new TransactionRpcDto(await MaskUrlAsync(network.RpcCipher));
     }
@@ -1041,7 +988,7 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
     [HttpPost("api/app/collection-network-admin/transaction-rpc")]
     public virtual async Task<TransactionRpcDto> ConfigureTransactionRpcAsync([FromBody] ConfigureTransactionRpcInput input)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var rpcUrl = NormalizeRpcUrl(input.RpcUrl);
         if (input.ClearRpcUrl && rpcUrl != null)
         {
@@ -1076,7 +1023,7 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
     [DisableAuditing]
     public virtual async Task ConfigureNetworkAsync(ConfigureNetworkInput input)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var fee = CollectionAmounts.Parse(input.DepositFeeRate);
         var maximum = CollectionAmounts.Parse(input.AutoCreditMaxAmount);
         if (fee < 0m || fee > 1m || maximum < 0m || input.NodeLogResultCap is < 100)
@@ -1117,7 +1064,7 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task ConfigureTokenAsync(ConfigureNetworkTokenInput input)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var minimum = CollectionAmounts.Parse(input.MinDeposit);
         if (minimum <= 0m)
         {
@@ -1133,12 +1080,11 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         await uow.CompleteAsync();
     }
 
-    /// <summary>一次性生成助记词（只展示一次；已有地址或未完成归集则拒绝）。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     [DisableAuditing]
     public virtual async Task<string> GenerateMnemonicAsync(Guid? networkId = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         await using var mnemonicLock = await _distributedLock.TryAcquireAsync(
             CollectionConsts.MnemonicLockKey, timeout: TimeSpan.FromSeconds(5));
         if (mnemonicLock == null)
@@ -1167,11 +1113,10 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         return words;
     }
 
-    /// <summary>保存 RPC 单次日志结果上限，用于扫链时划分查询区间。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task SetNodeLogResultCapAsync(int cap, Guid? networkId = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         if (cap < 100)
         {
             throw new BusinessException(CollectionErrorCodes.InvalidCap).WithData("Cap", cap);
@@ -1185,11 +1130,11 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         await uow.CompleteAsync();
     }
 
-    /// <summary>设置金库地址。缺少地址快照的历史广播结清前保留原配置，确保回执仍可核对。</summary>
+    /// <summary>历史广播可能缺少地址快照，结清前更换金库会让旧回执按新地址核对。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task SetVaultAddressAsync(string symbol, string vaultAddress, Guid? networkId = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         if (string.IsNullOrWhiteSpace(vaultAddress) || !Regex.IsMatch(vaultAddress, "^0x[0-9a-fA-F]{40}$"))
         {
             throw new BusinessException(CollectionErrorCodes.InvalidVaultAddress).WithData("VaultAddress", vaultAddress);
@@ -1217,14 +1162,10 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         await uow.CompleteAsync();
     }
 
-    /// <summary>
-    /// 保存充值费率（0 至 1）和自动归集额度（非负，0 表示全部等待放行）。
-    /// 费率在建单时保存快照，调整只影响新单的手续费。
-    /// </summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task SetDepositPolicyAsync(decimal feeRate, decimal autoCreditMaxAmount, Guid? networkId = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         if (feeRate < 0m || feeRate > 1m)
         {
             throw new BusinessException(CollectionErrorCodes.InvalidAmount)
@@ -1246,11 +1187,10 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         await uow.CompleteAsync();
     }
 
-    /// <summary>设置最低充值额（正数；负数/零会让粉尘过滤失效）。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task SetMinDepositAsync(string symbol, string minDeposit, Guid? networkId = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var parsed = CollectionAmounts.Parse(minDeposit);
         if (parsed <= 0)
         {
@@ -1265,11 +1205,10 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         await uow.CompleteAsync();
     }
 
-    /// <summary>切换代币通道启用（管理端控制某代币是否参与扫链/归集）。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task SetTokenEnabledAsync(string symbol, bool isEnabled, Guid? networkId = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         var token = await RequireTokenAsync(dbContext, symbol, networkId);
@@ -1278,13 +1217,10 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         await uow.CompleteAsync();
     }
 
-    // ── 扫链 KEY 池（同服务商多把，网关遇限流/认证错误自动轮换）──────────────────────────
-
-    /// <summary>KEY 池全量（掩码回显，明文不出库；附回退来源可见度）。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task<ChainApiKeysDto> GetApiKeysAsync(Guid? networkId = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: false);
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         var network = await RequireNetworkAsync(dbContext, networkId);
@@ -1307,16 +1243,12 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         };
     }
 
-    /// <summary>从请求体添加网络密钥，按网络和服务商判重，响应仅返回掩码。</summary>
-    /// <param name="input">明确的网络 ID、服务商及待加密密钥。</param>
-    /// <returns>不含明文的密钥配置。</returns>
-    /// <exception cref="BusinessException">网络不存在、密钥格式错误或已存在。</exception>
     [Authorize(CollectionPermissions.Network.Admin)]
     [DisableAuditing]
     [HttpPost("api/app/collection-network-admin/add-api-key")]
     public virtual async Task<ChainApiKeyDto> AddApiKeyFromBodyAsync([FromBody] AddNetworkApiKeyInput input)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         var provider = input.Provider;
         var key = input.Key;
         var label = input.Label;
@@ -1364,7 +1296,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         }
         catch (DbUpdateException ex) when (ex.InnerException?.Message.Contains("IX_ColChainApiKeys_NetworkId_Provider_KeyHash") == true)
         {
-            // 判重（AnyAsync）与插入之间的并发窗口：唯一索引兜底，转业务错误码
             throw new BusinessException(CollectionErrorCodes.ApiKeyExists).WithData("Provider", provider);
         }
 
@@ -1373,11 +1304,10 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         return ToApiKeyDto(row, masterKey);
     }
 
-    /// <summary>删除一把 KEY（网关下一轮组装时生效；删到池空回退旧配置）。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task RemoveApiKeyAsync(Guid id, Guid? networkId = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         await dbContext.ChainApiKeys.Where(k => k.Id == id && (!networkId.HasValue || k.NetworkId == networkId))
@@ -1385,11 +1315,10 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         await uow.CompleteAsync();
     }
 
-    /// <summary>启停一把 KEY（停用即退出轮换，不删除）。</summary>
     [Authorize(CollectionPermissions.Network.Admin)]
     public virtual async Task SetApiKeyEnabledAsync(Guid id, bool isEnabled, Guid? networkId = null)
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         using var uow = UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var dbContext = await _dbContextProvider.GetDbContextAsync();
         await dbContext.ChainApiKeys
@@ -1398,9 +1327,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         await uow.CompleteAsync();
     }
 
-    // ── 内部 ─────────────────────────────────────────────────────────────────────────────
-
-    /// <summary>空值省略状态筛选；其余输入须为单个已定义的枚举名称或数值。</summary>
     private static TStatus? ParseStatus<TStatus>(string? status) where TStatus : struct, Enum
     {
         if (string.IsNullOrEmpty(status)) return null;
@@ -1413,22 +1339,13 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         throw new AbpValidationException(message, [new ValidationResult(message, ["status"])]);
     }
 
-    /// <summary>宿主的收款运营读权限和网络管理权限均可查看运营记录。</summary>
     private async Task CheckOperationsReadAccessAsync()
     {
-        AssertHost();
+        CurrentTenant.AssertHost();
         if (!await AuthorizationService.IsGrantedAsync(CollectionPermissions.Collections.Default)
             && !await AuthorizationService.IsGrantedAsync(CollectionPermissions.Network.Admin))
         {
             throw new AbpAuthorizationException();
-        }
-    }
-
-    private void AssertHost()
-    {
-        if (CurrentTenant.Id != null)
-        {
-            throw new BusinessException(CollectionErrorCodes.HostOnly);
         }
     }
 
@@ -1444,7 +1361,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         return rpcUrl;
     }
 
-    /// <summary>RPC 掩码仅显示协议、主机和端口，用户名、密码、路径和查询均隐藏。</summary>
     private async Task<string?> MaskUrlAsync(string? cipher)
     {
         if (string.IsNullOrEmpty(cipher)) return null;
@@ -1510,9 +1426,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
                ?? throw new BusinessException(CollectionErrorCodes.MasterKeyMissing);
     }
 
-    // ── KEY 池内部 ───────────────────────────────────────────────────────────────────────
-
-    /// <summary>key 形状校验：Ankr 项目密钥 64 位十六进制；Etherscan API Key 34 位字母数字。</summary>
     private static bool IsValidKeyShape(ChainApiKeyProvider provider, string key)
     {
         return provider switch
@@ -1529,7 +1442,6 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
     private static bool IsValidAnkrGroup(string? group) =>
         group == null || (group.Length <= 128 && !group.Any(char.IsWhiteSpace));
 
-    /// <summary>掩码回显：**** + 尾 4 位（解密在内存完成，明文不返回不留日志）。</summary>
     private ChainApiKeyDto ToApiKeyDto(ColChainApiKey k, string masterKey)
     {
         string masked;
@@ -1541,7 +1453,7 @@ public partial class CollectionNetworkAdminAppService : ApplicationService
         }
         catch
         {
-            masked = "****"; // 口令轮换导致解不开：只给掩码，不让接口 500
+            masked = "****";
         }
 
         return new ChainApiKeyDto

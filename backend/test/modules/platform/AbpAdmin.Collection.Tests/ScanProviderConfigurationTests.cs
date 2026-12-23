@@ -1,7 +1,6 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
-using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Services;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +8,6 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Shouldly;
 using Volo.Abp;
-using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Uow;
 using Xunit;
 
@@ -50,7 +48,7 @@ public class ScanProviderConfigurationTests : CollectionTestBase
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: false))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             var migrator = db.GetService<IMigrator>();
             await migrator.MigrateAsync("20261116040837_PreserveLegacyDepositWallet");
             await migrator.MigrateAsync();
@@ -71,7 +69,7 @@ public class ScanProviderConfigurationTests : CollectionTestBase
             await service.ReorderAsync(new ReorderScanProvidersInput([explorer.Id]));
             (await service.GetListAsync()).LegacyRpcActive.ShouldBeTrue();
             using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             (await db.Networks.SingleAsync(network => network.Id == bsc)).PreferManagedScanProviders.ShouldBeTrue();
             await uow.CompleteAsync();
         }
@@ -93,7 +91,7 @@ public class ScanProviderConfigurationTests : CollectionTestBase
     public async Task Rolling_Back_The_Scanner_Rewinds_An_Unverified_Window()
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: false);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var token = await db.Tokens.FirstAsync();
         token.LastScannedBlock = 120;
         token.ScanReplayFromBlock = 101;
@@ -123,7 +121,7 @@ public class ScanProviderConfigurationTests : CollectionTestBase
         var anotherNetwork = Guid.NewGuid();
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             db.Networks.Add(new ColNetwork(anotherNetwork) { Name = "ETH", ChainId = 1, CreationTime = DateTime.UtcNow });
             await db.SaveChangesAsync();
             await uow.CompleteAsync();

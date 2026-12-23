@@ -7,7 +7,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Chain;
 using AbpAdmin.Collection.Contracts;
-using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Collection.Services;
 using AbpAdmin.Collection.Settings;
@@ -19,7 +18,6 @@ using Microsoft.Extensions.Options;
 using Shouldly;
 using Volo.Abp;
 using Volo.Abp.Auditing;
-using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Security.Encryption;
 using Volo.Abp.SettingManagement;
 using Volo.Abp.Uow;
@@ -184,7 +182,7 @@ public class AnkrPlatformSettingsTests : CollectionTestBase
 
         using (var read = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: false))
         {
-            var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var db = await GetCollectionDbAsync();
             var cipher = (await db.Networks.SingleAsync(network => network.Id == networkId)).AnkrPlatformAuthKeyCipher;
             cipher.ShouldNotBeNull().ShouldNotContain(platformKey);
             HdKeyService.UnprotectPlain(cipher, "test-master-key", GetRequiredService<IStringEncryptionService>())
@@ -206,7 +204,7 @@ public class AnkrPlatformSettingsTests : CollectionTestBase
     private async Task<Guid> SeedNetworkAsync(string name)
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var id = Guid.NewGuid();
         await db.Networks.AddAsync(new ColNetwork(id) { Name = name, ChainId = 56, CreationTime = DateTime.UtcNow });
         await uow.CompleteAsync();
@@ -216,7 +214,7 @@ public class AnkrPlatformSettingsTests : CollectionTestBase
     private async Task<Guid> FindBscNetworkIdAsync()
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: false);
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var id = await db.Networks.Where(network => network.Name == CollectionConsts.BscNetworkName)
             .Select(network => network.Id).SingleAsync();
         await uow.CompleteAsync();

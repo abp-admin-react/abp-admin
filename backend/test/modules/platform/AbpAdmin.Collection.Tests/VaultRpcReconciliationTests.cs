@@ -36,7 +36,6 @@ public class VaultRpcReconciliationTests : CollectionTestBase
                     "0x" + vault[2..].PadLeft(64, '0') }
             } }
         };
-        // Docker 中的 JSON-RPC 测试服务只在指定合约、金库地址和确认块 100 匹配时返回余额。
         await using var node = new ContainerBuilder("node:22-alpine")
             .WithEnvironment("RECEIPT", JsonSerializer.Serialize(receipt))
             .WithEnvironment("CONTRACT", contract)
@@ -104,7 +103,6 @@ public class VaultRpcReconciliationTests : CollectionTestBase
         timing.PendingCredit.ShouldBe("20");
         timing.ReconciledDifference.ShouldBe("0");
 
-        // 同一笔待记收入不能抵掉另一用户的冻结余额。
         await WithUnitOfWorkAsync(async () =>
         {
             var db = await dbProvider.GetDbContextAsync();

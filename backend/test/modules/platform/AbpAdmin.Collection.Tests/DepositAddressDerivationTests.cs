@@ -4,7 +4,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Chain;
-using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using AbpAdmin.Modules;
 using Microsoft.EntityFrameworkCore;
@@ -12,16 +11,11 @@ using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Shouldly;
 using Volo.Abp;
-using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Uow;
 using Xunit;
 
 namespace AbpAdmin.Collection;
 
-/// <summary>
-/// 充值地址派生（计划第 5.6 节验收）：并发派生不撞索引（真 PG，唯一 (NetworkId, AddressIndex)
-/// 兜底 + 锁内重读）；扫链未成功跑过一轮时拒绝新派生、已有地址照常返回并标明未开放。
-/// </summary>
 public class DepositAddressDerivationTests : CollectionTestBase
 {
     private static readonly Guid User1 = Guid.Parse("77777777-7777-7777-7777-777777777777");
@@ -34,10 +28,10 @@ public class DepositAddressDerivationTests : CollectionTestBase
             "test test test test test test test test test test test test", "test-master-key", encryptor);
 
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var network = new ColNetwork(Guid.NewGuid())
         {
-            Name = "BSC-" + Guid.NewGuid().ToString("N")[..8], // 共享库跨用例：名字唯一防撞
+            Name = "BSC-" + Guid.NewGuid().ToString("N")[..8],
             ChainId = 97,
             MnemonicCipher = cipher,
             CreationTime = DateTime.Now,
@@ -74,7 +68,7 @@ public class DepositAddressDerivationTests : CollectionTestBase
         (await Should.ThrowAsync<BusinessException>(() => manager.GetOrDeriveAsync(networkId, User2)))
             .Code.ShouldBe(DeploymentModuleErrorCodes.Disabled);
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var db = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var db = await GetCollectionDbAsync();
         var stored = await db.DepositAddresses.AsNoTracking().SingleAsync(row => row.NetworkId == networkId);
         stored.Address.ShouldBe(original.Address);
         stored.UserId.ShouldBe(User1);
@@ -86,15 +80,14 @@ public class DepositAddressDerivationTests : CollectionTestBase
     {
         var networkId = await SeedNetworkAsync(scanRan: true);
 
-        // 两个独立 scope 并发派生（不同用户）：部分唯一索引 (NetworkId, AddressIndex) 兜底 + 锁内重读
         var addresses = await Task.WhenAll(
             DeriveInNewScopeAsync(networkId, User1),
             DeriveInNewScopeAsync(networkId, User2));
 
-        addresses[0].ShouldNotBe(addresses[1]); // 不把同一地址发给两个用户
+        addresses[0].ShouldNotBe(addresses[1]);
 
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var rows = await dbContext.DepositAddresses
             .Where(a => a.NetworkId == networkId)
             .OrderBy(a => a.AddressIndex)
@@ -112,13 +105,11 @@ public class DepositAddressDerivationTests : CollectionTestBase
         var networkId = await SeedNetworkAsync(scanRan: false);
         var manager = NewManager();
 
-        // 扫链没跑过：拒绝新派生（转入会落在首次游标之前）
         await Should.ThrowAsync<BusinessException>(() => manager.GetOrDeriveAsync(networkId, User1));
 
-        // 已有地址的用户照常返回，标明充值未开放
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             await dbContext.DepositAddresses.AddAsync(new ColDepositAddress(Guid.NewGuid())
             {
                 UserId = User2, NetworkId = networkId,

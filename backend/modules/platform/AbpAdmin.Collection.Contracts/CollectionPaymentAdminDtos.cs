@@ -16,13 +16,13 @@ public class CollectionPaymentListInput : PagedResultRequestDto
     public CollectionStatus? Status { get; set; }
 }
 
-/// <summary>管理端收款记录。金额用十进制字符串，渠道支付凭据不暴露在记录查询中。</summary>
 public class CollectionPaymentAdminDto : EntityDto<Guid>
 {
     public string CollectionNo { get; set; } = default!;
     public string BusinessType { get; set; } = default!;
     public Guid BusinessId { get; set; }
     public Guid UserId { get; set; }
+    public string? UserDisplayName { get; set; }
     public string Channel { get; set; } = default!;
     public string Currency { get; set; } = default!;
     public string Amount { get; set; } = default!;

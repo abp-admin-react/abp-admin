@@ -10,7 +10,6 @@ using Microsoft.Extensions.Logging;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>每币每轮合并已提交的变更。离开非事务性轮次时读取最终快照，部分成功后中断也可通知。</summary>
 internal sealed class ChainRecordChanges(CollectionDbContext db, string symbol, IChainPushNotifier? notifier, ILogger logger)
     : IAsyncDisposable
 {
@@ -47,7 +46,6 @@ internal sealed class ChainRecordChanges(CollectionDbContext db, string symbol, 
                 foreach (var row in rows)
                 {
                     var before = _sweeps[row.Id];
-                    // LastProcessedAt is worker fairness bookkeeping; idle receipt checks must stay silent.
                     if (before != null && before.Status == row.Status && before.Amount == row.Amount &&
                         before.StatusChangedAt == row.StatusChangedAt && before.TxHash == row.TxHash &&
                         before.GasTxHash == row.GasTxHash && before.NonceUsed == row.NonceUsed &&

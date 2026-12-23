@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Collection.Settings;
 using Microsoft.Extensions.DependencyInjection;
@@ -8,10 +7,7 @@ using Volo.Abp.EventBus.Distributed;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>
-/// 写入链上告警并向配置的宿主用户发送站内信。网页尚未配置收件人时采用部署默认值，
-/// 收件人为空时只写日志。冷却时间由调用方按告警对象维护。
-/// </summary>
+/// <summary>未保存运行配置时使用部署收件人。显式空名单表示只写日志，回退到部署名单会向已移除的收件人发信。</summary>
 public class ChainAlertService
 {
     private readonly Guid[] _recipients;
@@ -28,12 +24,10 @@ public class ChainAlertService
         _scopeFactory = scopeFactory;
     }
 
-    /// <param name="prefix">固定前缀（CollectionConsts.AlertPrefix*）或 null（仅普通 WRN）。</param>
     public virtual async Task RaiseAsync(string? prefix, string title, string detail)
     {
         if (prefix != null)
         {
-            // 将固定前缀置于消息开头，便于按前缀采集。
             _logger.LogError("{Prefix}{Title}: {Detail}", prefix, title, detail);
         }
         else
@@ -62,7 +56,6 @@ public class ChainAlertService
         }
     }
 
-    /// <summary>尚未发送过告警或已过冷却期时允许告警。</summary>
     public static bool ShouldAlert(DateTime? lastAlertedAt, TimeSpan cooldown, DateTime now)
     {
         return lastAlertedAt == null || now - lastAlertedAt.Value >= cooldown;

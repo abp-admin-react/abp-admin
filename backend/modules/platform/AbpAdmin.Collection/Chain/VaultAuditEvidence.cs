@@ -12,7 +12,6 @@ using Microsoft.Extensions.Logging;
 
 namespace AbpAdmin.Collection.Chain;
 
-/// <summary>把同一 PostgreSQL 快照中的负债和归集批次，与同一个链上余额参考块对齐。</summary>
 internal sealed class VaultAuditEvidence
 {
     internal const decimal StorageLimit = 10_000_000_000m;
@@ -29,14 +28,12 @@ internal sealed class VaultAuditEvidence
     private VaultAuditEvidence(decimal userTotal, List<Sweep> sweeps, List<Deposit> deposits, Payouts? payouts)
         => (UserTotal, _sweeps, _deposits, _payouts) = (userTotal, sweeps, deposits.ToLookup(d => d.TaskId), payouts);
 
-    /// <summary>调用方持有短 REPEATABLE READ 事务。归集状态与净额流水同事务提交，避免跨查询重计。</summary>
     internal static async Task<VaultAuditEvidence> ReadAsync(CollectionDbContext db, ColNetwork network, ColToken token,
         CollectionCurrency currency, long referenceBlock, CancellationToken ct)
     {
         var total = await db.Balances.AsNoTracking().Where(b => b.Currency == currency).GroupBy(b => b.Currency)
             .Select(g => Math.Min(StorageLimit, g.Sum(b => b.Balance + b.Frozen))).SingleOrDefaultAsync(ct);
         var vault = token.VaultAddress!.ToLowerInvariant();
-        // 审核时负债已减少。同址出款尚未闭合、或在余额参考块之后才发生时，差额可能掩盖缺口。
         var payouts = await db.WithdrawOrders.AsNoTracking().Where(o => o.NetworkName == network.Name && o.Currency == currency
                 && (o.Status == WithdrawStatus.Processing || o.Status == WithdrawStatus.Broadcasting
                     || o.Status == WithdrawStatus.BroadcastFailed || o.Status == WithdrawStatus.Completed)
@@ -67,7 +64,6 @@ internal sealed class VaultAuditEvidence
         return new(total, sweeps, deposits, payouts);
     }
 
-    /// <summary>只接受金额、合约、哈希、块高和收发地址均一致的成功回执。替换交易按同一批次只算一次。</summary>
     internal async Task<(decimal? Pending, decimal? After)> CompareAsync(IBscChainGateway gateway, ColToken token,
         long referenceBlock, int confirmations, ILogger logger, CancellationToken ct)
     {
@@ -76,7 +72,6 @@ internal sealed class VaultAuditEvidence
             if (_payouts.Uncertain) return (null, null);
             try
             {
-                // 参考块之前及该块内已消耗的 nonce 均小于账户交易数。
                 var nonce = await gateway.GetTransactionCountAtBlockAsync(token.VaultAddress!, referenceBlock, ct);
                 if (nonce == null || !(_payouts.LastNonce < nonce)) return (null, null);
             }

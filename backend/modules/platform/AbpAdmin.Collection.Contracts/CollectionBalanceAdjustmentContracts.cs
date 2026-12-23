@@ -48,12 +48,15 @@ public class CollectionBalanceAdjustmentDto : EntityDto<Guid>
 {
     public Guid RequestId { get; set; }
     public Guid UserId { get; set; }
+    public string? UserDisplayName { get; set; }
     public CollectionCurrency Currency { get; set; }
     public string Amount { get; set; } = default!;
     public string Reason { get; set; } = default!;
     public CollectionBalanceAdjustmentStatus Status { get; set; }
     public Guid ApplicantId { get; set; }
+    public string? ApplicantName { get; set; }
     public Guid? ReviewerId { get; set; }
+    public string? ReviewerName { get; set; }
     public DateTime? ReviewedAt { get; set; }
     public string? ReviewNote { get; set; }
     public Guid? BalanceTxnId { get; set; }

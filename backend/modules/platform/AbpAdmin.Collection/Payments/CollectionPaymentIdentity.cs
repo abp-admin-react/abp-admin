@@ -31,7 +31,7 @@ public static class CollectionPaymentIdentity
         CollectionDbContext db, string businessType, Guid businessId, CancellationToken cancellationToken = default)
     {
         var key = $"{businessType}:{businessId:N}";
-        return db.Database.ExecuteSqlInterpolatedAsync(
+        return db.Database.ExecuteSqlAsync(
             $"SELECT pg_advisory_xact_lock(hashtext('Collection:Business'), hashtext({key}))", cancellationToken);
     }
 
@@ -39,7 +39,7 @@ public static class CollectionPaymentIdentity
         CollectionDbContext db, Guid id, CancellationToken cancellationToken = default)
     {
         var rows = await db.Collections
-            .FromSqlInterpolated($"""SELECT * FROM "ColCollections" WHERE "Id" = {id} FOR UPDATE""")
+            .FromSql($"""SELECT * FROM "ColCollections" WHERE "Id" = {id} FOR UPDATE""")
             .ToListAsync(cancellationToken);
         return rows.SingleOrDefault();
     }

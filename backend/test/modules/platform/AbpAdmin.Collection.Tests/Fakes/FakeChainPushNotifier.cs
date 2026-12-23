@@ -4,14 +4,8 @@ using AbpAdmin.Collection.Contracts;
 
 namespace AbpAdmin.Collection.Fakes;
 
-/// <summary>
-/// 推送假实现（静态单例 <see cref="Instance"/>，DI 注册同一实例）：
-/// 收集全部 ETO 供断言（覆盖热钱包监控的「告警+推送」安全载荷）。
-/// 测试间复位（同 FakeChannelGateway 的每用例复位纪律，见 CollectionTestBase）。
-/// </summary>
 public class FakeChainPushNotifier : IChainPushNotifier
 {
-    /// <summary>静态单例（DI 注册同一实例；测试基类每用例复位）。</summary>
     public static readonly FakeChainPushNotifier Instance = new();
 
     public List<ChainScanProgressEto> ScanProgress { get; } = new();

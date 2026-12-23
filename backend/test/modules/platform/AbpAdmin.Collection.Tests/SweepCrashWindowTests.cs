@@ -2,23 +2,17 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using AbpAdmin.Collection.Balances;
 using AbpAdmin.Collection.Chain;
 using AbpAdmin.Collection.Data;
 using AbpAdmin.Collection.Entities;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Volo.Abp.Domain.Repositories;
-using Volo.Abp.EntityFrameworkCore;
 using Volo.Abp.Uow;
 using Xunit;
 
 namespace AbpAdmin.Collection;
 
-/// <summary>
-/// 旧归集任务中断后可能仍关联超出广播金额的进款单。验证恢复时的选单上限和入账前的毛额核对。
-/// </summary>
 public class SweepCrashWindowTests : CollectionTestBase
 {
     private static readonly Guid UserA = Guid.Parse("c1111111-1111-1111-1111-111111111111");
@@ -29,7 +23,7 @@ public class SweepCrashWindowTests : CollectionTestBase
     private async Task<(ColNetwork Network, ColToken Token, Guid AddressId, string Watched)> SeedAsync()
     {
         using var uow = GetRequiredService<IUnitOfWorkManager>().Begin();
-        var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+        var dbContext = await GetCollectionDbAsync();
         var encryptor = GetRequiredService<Volo.Abp.Security.Encryption.IStringEncryptionService>();
         var mnemonicCipher = HdKeyService.Protect(
             "test test test test test test test test test test test test", "test-master-key", encryptor);
@@ -65,7 +59,6 @@ public class SweepCrashWindowTests : CollectionTestBase
         return (network, token, addressId, watched);
     }
 
-    /// <summary>关联两笔 Confirmed 进款，任务金额只包含第一笔。</summary>
     private async Task<Guid> SeedPoisonedTaskAsync(
         CollectionDbContext dbContext, ColNetwork network, ColToken token, Guid addressId, string watched,
         SweepTaskStatus status, string? txHash)
@@ -110,7 +103,6 @@ public class SweepCrashWindowTests : CollectionTestBase
     [Fact]
     public async Task Legacy_Partial_Activation_SelfHeal_Does_Not_Promote_Over_Broadcast_Amount()
     {
-        // 任务金额 10 只覆盖第一笔，金额 5 的第二笔应保持 Confirmed。
         var (network, token, addressId, watched) = await SeedAsync();
         var gateway = new FakeChainGateway(head: 500) { HasReceipt = true, ReceiptConfirmationsMet = true };
         gateway.SeedTokenBalance(token, watched, 15m);
@@ -118,7 +110,7 @@ public class SweepCrashWindowTests : CollectionTestBase
         Guid taskId;
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             taskId = await SeedPoisonedTaskAsync(dbContext, network, token, addressId, watched,
                 SweepTaskStatus.Sweeping, txHash: null);
             await uow.CompleteAsync();
@@ -128,7 +120,7 @@ public class SweepCrashWindowTests : CollectionTestBase
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             var orders = await dbContext.DepositOrders.AsNoTracking()
                 .Where(o => o.SweepTaskId == taskId)
                 .ToDictionaryAsync(o => o.Amount ?? 0m, o => o.Status);
@@ -143,7 +135,6 @@ public class SweepCrashWindowTests : CollectionTestBase
     [Fact]
     public async Task Credit_Time_Amount_Mismatch_Refuses_Credit_And_Fails_Task_For_Manual()
     {
-        // 链上只转了 10，待结算的进款却合计 15；两笔都应留待人工核对。
         var (network, token, addressId, watched) = await SeedAsync();
         var gateway = new FakeChainGateway(head: 500) { HasReceipt = true, ReceiptConfirmationsMet = true };
         gateway.SeedTokenBalance(token, watched, 15m);
@@ -154,10 +145,9 @@ public class SweepCrashWindowTests : CollectionTestBase
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             var taskId = await SeedPoisonedTaskAsync(dbContext, network, token, addressId, watched,
                 SweepTaskStatus.Sweeping, txHash: null);
-            // 模拟旧任务已关联两笔 Sweeping 单并持有广播哈希。
             await dbContext.DepositOrders
                 .Where(o => o.SweepTaskId == taskId)
                 .ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, DepositOrderStatus.Sweeping));
@@ -173,7 +163,7 @@ public class SweepCrashWindowTests : CollectionTestBase
 
         using (var uow = GetRequiredService<IUnitOfWorkManager>().Begin())
         {
-            var dbContext = await GetRequiredService<IDbContextProvider<CollectionDbContext>>().GetDbContextAsync();
+            var dbContext = await GetCollectionDbAsync();
             var task = await dbContext.SweepTasks.AsNoTracking().SingleAsync(t => t.TokenId == token.Id);
             task.Status.ShouldBe(SweepTaskStatus.Failed);
             task.Retryable.ShouldBeFalse("金额漂移必须人工核对，不得自动重试");
