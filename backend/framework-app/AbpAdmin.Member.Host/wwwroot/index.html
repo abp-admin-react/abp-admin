@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会员中心</title>
+  <link rel="stylesheet" href="member.css">
+  <script src="member.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <svg aria-hidden="true" width="36" height="36" viewBox="0 0 36 36" fill="none">
+        <rect width="36" height="36" rx="11" fill="#116453"/>
+        <path d="M8 12v4c0 7 4 11 11 11v-4C19 16 15 12 8 12Z" fill="#abebca"/>
+        <path d="M27 8c-6 0-10 2-12 6 4 2 6 6 6 11 6-3 7-9 6-17Z" fill="#fff"/>
+      </svg>
+      <strong>会员中心</strong>
+      <button class="text" id="logout" hidden>退出登录</button>
+    </header>
+    <section id="login" hidden>
+      <h1>会员登录</h1>
+      <p>使用你的会员邮箱和密码登录。</p>
+      <form id="login-form" method="post">
+        <label for="login-email">邮箱</label>
+        <input type="email" id="login-email" name="email" maxlength="254" autocomplete="username" required>
+        <label for="login-password">密码</label>
+        <input type="password" id="login-password" name="password" maxlength="128" autocomplete="current-password" required>
+        <button type="submit">登录</button>
+      </form>
+      <p class="switch">还没有会员账号？<button class="text" data-view="register">注册会员</button></p>
+    </section>
+    <section id="register" hidden>
+      <h1>注册会员</h1>
+      <p>注册后即可在手机和电脑上使用同一个会员账号。</p>
+      <form id="register-form" method="post">
+        <label for="register-email">邮箱</label>
+        <input type="email" id="register-email" name="email" maxlength="254" autocomplete="username" required>
+        <label for="nickname">昵称</label>
+        <input type="text" id="nickname" name="nickname" maxlength="64" autocomplete="nickname" required>
+        <label for="register-password">密码</label>
+        <input type="password" id="register-password" name="password" minlength="12" maxlength="128" autocomplete="new-password" aria-describedby="password-help" required>
+        <small id="password-help">请使用 12 到 128 个字符。</small>
+        <button type="submit">创建会员账号</button>
+      </form>
+      <p class="switch">已有账号？<button class="text" data-view="login">返回登录</button></p>
+    </section>
+    <section id="profile" hidden>
+      <h1 id="display-name"></h1>
+      <p id="email"></p>
+      <h2>账号安全</h2>
+      <details>
+        <summary>修改会员密码</summary>
+        <p>保存后需要在所有设备上重新登录会员账号。</p>
+        <form id="password-form" method="post">
+          <input class="sr-only" type="email" name="email" autocomplete="username" aria-label="会员邮箱" readonly tabindex="-1">
+          <label for="old-password">当前会员密码</label>
+          <input id="old-password" type="password" name="password" autocomplete="current-password" maxlength="128" required>
+          <label for="new-password">新密码</label>
+          <input id="new-password" type="password" name="newPassword" minlength="12" maxlength="128" autocomplete="new-password" aria-describedby="new-help" required>
+          <small id="new-help">请使用 12 到 128 个字符。</small>
+          <button type="submit">保存并退出</button>
+        </form>
+      </details>
+      <details id="association">
+        <summary>关联本人员工账号</summary>
+        <p>仅供同时在职的会员使用。请在员工后台的个人中心输入关联码。关联不改变两端的密码和权限。</p>
+        <form id="code-form" method="post">
+          <input class="sr-only" type="email" name="email" autocomplete="username" aria-label="会员邮箱" readonly tabindex="-1">
+          <label for="confirm-password">验证会员密码</label>
+          <input type="password" id="confirm-password" name="password" maxlength="128" autocomplete="current-password" required>
+          <button type="submit">生成关联码</button>
+        </form>
+        <div id="code-result" hidden>
+          <label for="code">一次性关联码</label>
+          <input id="code" readonly autocomplete="off" spellcheck="false">
+          <button class="text" id="copy">复制关联码</button>
+          <small>5 分钟内有效。请勿转发，重新生成或退出后失效。</small>
+        </div>
+      </details>
+    </section>
+    <p id="message" role="status">正在检查登录状态…</p>
+    <noscript>请启用 JavaScript 以使用会员中心。</noscript>
+  </main>
+</body>
+</html>

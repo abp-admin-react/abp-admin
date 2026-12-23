@@ -1,0 +1,32 @@
+[*.cs]
+dotnet_diagnostic.IDE0005.severity = error
+dotnet_diagnostic.IDE0035.severity = error
+dotnet_diagnostic.IDE0051.severity = error
+dotnet_diagnostic.IDE0052.severity = error
+dotnet_diagnostic.IDE0059.severity = error
+dotnet_diagnostic.IDE0079.severity = error
+dotnet_diagnostic.IDE0080.severity = error
+dotnet_diagnostic.CA1805.severity = error
+dotnet_diagnostic.CA1806.severity = error
+dotnet_diagnostic.CA1825.severity = error
+dotnet_diagnostic.CA1826.severity = error
+dotnet_diagnostic.CA1827.severity = error
+dotnet_diagnostic.CA1828.severity = error
+dotnet_diagnostic.CA1829.severity = error
+dotnet_diagnostic.CA1836.severity = error
+dotnet_diagnostic.CA1841.severity = error
+dotnet_diagnostic.CA1842.severity = error
+dotnet_diagnostic.CA1843.severity = error
+dotnet_diagnostic.CA1851.severity = error
+dotnet_diagnostic.CA1854.severity = error
+dotnet_diagnostic.CA1860.severity = error
+dotnet_diagnostic.CA1864.severity = error
+dotnet_diagnostic.CA1868.severity = error
+dotnet_diagnostic.CA2012.severity = error
+dotnet_diagnostic.CA2021.severity = error
+dotnet_diagnostic.CA2245.severity = error
+dotnet_diagnostic.CA2246.severity = error
+
+[{framework,framework-app,modules}/**/*.cs]
+dotnet_code_quality_unused_parameters = non_public
+dotnet_diagnostic.IDE0060.severity = error

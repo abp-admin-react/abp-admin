@@ -3,10 +3,9 @@
   <Import Project="..\..\common.props" />
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <RootNamespace>AbpAdmin</RootNamespace>
-    <!-- 测试基础库提供夹具和数据库设施，解决方案测试无需为它启动 testhost。 -->
     <IsTestProject>false</IsTestProject>
   </PropertyGroup>
 
@@ -18,8 +17,6 @@
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
     <None Remove="appsettings.secrets.json" />
-    <!-- 本地密钥文件,.gitignore(**/appsettings.secrets.json)刻意排除,CI 干净 checkout 无此文件;
-         拷贝必须以 Exists 为条件——运行期 AddJsonFile 本就 optional:true,无条件拷贝在 CI 报 MSB3030 -->
     <Content Include="appsettings.secrets.json" Condition="Exists('appsettings.secrets.json')">
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
@@ -34,9 +31,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- 共享 Testcontainers PostgreSQL + Respawn 清表（AbpAdminTestPg）：模块集成测试与
-         真库门控用例的统一供库基建，本地/CI 跑测试都要求 Docker 可用。
-         Npgsql 直连建库/清表（Testcontainers 模块包不带驱动） -->
     <PackageReference Include="Testcontainers.PostgreSql" />
     <PackageReference Include="Respawn" />
     <PackageReference Include="Npgsql" />

@@ -3,11 +3,9 @@
   <Import Project="..\..\..\common.props" />
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <RootNamespace>AbpAdmin.Ledger</RootNamespace>
-    <!-- 瘦 Ledger：科目/凭证/分录/对账/调账表骨架 + 权限 + 种子。过账引擎 F1。
-         迁移记账表 __AbpAdminLedger_EFMigrationsHistory。 -->
     <GenerateEmbeddedFilesManifest>true</GenerateEmbeddedFilesManifest>
   </PropertyGroup>
 

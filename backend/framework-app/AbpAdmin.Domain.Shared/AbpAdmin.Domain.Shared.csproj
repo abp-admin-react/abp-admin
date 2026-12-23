@@ -3,7 +3,7 @@
   <Import Project="..\..\common.props" />
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <RootNamespace>AbpAdmin</RootNamespace>
     <GenerateEmbeddedFilesManifest>true</GenerateEmbeddedFilesManifest>
@@ -19,7 +19,6 @@
     <PackageReference Include="EasyAbp.FileManagement.Domain.Shared" />
     <PackageReference Include="EasyAbp.Abp.SettingUi.Domain.Shared" />
     <PackageReference Include="EasyAbp.Abp.DataDictionary.Domain.Shared" />
-    <!-- T3.5 通知服务：ETO 基类 CreateNotificationInfoModel / NotificationUserInfoModel 所在 -->
     <PackageReference Include="EasyAbp.NotificationService.Domain.Shared" />
     <PackageReference Include="EasyAbp.Abp.VerificationCode" />
     <PackageReference Include="Volo.Abp.Auditing" />
@@ -39,7 +38,6 @@
   <ItemGroup>
     <EmbeddedResource Include="Localization\AbpAdmin\*.json" />
     <EmbeddedResource Include="Localization\ClientErrors\*.json" />
-    <!-- SettingUi 元数据（T2.6 起用，T3.5 修复嵌入遗漏——此前该文件未嵌入程序集，元数据静默失效） -->
     <EmbeddedResource Include="SettingProperties\*.json" />
     <Content Remove="Localization\AbpAdmin\*.json" />
     <Content Remove="Localization\ClientErrors\*.json" />

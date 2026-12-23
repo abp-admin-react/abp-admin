@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <CopyDocumentationFileToOutputDirectory>false</CopyDocumentationFileToOutputDirectory>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <WarningsAsErrors>$(WarningsAsErrors);CS0105;CS0162;CS0164;CS0168;CS0169;CS0219;CS0414;CS1717;CS1718;CS1998;CS4014;CS8321;CS9113</WarningsAsErrors>
+  </PropertyGroup>
+</Project>

@@ -3,48 +3,31 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
 
-    <!-- ABP 10.7.1：10.7.0 安全集（GHSA-4x2h-f4f8-xjr6 BlobStoring.FileSystem 路径穿越、
-         拒绝无效身份会话 cookie、OpenIddict 7.7.0、client_id 不进交互式认证 cookie、
-         租户连接串不进审计日志、UoW api key 连接串改哈希、密码授权 2FA）之上的补丁。
-         10.7.1 额外含远程 Dynamic Claims 吊销会话、外链登录签到检查、编译查询过滤 fail-closed。
-         官方无 10.6→10.7 迁移指南。
-         通告处置口径：该 GHSA ID 未同步进 GitHub 全局 Advisory Database（github.com/
-         advisories 与 OSV 均查不到），同步前 Dependabot 不会按它告警；若同步后按其
-         区间（只列 10.7.0 为修复版）告警，按已知误报处理——修复确在包内，可独立复核：
-         PR #26232 + 10.6.1/10.7.0 两个 tag 的 DefaultBlobFilePathCalculator.cs 对照
-         （10.6.1 为裸 Path.Combine）。 -->
-    <AbpVersion>10.7.1</AbpVersion>
-    <!-- LeptonXLite 主题走独立版本号，不要改成 AbpVersion -->
-    <!-- 与 ABP 10.7.1 配套（5.7.1 依赖 Volo.Abp.* >= 10.7.1；5.6.1 是 10.6 配套，
-         旧主题 bundle 缺 jquery-migrate，Razor 页渲染即 500） -->
-    <AbpLeptonXLiteVersion>5.7.1</AbpLeptonXLiteVersion>
-    <AbpStudioVersion>3.0.10</AbpStudioVersion>
-    <!-- 与运行时对齐：10.0.15 = 微软 2026-11 Patch Tuesday（GHSA-wr8v-9x5q-ggcm /
-         CVE-2026-114147 SignalR Redis backplane DoS）。此前 10.0.13 消解了
-         aspnet 10.0.11 的 CRITICAL/HIGH 与 DataProtection→Cryptography.Xml 链。 -->
-    <MicrosoftVersion>10.0.15</MicrosoftVersion>
+    <AbpVersion>11.0.1</AbpVersion>
+    <AbpLeptonXLiteVersion>6.0.1</AbpLeptonXLiteVersion>
+    <AbpStudioVersion>4.0.0</AbpStudioVersion>
+    <MicrosoftVersion>11.0.1</MicrosoftVersion>
     <SerilogAspNetCoreVersion>9.0.0</SerilogAspNetCoreVersion>
     <HealthChecksVersion>9.0.0</HealthChecksVersion>
 
-    <EasyAbpFileManagementVersion>5.12.0</EasyAbpFileManagementVersion>
-    <EasyAbpSettingUiVersion>2.10.0</EasyAbpSettingUiVersion>
-    <EasyAbpDataDictionaryVersion>1.21.0</EasyAbpDataDictionaryVersion>
-    <EasyAbpNotificationServiceVersion>3.9.0</EasyAbpNotificationServiceVersion>
-    <EasyAbpSmsVersion>1.21.0</EasyAbpSmsVersion>
-    <!-- EasyAbp.Abp.Sms.TencentCloud 1.21.0 依赖的底层包底线是 1.27.0（还原实测），故单独一个变量 -->
-    <EasyAbpTencentCloudVersion>1.27.0</EasyAbpTencentCloudVersion>
-    <EasyAbpBlobStoringTencentCloudVersion>1.20.0</EasyAbpBlobStoringTencentCloudVersion>
-    <EasyAbpVerificationCodeVersion>1.18.0</EasyAbpVerificationCodeVersion>
+    <EasyAbpFileManagementVersion>5.13.1</EasyAbpFileManagementVersion>
+    <EasyAbpSettingUiVersion>3.2.0</EasyAbpSettingUiVersion>
+    <EasyAbpDataDictionaryVersion>1.22.0</EasyAbpDataDictionaryVersion>
+    <EasyAbpNotificationServiceVersion>3.10.0</EasyAbpNotificationServiceVersion>
+    <EasyAbpSmsVersion>1.22.0</EasyAbpSmsVersion>
+    <EasyAbpTencentCloudVersion>1.28.0</EasyAbpTencentCloudVersion>
+    <EasyAbpBlobStoringTencentCloudVersion>1.21.0</EasyAbpBlobStoringTencentCloudVersion>
+    <EasyAbpVerificationCodeVersion>1.19.0</EasyAbpVerificationCodeVersion>
     <MiniExcelVersion>1.45.0</MiniExcelVersion>
     <IP2RegionNetVersion>3.0.2</IP2RegionNetVersion>
     <ClosedXMLVersion>0.105.0</ClosedXMLVersion>
-    <!-- ES 辅助存储（官方 .NET 客户端，ABP 框架无对应集成包） -->
     <ElasticClientsVersion>9.5.2</ElasticClientsVersion>
     <ElasticSerilogSinksVersion>9.0.0</ElasticSerilogSinksVersion>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- ABP 框架与官方免费模块 -->
+    <PackageVersion Include="Volo.Abp.Ddd.Domain.Shared" Version="$(AbpVersion)" />
+    <PackageVersion Include="Volo.Abp.UI" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.Autofac" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.TestBase" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.Auditing" Version="$(AbpVersion)" />
@@ -70,10 +53,8 @@
     <PackageVersion Include="Volo.Abp.DistributedLocking" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.Emailing" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.EntityFrameworkCore.PostgreSql" Version="$(AbpVersion)" />
-    <!-- 自包含业务模块样板（AbpAdmin.Biz.Template）新增直引包；此前仅作传递依赖存在 -->
     <PackageVersion Include="Volo.Abp.AspNetCore.Mvc" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.Ddd.Application" Version="$(AbpVersion)" />
-    <!-- 收款契约工程（AbpAdmin.Collection.Contracts）：[IntegrationService] 经它间接用到 -->
     <PackageVersion Include="Volo.Abp.Ddd.Application.Contracts" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.Localization" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.Mapperly" Version="$(AbpVersion)" />
@@ -128,76 +109,49 @@
     <PackageVersion Include="Volo.Abp.Core" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.AspNetCore.MultiTenancy" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.AspNetCore.Serilog" Version="$(AbpVersion)" />
-    <!-- T3.2 SignalR 实时推送 -->
     <PackageVersion Include="Volo.Abp.AspNetCore.SignalR" Version="$(AbpVersion)" />
-    <!-- T3.3 cron 定时作业：Quartz 只替换 worker 调度器，一次性队列作业继续走 EF 存储。
-         Volo.Abp.Quartz 给 Domain 层引用（IScheduler / CronExpression 类型）；
-         Volo.Abp.BackgroundWorkers.Quartz 只在 Host 引用（起调度器是宿主级基础设施）。
-         不为 Quartz 本体写 PackageVersion（保持传递依赖，同 T3.1 SkiaSharp 的理由）。 -->
     <PackageVersion Include="Volo.Abp.Quartz" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.BackgroundWorkers.Quartz" Version="$(AbpVersion)" />
-    <!-- Volo.Abp.Quartz 不带 SystemTextJson 序列化器，必须显式加；版本与其传递依赖的 Quartz 3.15.0 对齐 -->
     <PackageVersion Include="Quartz.Serialization.SystemTextJson" Version="3.15.0" />
     <PackageVersion Include="Volo.Abp.Swashbuckle" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.Http.Client.IdentityModel" Version="$(AbpVersion)" />
-    <!-- T3.1 图片处理：选 SkiaSharp provider（SkiaSharp 本体 MIT）；
-         不用 Volo.Abp.Imaging.ImageSharp（SixLabors.ImageSharp 3.x 是 Split License，闭源商业交付有风险）。
-         SkiaSharp 本体保持传递依赖，不写 PackageVersion（TransitivePinning 会把它提升为直接依赖）。 -->
+    <!-- 外部约束：ImageSharp 3 的许可证限制闭源商业使用。修改风险：更换图像处理库前未核实授权可能违反许可条件。 -->
     <PackageVersion Include="Volo.Abp.Imaging.Abstractions" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.Imaging.SkiaSharp" Version="$(AbpVersion)" />
-    <!-- Linux 原生库（NoDependencies 变体：不依赖系统 fontconfig——runner/aspnet 容器默认没有）。
-         引用在 AbpAdmin.Domain（SkiaSharp 的使用方）：生产容器经 Host→Domain 传递、
-         模块测试经 Domain→测试工程传递都拿到 libSkiaSharp.so——只挂在 Host 时测试在
-         Linux runner 上 DllNotFoundException（CI 首次全量测试实测）。 -->
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.1" />
-    <!-- T3.1 magic bytes 校验（MIT），包装为 IImageContentValidator -->
     <PackageVersion Include="FileSignatures" Version="7.3.0" />
 
-    <!-- LeptonXLite 主题（独立版本号） -->
     <PackageVersion Include="Volo.Abp.AspNetCore.Mvc.UI.Theme.LeptonXLite" Version="$(AbpLeptonXLiteVersion)" />
 
-    <!-- ABP Studio -->
     <PackageVersion Include="Volo.Abp.Studio.Client.AspNetCore" Version="$(AbpStudioVersion)" />
 
-    <!-- Microsoft -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="$(MicrosoftVersion)" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="$(MicrosoftVersion)" />
     <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="$(MicrosoftVersion)" />
     <PackageVersion Include="Microsoft.Extensions.Http" Version="$(MicrosoftVersion)" />
     <PackageVersion Include="Microsoft.Extensions.Http.Polly" Version="$(MicrosoftVersion)" />
     <PackageVersion Include="Microsoft.Extensions.FileProviders.Embedded" Version="$(MicrosoftVersion)" />
-    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Razor.RuntimeCompilation" Version="$(MicrosoftVersion)" />
-    <!-- T3.2 SignalR Redis backplane（多实例推送；版本跟 ASP.NET Core 主线 $(MicrosoftVersion) 走） -->
     <PackageVersion Include="Microsoft.AspNetCore.SignalR.StackExchangeRedis" Version="$(MicrosoftVersion)" />
-    <!-- DataProtection 密钥持久化到 Redis（多实例令牌互验；版本同样跟主线走） -->
     <PackageVersion Include="Microsoft.AspNetCore.DataProtection.StackExchangeRedis" Version="$(MicrosoftVersion)" />
-    <!-- EF 设计时工具（dotnet ef）：与 EF Core 10 运行时对齐 -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="$(MicrosoftVersion)" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="$(MicrosoftVersion)" />
-    <!-- ABP 10.7.x 的 EF PostgreSQL 提供器传递底线 >= 10.0.3 -->
-    <PackageVersion Include="Npgsql" Version="10.0.3" />
+    <PackageVersion Include="Npgsql" Version="11.0.0" />
 
-    <!-- Serilog -->
     <PackageVersion Include="Serilog.AspNetCore" Version="$(SerilogAspNetCoreVersion)" />
     <PackageVersion Include="Serilog.Sinks.Async" Version="2.1.0" />
-    <!-- T5 ES 辅助存储 -->
     <PackageVersion Include="Elastic.Clients.Elasticsearch" Version="$(ElasticClientsVersion)" />
     <PackageVersion Include="Elastic.Serilog.Sinks" Version="$(ElasticSerilogSinksVersion)" />
 
-    <!-- HealthChecks -->
     <PackageVersion Include="AspNetCore.HealthChecks.UI" Version="$(HealthChecksVersion)" />
     <PackageVersion Include="AspNetCore.HealthChecks.UI.Client" Version="$(HealthChecksVersion)" />
     <PackageVersion Include="AspNetCore.HealthChecks.UI.InMemory.Storage" Version="$(HealthChecksVersion)" />
 
-    <!-- 其他第三方 -->
     <PackageVersion Include="IdentityModel" Version="7.0.0" />
     <PackageVersion Include="DistributedLock.Redis" Version="1.1.0" />
-    <!-- 出站 HTTP 统一客户端（HttpAgent，非 Furion 本体、独立包）：声明式接口 + 请求构建器，
-         底层仍走 IHttpClientFactory，命名客户端/Handler 定制全兼容。原生 net10.0 目标。 -->
     <PackageVersion Include="HttpAgent" Version="2.2.0" />
+    <PackageVersion Include="Microsoft.Net.Http.Headers" Version="$(MicrosoftVersion)" />
 
-    <!-- 测试 -->
     <PackageVersion Include="NSubstitute" Version="5.3.0" />
     <PackageVersion Include="NSubstitute.Analyzers.CSharp" Version="1.0.17" />
     <PackageVersion Include="Shouldly" Version="4.3.0" />
@@ -205,11 +159,9 @@
     <PackageVersion Include="xunit.extensibility.execution" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.4" />
 
-    <!-- 测试供库：Testcontainers 起真 PostgreSQL（每测试进程一个容器）+ Respawn 用例间清表 -->
     <PackageVersion Include="Testcontainers.PostgreSql" Version="4.16.0" />
     <PackageVersion Include="Respawn" Version="7.0.0" />
 
-    <!-- EasyAbp（后续批次使用，先定义版本变量） -->
     <PackageVersion Include="EasyAbp.FileManagement.Domain.Shared" Version="$(EasyAbpFileManagementVersion)" />
     <PackageVersion Include="EasyAbp.FileManagement.Domain" Version="$(EasyAbpFileManagementVersion)" />
     <PackageVersion Include="EasyAbp.FileManagement.Application.Contracts" Version="$(EasyAbpFileManagementVersion)" />
@@ -224,17 +176,11 @@
     <PackageVersion Include="EasyAbp.Abp.SettingUi.HttpApi" Version="$(EasyAbpSettingUiVersion)" />
     <PackageVersion Include="EasyAbp.Abp.SettingUi.HttpApi.Client" Version="$(EasyAbpSettingUiVersion)" />
     <PackageVersion Include="EasyAbp.Abp.VerificationCode" Version="$(EasyAbpVerificationCodeVersion)" />
-    <!-- T3.4 数据字典。注意有一个非标准分层的 Application.Contracts.Shared 包（权限常量在其中）。
-         模块 Application/HttpApi 包已不引用：其端点（全量替换、无静态结构锁）整体下线，
-         字典管理面由 AbpAdmin 自己的 DataDictionaryViewAppService 承载 -->
     <PackageVersion Include="EasyAbp.Abp.DataDictionary.Domain.Shared" Version="$(EasyAbpDataDictionaryVersion)" />
     <PackageVersion Include="EasyAbp.Abp.DataDictionary.Domain" Version="$(EasyAbpDataDictionaryVersion)" />
     <PackageVersion Include="EasyAbp.Abp.DataDictionary.Application.Contracts.Shared" Version="$(EasyAbpDataDictionaryVersion)" />
     <PackageVersion Include="EasyAbp.Abp.DataDictionary.Application.Contracts" Version="$(EasyAbpDataDictionaryVersion)" />
     <PackageVersion Include="EasyAbp.Abp.DataDictionary.EntityFrameworkCore" Version="$(EasyAbpDataDictionaryVersion)" />
-    <!-- T3.5 通知服务。明确不引：.Web（MVC UI）、.Provider.PrivateMessaging（用户间私信，范围外）、
-         .Provider.WeChatOfficial（本轮不做）、.HttpApi.Client（前端走生成客户端）。
-         两个 Provider.*.Abstractions 是 ETO 所在包（Dispatcher 直接构造其类型，显式固定版本）。 -->
     <PackageVersion Include="EasyAbp.NotificationService.Domain.Shared" Version="$(EasyAbpNotificationServiceVersion)" />
     <PackageVersion Include="EasyAbp.NotificationService.Domain" Version="$(EasyAbpNotificationServiceVersion)" />
     <PackageVersion Include="EasyAbp.NotificationService.Application.Contracts" Version="$(EasyAbpNotificationServiceVersion)" />
@@ -245,66 +191,41 @@
     <PackageVersion Include="EasyAbp.NotificationService.Provider.Mailing.Abstractions" Version="$(EasyAbpNotificationServiceVersion)" />
     <PackageVersion Include="EasyAbp.NotificationService.Provider.Sms" Version="$(EasyAbpNotificationServiceVersion)" />
     <PackageVersion Include="EasyAbp.NotificationService.Provider.Sms.Abstractions" Version="$(EasyAbpNotificationServiceVersion)" />
-    <!-- T3.5 ABP 发送抽象与实现 -->
     <PackageVersion Include="Volo.Abp.Sms" Version="$(AbpVersion)" />
     <PackageVersion Include="Volo.Abp.MailKit" Version="$(AbpVersion)" />
-    <!-- T3.5 短信厂商。包 ID 注意：腾讯云是 EasyAbp.Abp.Sms.TencentCloud（不是 Abp.TencentCloud.Sms），
-         阿里云是 EasyAbp.Abp.Aliyun.Sms（Aliyun 在中间）。
-         EasyAbp.Abp.TencentCloud.Sms/.Common 与 EasyAbp.Abp.Aliyun.Common 是底层包：
-         厂商凭据设置项在包装包里未加密（1.21.0 实测），所以我们直接引用底层包、自写带加密设置的 sender。 -->
     <PackageVersion Include="EasyAbp.Abp.Sms.TencentCloud" Version="$(EasyAbpSmsVersion)" />
     <PackageVersion Include="EasyAbp.Abp.TencentCloud.Sms" Version="$(EasyAbpTencentCloudVersion)" />
     <PackageVersion Include="EasyAbp.Abp.TencentCloud.Common" Version="$(EasyAbpTencentCloudVersion)" />
     <PackageVersion Include="EasyAbp.Abp.Aliyun.Sms" Version="$(EasyAbpSmsVersion)" />
     <PackageVersion Include="EasyAbp.Abp.Aliyun.Common" Version="$(EasyAbpSmsVersion)" />
     <PackageVersion Include="MiniExcel" Version="$(MiniExcelVersion)" />
-    <!-- IP 归属地离线库（Apache-2.0，xdb 全量进内存后查询线程安全） -->
     <PackageVersion Include="IP2Region.Net" Version="$(IP2RegionNetVersion)" />
-    <!-- 仅用于生成带数据验证（下拉框）的导入模板；读写主链路仍是 MiniExcel -->
     <PackageVersion Include="ClosedXML" Version="$(ClosedXMLVersion)" />
-    <!-- 缓存监控：取宿主依赖链的最高下限（DistributedLock.Redis 要 2.7.33，微软缓存包要 2.7.27），
-         避免 NU1109 降级冲突 -->
-    <PackageVersion Include="StackExchange.Redis" Version="2.7.33" />
+    <PackageVersion Include="StackExchange.Redis" Version="2.9.17" />
 
-    <!-- T2.7 / T4.5: 外部登录 OAuth providers -->
-    <PackageVersion Include="AspNet.Security.OAuth.GitHub" Version="10.0.0" />
-    <PackageVersion Include="AspNet.Security.OAuth.Weixin" Version="10.0.0" />
+    <PackageVersion Include="AspNet.Security.OAuth.GitHub" Version="11.0.1" />
+    <PackageVersion Include="AspNet.Security.OAuth.Weixin" Version="11.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.MicrosoftAccount" Version="$(MicrosoftVersion)" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.Google" Version="$(MicrosoftVersion)" />
 
-    <!-- 链上（M5）：HD 派生 + EIP-155 签名 + KeyStore；JSON-RPC 走自写 HttpClient 网关（见 Chain/） -->
     <PackageVersion Include="Nethereum.HdWallet" Version="4.29.0" />
     <PackageVersion Include="Nethereum.Signer" Version="4.29.0" />
 
-    <!-- ===== 传递依赖钉版（CentralPackageTransitivePinningEnabled=true，
-         以下条目直接抬升传递解析结果） ===== -->
-    <!-- MessagePack 3.1.12：覆盖 GHSA-qhrr-8q5h-9q3h（嵌套数组）、
-         GHSA-fx6j-x9m5-vmrf（AssemblyName 正则灾难回溯）、
-         GHSA-7rj2-5w9w-r9jx（LZ4 解压整数溢出 DoS，修于 3.1.11）。
-         由 MagicOnion 引入，服务端反序列化客户端可控数据，按可达对待。 -->
+    <PackageVersion Include="Microsoft.Extensions.Identity.Core" Version="$(MicrosoftVersion)" />
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="$(MicrosoftVersion)" />
+    <!-- 外部约束：MagicOnion 会反序列化客户端数据。修改风险：降级可能重新引入 GHSA-qhrr-8q5h-9q3h、GHSA-fx6j-x9m5-vmrf 和 GHSA-7rj2-5w9w-r9jx。 -->
     <PackageVersion Include="MessagePack" Version="3.1.12" />
     <PackageVersion Include="MessagePack.Annotations" Version="3.1.12" />
-    <!-- AWSSDK.Core 4.0.102.3：覆盖 GHSA-9cvc-h2w8-phrp / CVE-2026-22611，同时满足
-         ABP 10.7.x BlobStoring.Aws 的传递底线 >= 4.0.102。由 AWSSDK.S3 /
-         AWSSDK.SecurityToken（文件管理 S3 存储链）引入 -->
+    <!-- 外部约束：S3 存储通过传递依赖引入 AWSSDK.Core。修改风险：降级可能触发 CVE-2026-22611 或不满足 ABP 最低版本。 -->
     <PackageVersion Include="AWSSDK.Core" Version="4.0.102.3" />
-    <!-- Pkcs 由 MimeKit 4.17.0 以最低版本约束引入（解析到 10.0.0），
-         抬到与运行时同版以免图上继续挂 CVE-2026-84008(high)/CVE-2026-70162(medium) -->
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="$(MicrosoftVersion)" />
     <PackageVersion Include="System.Security.Cryptography.Xml" Version="$(MicrosoftVersion)" />
-    <!-- 传递依赖钉到 ASP.NET / EF 服务版，避免 ABP 认证/缓存/EF 链卡在 10.0.11 -->
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="$(MicrosoftVersion)" />
     <PackageVersion Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="$(MicrosoftVersion)" />
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="$(MicrosoftVersion)" />
-    <!-- KubernetesClient：GHSA-w7r3-mgwf-4mqq / CVE-2025-9708。
-         并非本仓在用 K8s——它是 AspNetCore.HealthChecks.UI 9.0.0 的传递依赖（K8s Discovery）。
-         开源 abpframework/abp 的 app 模板不含 HealthChecks.UI；Studio 分层/微服务模板才带。
-         ABP Studio 口径（release notes）：
-           2.0.1 把模板里的 KubernetesClient 更新到 18.0.5；
-           2.0.2 在其后显式加 IdentityModel（补 UI ReportCollector 的 BasicAuthenticationHeaderValue，
-           因 K8s≥17 不再传递 IdentityModel）。本仓已有 IdentityModel 7.0.0 直接引用，与 2.0.2 同构。
-         Xabaril 上游仍无新 HealthChecks.UI 发行（PR #2435 open）。
-         [::]:44395 刷异常是相对 URI 问题，已用 App:HealthUiCheckUrl 规避，与本钉版无关。 -->
+    <!-- 外部约束：HealthChecks.UI 通过传递依赖引入 KubernetesClient，17 起不再传递 IdentityModel。修改风险：降级可能触发 CVE-2025-9708，移除 IdentityModel 直接引用会影响健康报告采集。 -->
     <PackageVersion Include="KubernetesClient" Version="18.0.5" />
+    <!-- 外部约束：HealthChecks.UI 通过 KubernetesClient 引入此依赖。修改风险：移除版本约束可能重新引入受 GHSA-r5w3-c3gf-w53h 影响的版本。 -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 </Project>

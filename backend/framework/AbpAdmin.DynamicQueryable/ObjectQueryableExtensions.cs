@@ -7,25 +7,11 @@ using System.Reflection;
 
 namespace AbpAdmin.Linq.DynamicQueryable;
 
-/// <summary>
-/// 动态查询条件 → 表达式树（移植自 abp-next-admin framework/dynamic-queryable 的
-/// ObjectQueryableExtensions，适配点见 DynamicCondition 注释）。
-/// 字段解析走 Expression.PropertyOrField：字段名必须真实存在于 T，天然免疫 SQL 注入；
-/// 值按属性真实类型转换（InvariantCulture），转换失败立即抛错。
-/// 安全契约内聚在此（不再依赖调用方自觉）：字段白名单是必传参数，条件里的 Field
-/// 必须命中白名单，否则 fail-closed 抛错——PropertyOrField 防的是注入，白名单防的是
-/// "借真实存在的任意属性/导航链（如 Tenant 导航）做筛选"的信息暴露面。
-/// </summary>
 public static class ObjectQueryableExtensions
 {
-    /// <summary>
-    /// 条件组 → 谓词。非空契约由 <see cref="DynamicQuery"/> 保证（空集合短路返回原查询），
-    /// 这里对空输入 fail-closed 抛错——恒真哨兵表达式（0 == 0）在 EF 翻译下是噪音。
-    /// Logic 语义：条件按顺序累计结合，<see cref="DynamicLogic.Or"/> 表示与前面累计结果相或，
-    /// 后续 And 作用于 "(A ∨ B) ∧ C" 的整体（有测试钉住）。
-    /// </summary>
     private static Expression<Func<T, bool>> BuildPredicate<T>(
-        IReadOnlyList<DynamicCondition> conditions, IReadOnlyCollection<string> allowedFields)
+        IReadOnlyList<DynamicCondition> conditions, IReadOnlyCollection<string> allowedFields,
+        Func<string, Expression<Func<T, bool>>?>? guardForField)
     {
         if (conditions.Count == 0)
         {
@@ -40,6 +26,8 @@ public static class ObjectQueryableExtensions
         foreach (var condition in conditions)
         {
             var comparison = BuildComparison(parameter, condition);
+            if (guardForField?.Invoke(condition.Field) is { } guard)
+                comparison = Expression.AndAlso(Expression.Invoke(guard, parameter), comparison);
             body = body == null
                 ? comparison
                 : condition.Logic == DynamicLogic.Or
@@ -50,10 +38,6 @@ public static class ObjectQueryableExtensions
         return Expression.Lambda<Func<T, bool>>(body!, parameter);
     }
 
-    /// <summary>
-    /// 把 conditions 的字段约束在 allowedFields 内（Ordinal 精确匹配）。
-    /// 白名单必传：未命中的字段在构建表达式前直接拒绝，不依赖调用方先自行校验。
-    /// </summary>
     private static void EnsureFieldsAllowed(
         IReadOnlyList<DynamicCondition> conditions, IReadOnlyCollection<string> allowedFields)
     {
@@ -76,19 +60,25 @@ public static class ObjectQueryableExtensions
     public static IQueryable<T> DynamicQuery<T>(
         this IQueryable<T> queryable,
         IReadOnlyList<DynamicCondition> conditions,
-        IReadOnlyCollection<string> allowedFields)
+        IReadOnlyCollection<string> allowedFields) =>
+        queryable.DynamicQuery(conditions, allowedFields, null);
+
+    public static IQueryable<T> DynamicQuery<T>(
+        this IQueryable<T> queryable,
+        IReadOnlyList<DynamicCondition> conditions,
+        IReadOnlyCollection<string> allowedFields,
+        Func<string, Expression<Func<T, bool>>?>? guardForField)
     {
         if (conditions.Count == 0)
         {
             return queryable;
         }
 
-        return queryable.Where(BuildPredicate<T>(conditions, allowedFields));
+        return queryable.Where(BuildPredicate(conditions, allowedFields, guardForField));
     }
 
     private static Expression BuildComparison(Expression parameter, DynamicCondition condition)
     {
-        // PropertyOrField 对不存在的字段直接抛 ArgumentException（fail-closed）
         var member = Expression.PropertyOrField(parameter, condition.Field);
         var propertyType = member.Type;
 
@@ -120,7 +110,6 @@ public static class ObjectQueryableExtensions
                 return Expression.Not(Expression.Call(member, StringContainsMethod, ConvertValue(condition.Value, typeof(string))));
 
             case DynamicComparison.Null:
-                // 非空引用/值类型以默认值表达「空」（与原实现一致）
                 return Expression.Equal(member, Expression.Constant(GetDefaultValue(propertyType), propertyType));
             case DynamicComparison.NotNull:
                 return Expression.NotEqual(member, Expression.Constant(GetDefaultValue(propertyType), propertyType));
@@ -138,10 +127,6 @@ public static class ObjectQueryableExtensions
     private static readonly MethodInfo StringContainsMethod =
         typeof(string).GetMethod(nameof(string.Contains), new[] { typeof(string) })!;
 
-    /// <summary>
-    /// 大小比较三分支（与原实现同构）：字符串走 CompareTo（SQL 侧翻译为字符串序），
-    /// 可空类型先判 HasValue 再比 Value，普通类型直接比。
-    /// </summary>
     private static Expression BuildOrderedComparison(
         DynamicCondition condition,
         MemberExpression member,
@@ -173,7 +158,6 @@ public static class ObjectQueryableExtensions
     private static readonly MethodInfo StringCompareToMethod =
         typeof(string).GetMethod("CompareTo", new[] { typeof(string) })!;
 
-    /// <summary>字符串值 → 属性类型的常量表达式。可空类型转其底层类型（表达式树自动提升比较）。</summary>
     private static ConstantExpression ConvertValue(string? rawValue, Type propertyType)
     {
         var targetType = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
