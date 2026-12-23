@@ -7,28 +7,14 @@ using Volo.Abp;
 
 namespace AbpAdmin.EntityFrameworkCore;
 
-/// <summary>
-/// PostgreSQL 启动预检：第一次运行没配置、配置了占位串、或 PG 连不上时，
-/// 在迁移/框架初始化之前给出「一眼看懂、可行动」的致命错误并拒绝启动，
-/// 而不是让开发者去读深层 Npgsql 堆栈。接线路径：
-/// 框架迁移器 MigrateAsync 顶部（覆盖宿主自动迁移、DbMigrator、租户循环各自连接）
-/// + 宿主模块迁移门控之前（AutoMigrateOnStartup=false 时也拦）。
-/// 安全红线：任何错误信息只回显 Host/Port/Database/User，密码永不入日志与异常文本。
-/// </summary>
 public static class PostgresStartupPreflight
 {
-    /// <summary>出厂占位串标记（appsettings.json 兜底连接串的密码段）。</summary>
     public const string PlaceholderMarker = "CHANGE_ME";
 
-    /// <summary>占位/未配置判定：空串，或包含占位标记（大小写不敏感）。</summary>
     public static bool IsUnconfiguredPlaceholder(string? connectionString)
         => string.IsNullOrWhiteSpace(connectionString)
            || connectionString.Contains(PlaceholderMarker, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// 确保连接串已配置且 PG 可达，否则 LogCritical + 抛 AbpInitializationException 拒绝启动。
-    /// 探测连接强制 5 秒超时——首启失败快速暴露，不等默认 15 秒。
-    /// </summary>
     public static async Task EnsureConnectableAsync(NpgsqlConnection connection, ILogger logger)
     {
         var connectionString = connection.ConnectionString;
@@ -59,8 +45,6 @@ public static class PostgresStartupPreflight
         }
         catch (PostgresException ex) when (ex.SqlState == "3D000")
         {
-            // PG 服务器可达，但目标库不存在（全新安装/库名写错）。本系统不自动建库——
-            // 建库是部署侧的一次性动作，给出明确建库指引而不是「连不上」。
             var shown = new NpgsqlConnectionStringBuilder(connectionString);
             var missing = $"""
 
@@ -77,8 +61,6 @@ public static class PostgresStartupPreflight
         }
         catch (Exception ex)
         {
-            // 掩码展示串防御性构建：连接串本身非法（关键字拼错等）时 builder 会再抛，
-            // 不能让原始 ArgumentException 从 catch 里逃逸、绕过整个可行动错误设计
             string displayed;
             try
             {
@@ -107,7 +89,6 @@ public static class PostgresStartupPreflight
         }
     }
 
-    /// <summary>宿主模块便捷重载：从 IConfiguration 取 Default 连接串构造探测连接。</summary>
     public static Task EnsureConnectableAsync(IConfiguration configuration, ILogger logger)
     {
         var connection = new NpgsqlConnection(configuration.GetConnectionString("Default"));

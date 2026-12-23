@@ -11,9 +11,6 @@ using Volo.Abp.Localization;
 
 namespace AbpAdmin.Domain.ClientErrors;
 
-/// <summary>
-/// 将内部错误投影为公开码、安全文案和批准 data。不修改输入异常。
-/// </summary>
 [ExposeServices(typeof(IClientErrorProjectionCore))]
 public class ClientErrorProjectionCore : IClientErrorProjectionCore, ISingletonDependency
 {

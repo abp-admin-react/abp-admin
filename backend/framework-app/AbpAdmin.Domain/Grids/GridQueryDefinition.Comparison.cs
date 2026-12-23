@@ -45,7 +45,6 @@ public sealed partial class GridQueryDefinition<T>
             {
                 throw Invalid(field, "此列仅支持相等或不等比较。");
             }
-            // 枚举比较使用其存储类型；接受已定义的名称或数值。
             if (type.IsEnum)
             {
                 if (!Enum.TryParse(type, value, true, out var parsed) || !Enum.IsDefined(type, parsed))
@@ -69,7 +68,6 @@ public sealed partial class GridQueryDefinition<T>
                 _ => throw Invalid(field, "此列不支持该筛选运算符。")
             };
         }
-        // 所有比较均排除空单元格，包括“不等于”和“不包含”。
         return nullableType != null || type == typeof(string)
             ? Expression.AndAlso(Expression.NotEqual(member, Expression.Constant(null, member.Type)), test)
             : test;
@@ -82,7 +80,6 @@ public sealed partial class GridQueryDefinition<T>
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var day)
                 ? day : throw Invalid(field, "日期须使用 yyyy-MM-dd（UTC）。");
 
-        // UTC 日范围使用半开区间，保留索引可用性及数据库时间戳的子秒精度。
         Expression At(DateTime day) => member.Type == typeof(DateTimeOffset)
             ? Parameter(new DateTimeOffset(day)) : Parameter(day);
         Expression Through(DateTime day) => day == DateTime.MaxValue.Date
@@ -108,7 +105,6 @@ public sealed partial class GridQueryDefinition<T>
         if (type == typeof(decimal) && decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
                 culture, out var money))
         {
-            // 超出 decimal 表示精度的输入可能被 TryParse 静默舍入。金额筛选必须精确。
             var parts = text.TrimStart('+', '-').Split('.');
             var integral = parts[0].TrimStart('0');
             var fraction = parts.Length == 2 ? parts[1].TrimEnd('0') : "";
@@ -135,7 +131,6 @@ public sealed partial class GridQueryDefinition<T>
         throw Invalid(field, "筛选值的类型、格式或精度无效。");
     }
 
-    // 闭包表达式使 EF 将用户输入作为查询参数，避免按每个筛选值生成不同的查询计划。
     private static Expression Parameter<TValue>(TValue value)
     {
         Expression<Func<TValue>> bound = () => value;

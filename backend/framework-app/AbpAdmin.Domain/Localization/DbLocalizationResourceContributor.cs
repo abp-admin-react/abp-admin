@@ -8,10 +8,6 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Localization;
 
-/// <summary>
-/// 数据库本地化资源贡献者。从数据库读取本地化文本覆盖。
-/// 租户级覆盖优先于 host 级覆盖，host 级覆盖优先于虚拟文件 json 里的静态文本。
-/// </summary>
 public class DbLocalizationResourceContributor : ILocalizationResourceContributor
 {
     private readonly DbExternalLocalizationStore _store;
@@ -20,17 +16,6 @@ public class DbLocalizationResourceContributor : ILocalizationResourceContributo
 
     public bool IsDynamic => true;
 
-    /// <param name="rootServiceProvider">
-    /// 应用根容器（IAbpApplication.ServiceProvider）。
-    /// 注意：本对象是进程级常驻对象（挂在 LocalizationResource.Contributors 上直到进程结束），
-    /// 按 00-overview 6.5 节《脱离请求路径的回调：依赖一律从本次触发的 scope 解析》，
-    /// 不能持有 OnApplicationInitialization 阶段注入的依赖——ABP 的 InitializeModules
-    /// 用 using CreateScope() 跑模块初始化，那个 scope 初始化结束即销毁，
-    /// 从那里解析的仓储/连接串解析器随之变成死引用（租户上下文解析连接串时
-    /// 抛 ObjectDisposedException）。所以这里改为从根容器解析一次 store 持有：
-    /// 根容器常驻，store 及其仓储链上的 UnitOfWorkDbContextProvider/连接串解析器
-    /// 捕获的都是根容器，GetDbContextAsync 按调用时的环境 UoW 取连接，无跨请求状态。
-    /// </param>
     public DbLocalizationResourceContributor(
         IServiceProvider rootServiceProvider,
         ICurrentTenant currentTenant)
@@ -72,9 +57,6 @@ public class DbLocalizationResourceContributor : ILocalizationResourceContributo
         }
     }
 
-    public async Task<IEnumerable<string>> GetSupportedCulturesAsync()
-    {
-        // 返回空列表 = 支持所有文化（语言开关由 Language 表驱动，不在此处收窄）
-        return await Task.FromResult(new List<string>());
-    }
+    public Task<IEnumerable<string>> GetSupportedCulturesAsync() =>
+        Task.FromResult<IEnumerable<string>>(new List<string>());
 }

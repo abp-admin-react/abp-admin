@@ -1,16 +1,9 @@
 namespace AbpAdmin.Blobs;
 
-/// <summary>
-/// BLOB 存储强类型配置，绑定 appsettings.json 的 "Blob" 节。
-/// 字段名与 ABP 各 provider 的配置参数一一对应（以 ABP 10.6 源码为准）。
-/// </summary>
 public class AbpAdminBlobStorageOptions
 {
     public const string SectionName = "Blob";
 
-    /// <summary>
-    /// Database | FileSystem | Aliyun | Aws | Minio
-    /// </summary>
     public string Provider { get; set; } = "Database";
 
     public FileSystemBlobOptions FileSystem { get; set; } = new();
@@ -50,14 +43,8 @@ public class AwsBlobOptions
 
     public string Region { get; set; } = string.Empty;
 
-    /// <summary>
-    /// 注意是 ServiceURL 不是 ServiceUrl。填了之后 ABP 自动开 path style（用于 S3 兼容存储，如腾讯云 COS、MinIO）。
-    /// </summary>
     public string ServiceURL { get; set; } = string.Empty;
 
-    /// <summary>
-    /// 注意 Aws provider 用 ContainerName 不是 BucketName。
-    /// </summary>
     public string ContainerName { get; set; } = string.Empty;
 
     public bool CreateContainerIfNotExists { get; set; }
@@ -73,9 +60,6 @@ public class MinioBlobOptions
 
     public string SecretKey { get; set; } = string.Empty;
 
-    /// <summary>
-    /// Minio provider 自己的参数名是 BucketName。
-    /// </summary>
     public string BucketName { get; set; } = string.Empty;
 
     public bool WithSSL { get; set; }

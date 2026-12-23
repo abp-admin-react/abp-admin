@@ -25,10 +25,6 @@ class Program
                 .MinimumLevel.Override("AbpAdmin", LogEventLevel.Information)
 #endif
                 .Enrich.FromLogContext()
-            // 文件日志滚动策略与 HttpApi.Host/appsettings.json 的 File sink 严格一致：
-            // 按天分文件（Logs/logsYYYYMMDD.txt）、单日 100MB 再分段、只保留最近 30 个文件。
-            // ABP 官方模板默认不滚动、单文件无限累积，迁移器多轮执行会持续膨胀，不可沿用；
-            // 两处策略须同步修改（Host 侧注释有相同说明）。
             .WriteTo.Async(c => c.File(
                 "Logs/logs.txt",
                 rollingInterval: RollingInterval.Day,
@@ -45,31 +41,10 @@ class Program
         Host.CreateDefaultBuilder(args)
             .ConfigureAppConfiguration((hosting, cfg) =>
             {
-                /* Single shared Host config (do not duplicate):
-                 * ConnectionStrings / AuthServer / StringEncryption / OpenIddict live in
-                 * HttpApi.Host/Configuration/*.json + thin appsettings.json (+ secrets).
-                 * This project's appsettings.json keeps migrator-only keys (Quartz / Identity).
-                 *
-                 * Load order (later wins) — mirrors HttpApi.Host/Program.cs:
-                 *  1. HttpApi.Host/appsettings.json        — shared baseline (thin; keys moved to Configuration/)
-                 *  2. HttpApi.Host/Configuration/*.json   — infrastructure baseline (SelfUrl/Cors/Redis/Authority),
-                 *                                            overrides (1) — same relative order as the host
-                 *  3. HttpApi.Host/appsettings.secrets.json — shared secrets
-                 *  4. HttpApi.Host/appsettings.{Environment}.json — same lock posture as the Host.
-                 *     In Production, provide the same Redis configuration as the running deployment.
-                 *  5. this project's appsettings.json      — migrator-only overlays
-                 *  6. environment variables, then command line (e.g. --Modules:InitializationMode=New)
-                 *
-                 * Containers/CI usually lack HttpApi.Host sources; inject DB via env vars.
-                 * Run from this project directory (ContentRoot=CWD; hostDir = ../AbpAdmin.HttpApi.Host).
-                 */
                 var hostDir = Path.GetFullPath(
                     Path.Combine(hosting.HostingEnvironment.ContentRootPath, "..", "AbpAdmin.HttpApi.Host"));
 
                 cfg.Sources.Clear();
-                // 与宿主 Program.cs 同一相对次序：基线 appsettings 先、Configuration/*.json 后（覆盖基线）。
-                // 两区键集不得相交（次序决定同键覆盖方向，回填业务键时 Host 与 Migrator 会各取一头）；
-                // 该约束没有测试钉住，调整任一区时人工核对。
                 cfg.AddJsonFile(Path.Combine(hostDir, "appsettings.json"), optional: true, reloadOnChange: false);
                 var hostConfigDir = Path.Combine(hostDir, "Configuration");
                 if (Directory.Exists(hostConfigDir))

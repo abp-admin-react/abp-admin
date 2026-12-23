@@ -18,7 +18,6 @@ public static class AbpAdminDtoExtensions
                 .AddOrUpdate<RegisterDto>(registration => registration.Validators.Add(context =>
                 {
                     var input = (RegisterDto)context.ValidatingObject;
-                    // 公开注册只比较本次输入，在任何账号查询之前返回普通模型校验错误。
                     if (UserNickname.IsMismatchedEmailLogin(input.UserName, input.EmailAddress))
                         context.ValidationErrors.Add(new ValidationResult(
                             "An email address used as a login name must match the registration email.", [nameof(RegisterDto.UserName)]));

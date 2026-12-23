@@ -42,10 +42,6 @@ public class AbpAdminDbMigrationService : ITransientDependency
         Logger = NullLogger<AbpAdminDbMigrationService>.Instance;
     }
 
-    // 注意（问题9 修复）：模板遗留的 AddInitialMigrationIfNotExist/AddInitialMigration
-    // （运行期调 abp CLI create-migration-and-run-migrator）已删除——生产 DbMigrator 不应携带
-    // 开发机专属的建迁移路径，且其 catch (Exception) { return false; } 会静默吞错。
-    // 框架与业务建表走各工程自己的 EF Core 迁移（Migrations/ 目录），由各 IAbpAdminDbSchemaMigrator 按各自 History 表执行；脚本时代存量库由 EfCoreLegacySchemaBaseliner 自动打戳。
     public async Task MigrateAsync()
     {
         var adminPassword = ResolveAdminPassword(_configuration);
@@ -70,13 +66,11 @@ public class AbpAdminDbMigrationService : ITransientDependency
 
             foreach (var tenant in tenants)
             {
-                // 租户故障隔离（问题9 修复）：单个租户迁移/种子失败不阻断其余租户，
-                // 失败清单在循环结束后聚合成一个异常抛出（含租户名），运维可以看到完整失败面。
                 try
                 {
                     using (_currentTenant.Change(tenant.Id))
                     {
-                        if (tenant.ConnectionStrings.Any())
+                        if (tenant.ConnectionStrings.Count > 0)
                         {
                             var tenantConnectionStrings = tenant.ConnectionStrings
                                 .Select(x => x.Value)
@@ -121,7 +115,6 @@ public class AbpAdminDbMigrationService : ITransientDependency
 
         foreach (var migrator in _dbSchemaMigrators)
         {
-            // 记录参与迁移的每个实现：宿主上下文 + 各业务模块迁移器（IAbpAdminDbSchemaMigrator 约定）
             Logger.LogInformation($"Running schema migrator: {migrator.GetType().FullName}");
             await migrator.MigrateAsync();
         }
@@ -136,8 +129,6 @@ public class AbpAdminDbMigrationService : ITransientDependency
             return adminPassword;
         }
 
-        // Compose passes the actual frontend bind and its public OIDC origin.
-        // In Compose, a Development override must not bypass either loopback check.
         var dockerBind = configuration["Identity:LocalDockerBindAddress"];
         var allowDefault = dockerBind is null
             ? configuration.GetValue<bool>("Identity:AllowDefaultAdminPassword")
@@ -174,16 +165,6 @@ public class AbpAdminDbMigrationService : ITransientDependency
                 AbpAdminConsts.AdminEmailDefaultValue)
             .WithProperty(IdentityDataSeedContributor.AdminPasswordPropertyName,
                 adminPassword)
-            // 每个贡献者独立 UoW 且立即提交。DataSeeder.SeedAsync 自身的 [UnitOfWork]
-            // 会让全部贡献者共用一个未提交 UoW，框架 PermissionDataSeedContributor 与我们的
-            // SettingUi/FileManagement/DataScope 权限种子贡献者互相看不到对方的未提交授予行，
-            // 去重失效后重复插入，租户种子在唯一索引上炸掉（host 因测试库把 NULL TenantId
-            // 视为互不相同而静默通过——「空库跑通」只验 host 时暴露不出来）。
-            // RequiresNew 必须为 true：否则子 UoW 并入环境 UoW，仍然攒到最后一次提交。
-            //
-            // 代价（问题10 关联说明）：SeedInSeparateUow + RequiresNew 意味着种子贡献者逐个独立
-            // 提交、无整体原子性——中途失败会留下"半套数据"。由于各贡献者自身幂等（存在性检查
-            // 后插入），失败后直接重跑 DbMigrator 即可续种。
             .WithProperty(DataSeederExtensions.SeedInSeparateUow, true)
             .WithProperty(DataSeederExtensions.SeedInSeparateUowRequiresNew, true)
         );

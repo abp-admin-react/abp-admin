@@ -3,11 +3,7 @@ using Volo.Abp.Application.Dtos;
 
 namespace AbpAdmin.Localization;
 
-/// <summary>
-/// 语言文本列表查询。Sorting 走白名单内存排序：
-/// 支持字段 ResourceName/Name/Value/BaseValue（可加 asc/desc，逗号分隔多字段，Ordinal 比较），
-/// 未知字段忽略，全部未知时回退默认 ResourceName→Name 序。
-/// </summary>
+/// <summary>可按 ResourceName、Name、Value、BaseValue 排序。多个字段用逗号分隔，可指定 asc 或 desc。无有效字段时按资源名和名称排序。</summary>
 public class GetLanguageTextsInput : PagedAndSortedResultRequestDto
 {
     /// <summary>
@@ -16,10 +12,7 @@ public class GetLanguageTextsInput : PagedAndSortedResultRequestDto
     [StringLength(LanguageTextConsts.MaxResourceNameLength)]
     public string? ResourceName { get; set; }
 
-    /// <summary>
-    /// 目标文化，必选（页面默认选中第二个启用语言，否则第一个——Pro 同款）。
-    /// 静态基线与覆盖行的取值/回退都沿它展开。
-    /// </summary>
+    /// <summary>目标文化，必填。</summary>
     [Required]
     [StringLength(LanguageTextConsts.MaxCultureNameLength)]
     public string CultureName { get; set; } = string.Empty;

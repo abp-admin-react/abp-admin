@@ -7,17 +7,11 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.HttpApi.ClientErrors;
 
-/// <summary>
-/// 管理资格降级计数。标签仅允许有界枚举与登记 ExitId。
-/// </summary>
 public interface IAdminEligibilityDegradeMetrics
 {
     void Record(AdminEligibilityDegradeReason reason, string exitId);
 }
 
-/// <summary>
-/// 降级计数：reason + 有界 ExitId。供测试快照与运行时指标共用。
-/// </summary>
 [ExposeServices(typeof(IAdminEligibilityDegradeMetrics))]
 public class AdminEligibilityDegradeMetrics : IAdminEligibilityDegradeMetrics, ISingletonDependency
 {

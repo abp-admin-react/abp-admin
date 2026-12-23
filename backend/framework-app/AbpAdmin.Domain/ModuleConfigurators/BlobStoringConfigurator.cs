@@ -10,14 +10,10 @@ using Volo.Abp.BlobStoring.Minio;
 
 namespace AbpAdmin.ModuleConfigurators;
 
-/// <summary>
-/// Blob 存储四提供商（Database/FileSystem/Aliyun/Aws/Minio）配置（自 AbpAdminDomainModule 拆出，注册等价搬移）。
-/// </summary>
 internal static class BlobStoringConfigurator
 {
     public static void ConfigureBlobStoring(this IServiceCollection services, IConfiguration configuration)
     {
-        // 同一配置节只 GetSection 一次，本地快照与 IOptions 绑定共用同一 section，避免两处读取漂移
         var blobStorageSection = configuration.GetSection(AbpAdminBlobStorageOptions.SectionName);
         var blobOptions = blobStorageSection.Get<AbpAdminBlobStorageOptions>() ?? new AbpAdminBlobStorageOptions();
         services.Configure<AbpAdminBlobStorageOptions>(blobStorageSection);
@@ -26,8 +22,6 @@ internal static class BlobStoringConfigurator
         {
             options.Containers.ConfigureDefault(container =>
             {
-                // 显式写出默认值。ABP 的 BlobContainerConfiguration.IsMultiTenant 默认已是 true，
-                // 本行只是把默认值写明，防止后人误改成 false。
                 container.IsMultiTenant = true;
                 switch (blobOptions.Provider)
                 {

@@ -7,9 +7,6 @@ using Volo.Abp.Validation;
 
 namespace AbpAdmin.Grids;
 
-/// <summary>
-/// 资源将公开的列键绑定到类型化表达式。使用原查询提供程序执行筛选、排序，支持实体和数据库聚合投影。
-/// </summary>
 public sealed partial class GridQueryDefinition<T>
 {
     private sealed record Column(LambdaExpression Selector, string[] Operators);
@@ -23,14 +20,12 @@ public sealed partial class GridQueryDefinition<T>
         return this;
     }
 
-    /// <summary>登记可参与跨列关键词匹配，同时可按列筛选和排序的字段。</summary>
     public GridQueryDefinition<T> SearchableField<TKey>(string key, Expression<Func<T, TKey>> selector, params string[] allowedOperators)
     {
         Field(key, selector, allowedOperators);
         return KeywordOnly(selector);
     }
 
-    /// <summary>只登记关键词匹配表达式，不开放独立的列筛选或排序。字段由服务端根据权限选择。</summary>
     public GridQueryDefinition<T> KeywordOnly<TKey>(Expression<Func<T, TKey>> selector)
     {
         Expression field = new BindRow(selector.Parameters[0], _keywordRow).Visit(selector.Body);
@@ -47,7 +42,6 @@ public sealed partial class GridQueryDefinition<T>
         protected override Expression VisitParameter(ParameterExpression node) => node == source ? target : base.VisitParameter(node);
     }
 
-    /// <summary>任一登记字段包含完整关键词即命中。旧接口可选择区分大小写以保持其原有行为。</summary>
     public IQueryable<T> FilterKeyword(IQueryable<T> query, string? keyword, bool caseSensitive = false)
     {
         if (string.IsNullOrWhiteSpace(keyword))
@@ -80,7 +74,6 @@ public sealed partial class GridQueryDefinition<T>
             throw Invalid("query", "关键字、筛选组或排序列超出限制。");
         }
 
-        // 在执行总数查询前拒绝不允许的排序字段和方向。
         var sortedFields = new HashSet<string>(StringComparer.Ordinal);
         foreach (var sort in input.Sort)
         {
@@ -131,7 +124,6 @@ public sealed partial class GridQueryDefinition<T>
                 sort.Direction == "desc", ordered != null);
         }
         ordered ??= ApplyOrder(query, _columns[defaultField].Selector, defaultDescending, false);
-        // 唯一键打破并列。业务值相等时翻页仍有确定的顺序。
         return ordered.ThenBy(stableKey);
     }
 

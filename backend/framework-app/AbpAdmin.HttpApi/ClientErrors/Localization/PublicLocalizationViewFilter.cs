@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using AbpAdmin.ClientErrors;
 using Microsoft.Extensions.Options;
@@ -10,9 +9,6 @@ using Volo.Abp.Localization;
 
 namespace AbpAdmin.HttpApi.ClientErrors.Localization;
 
-/// <summary>
-/// Shared 出口的公开资源视图。管理员调用也不放宽；管理专用入口用 <see cref="AllowAdminResources"/> 绕过。
-/// </summary>
 public sealed class PublicLocalizationViewFilter : ISingletonDependency
 {
     internal static readonly AsyncLocal<bool> AllowAdminResources = new();
@@ -37,7 +33,6 @@ public sealed class PublicLocalizationViewFilter : ISingletonDependency
         _localizationOptions = localizationOptions;
     }
 
-    /// <summary>管理专用本地化入口临时放开管理员资源。using 结束即恢复。</summary>
     public static IDisposable EnableAdminScope()
     {
         var previous = AllowAdminResources.Value;
@@ -45,7 +40,6 @@ public sealed class PublicLocalizationViewFilter : ISingletonDependency
         return new DisposeAction(() => AllowAdminResources.Value = previous);
     }
 
-    /// <summary>裁剪 application-configuration 的本地化字典。管理员调用也不放宽。</summary>
     public ApplicationConfigurationDto FilterConfiguration(ApplicationConfigurationDto dto)
     {
         if (AllowAdminResources.Value || dto.Localization == null)
@@ -66,7 +60,6 @@ public sealed class PublicLocalizationViewFilter : ISingletonDependency
         return dto;
     }
 
-    /// <summary>裁剪 application-localization。与配置接口同一公开资源白名单。</summary>
     public ApplicationLocalizationDto FilterLocalization(ApplicationLocalizationDto dto)
     {
         if (AllowAdminResources.Value || dto.Resources == null)
@@ -78,10 +71,6 @@ public sealed class PublicLocalizationViewFilter : ISingletonDependency
         return dto;
     }
 
-    /// <summary>
-    /// 公开资源：固定框架名，或实现 IClientStaticResource 的客户资源。
-    /// 其余管理资源不出现在 Shared 出口。
-    /// </summary>
     public bool IsPublicResource(string resourceName)
     {
         if (PublicResourceNames.Contains(resourceName))

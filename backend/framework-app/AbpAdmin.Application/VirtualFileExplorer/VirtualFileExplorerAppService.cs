@@ -56,10 +56,7 @@ public class VirtualFileExplorerAppService : AbpAdminAppService, IVirtualFileExp
             .KeywordOnly(row => row.Path)
             .Field("isDirectory", row => row.IsDirectory)
             .Field("length", row => row.Length);
-        // 保留文件浏览器默认的目录优先顺序。路径在当前目录中唯一。
-        var matches = grid.Filter(directory.Items.AsQueryable(), input).ToList();
-        var ordered = grid.OrderBy(matches.AsQueryable(), input, "isDirectory", true, row => row.Path);
-        return new(matches.Count, ordered.Skip(input.SkipCount).Take(input.MaxResultCount).ToList());
+        return grid.ReadSnapshot(directory.Items, input, "isDirectory", row => row.Path, defaultDescending: true);
     }
 
     public virtual async Task<VirtualFileContentDto> GetContentAsync(GetVirtualFileContentInput input)
@@ -109,8 +106,7 @@ public class VirtualFileExplorerAppService : AbpAdminAppService, IVirtualFileExp
 
         var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries)
             .Where(x => x != "." && x != "..");
-        var normalized = "/" + string.Join("/", parts);
-        return normalized == "/" ? "/" : normalized;
+        return "/" + string.Join("/", parts);
     }
 
     private static string Combine(string parent, string name)

@@ -43,7 +43,6 @@ public class AbpAdminDomainSharedModule : AbpModule
 {
     public override void PreConfigureServices(ServiceConfigurationContext context)
     {
-        AbpAdminGlobalFeatureConfigurator.Configure();
         AbpAdminModuleExtensionConfigurator.Configure();
     }
 
@@ -65,12 +64,10 @@ public class AbpAdminDomainSharedModule : AbpModule
                 .Add<ClientErrorResource>("en")
                 .AddVirtualJson("/Localization/ClientErrors");
 
-            // SettingUi 模块使用应用的本地化资源（分组名、设置显示名等）
             options.Resources
                 .Get<SettingUiResource>()
                 .AddVirtualJson("/Localization/AbpAdmin");
 
-            // NotificationService 模块资源补丁：模块没本地化自己的权限组名 Permission:NotificationService
             options.Resources
                 .Get<EasyAbp.NotificationService.Localization.NotificationServiceResource>()
                 .AddVirtualJson("/Localization/AbpAdmin");

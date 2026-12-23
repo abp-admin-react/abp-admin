@@ -8,9 +8,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.Domain.ClientErrors;
 
-/// <summary>
-/// 公开错误定义注册表。框架基础定义在此注册；模块通过其它 IPublicErrorDefinitionProvider 追加。
-/// </summary>
 [ExposeServices(typeof(IPublicErrorDefinitionProvider))]
 public class PublicErrorDefinitionRegistry : IPublicErrorDefinitionProvider, ISingletonDependency
 {
@@ -54,72 +51,44 @@ public class PublicErrorDefinitionRegistry : IPublicErrorDefinitionProvider, ISi
 
     private void RegisterBaseDefinitions()
     {
-        var unexpectedParameters = new PublicErrorParameterDefinition[]
+        var retryAfter = new PublicErrorParameterDefinition
         {
-            new()
-            {
-                Name = ClientErrorFieldNames.RetryAfterSeconds,
-                Source = PublicErrorParameterSource.ExceptionData,
-                SourceKey = nameof(AbpAdminImageProcessingBusyException.RetryAfterSeconds),
-                ValueType = PublicErrorParameterValueType.Int32,
-                MinValue = 0,
-                MaxValue = 86400,
-                CanReturnToClient = true,
-            },
+            Name = ClientErrorFieldNames.RetryAfterSeconds,
+            Source = PublicErrorParameterSource.RetryAfterSeconds,
+            ValueType = PublicErrorParameterValueType.Int32,
+            MinValue = 0,
+            MaxValue = 86400,
+            CanReturnToClient = true,
         };
 
-        Register(new PublicErrorDefinition
+        Register(Define("Client:ModuleDisabled", "ModuleDisabled", PublicErrorKind.Business) with
         {
             InternalCode = DeploymentModuleErrorCodes.Disabled,
-            PublicCode = "Client:ModuleDisabled",
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "ModuleDisabled",
-            Kind = PublicErrorKind.Business,
             PublicHttpStatuses = [409],
         });
-        Register(new PublicErrorDefinition
-        {
-            InternalCode = ClientErrorCodes.AuthenticationRequired,
-            PublicCode = ClientErrorCodes.AuthenticationRequired,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "AuthenticationRequired",
-            Kind = PublicErrorKind.Authentication,
-        });
-        Register(new PublicErrorDefinition
-        {
-            InternalCode = ClientErrorCodes.Forbidden,
-            PublicCode = ClientErrorCodes.Forbidden,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "Forbidden",
-            Kind = PublicErrorKind.Forbidden,
-        });
-        var validationFailed = new PublicErrorDefinition
-        {
-            InternalCode = ClientErrorCodes.ValidationFailed,
-            PublicCode = ClientErrorCodes.ValidationFailed,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "ValidationFailed",
-            Kind = PublicErrorKind.Validation,
-        };
+        Register(Define(ClientErrorCodes.AuthenticationRequired, "AuthenticationRequired", PublicErrorKind.Authentication));
+        Register(Define(ClientErrorCodes.Forbidden, "Forbidden", PublicErrorKind.Forbidden));
+
+        var validationFailed = Define(ClientErrorCodes.ValidationFailed, "ValidationFailed", PublicErrorKind.Validation);
         Register(validationFailed);
-        var loginEmailMismatch = new PublicErrorValidationRule
-        {
-            PublicFieldName = "userName", RuleKind = PublicValidationRuleKind.Format, MessageKey = "LoginEmailMismatch",
-        };
-        var userNameTaken = new PublicErrorValidationRule
-        {
-            PublicFieldName = "userName", RuleKind = PublicValidationRuleKind.Unique, MessageKey = "UserNameTaken",
-        };
-        var emailTaken = new PublicErrorValidationRule
-        {
-            PublicFieldName = "email", RuleKind = PublicValidationRuleKind.Unique, MessageKey = "EmailTaken",
-        };
-        var invalidNickname = new PublicErrorValidationRule
-        {
-            PublicFieldName = "nickname", RuleKind = PublicValidationRuleKind.Format, MessageKey = "InvalidNickname",
-        };
+        Register(validationFailed with { InternalCode = AbpAdminDomainErrorCodes.Menus.MenuInvalidParent });
+        Register(validationFailed with { InternalCode = AbpAdminDomainErrorCodes.Menus.MenuInvalidButtons });
+
+        static PublicErrorValidationRule Field(string name, PublicValidationRuleKind kind, string messageKey) =>
+            new() { PublicFieldName = name, RuleKind = kind, MessageKey = messageKey };
+
+        var loginEmailMismatch = Field("userName", PublicValidationRuleKind.Format, "LoginEmailMismatch");
+        var userNameTaken = Field("userName", PublicValidationRuleKind.Unique, "UserNameTaken");
+        var emailTaken = Field("email", PublicValidationRuleKind.Unique, "EmailTaken");
+        var invalidNickname = Field("nickname", PublicValidationRuleKind.Format, "InvalidNickname");
+
         void RegisterFields(string code, params PublicErrorValidationRule[] fields) =>
             Register(validationFailed with { InternalCode = code, ValidationRules = fields });
+
+        RegisterFields(AbpAdminDomainErrorCodes.TenantPackages.TenantPackageNotFound,
+            Field("packageId", PublicValidationRuleKind.Range, "MenuPackageUnavailable"));
+        RegisterFields(AbpAdminDomainErrorCodes.TenantPackages.TenantPackageMenusEmpty,
+            Field("packageId", PublicValidationRuleKind.Required, "MenuPackageEmpty"));
         RegisterFields(AbpAdminDomainErrorCodes.Identity.LoginEmailMismatch, loginEmailMismatch);
         RegisterFields(AbpAdminDomainErrorCodes.Identity.LoginEmailMismatchAndDuplicateEmail, loginEmailMismatch, emailTaken);
         RegisterFields(AbpAdminDomainErrorCodes.Identity.InvalidNickname, invalidNickname);
@@ -131,169 +100,74 @@ public class PublicErrorDefinitionRegistry : IPublicErrorDefinitionProvider, ISi
         RegisterFields(AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndDuplicateLoginAndEmail, userNameTaken, invalidNickname, emailTaken);
         RegisterFields(AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndLoginEmailMismatch, loginEmailMismatch, invalidNickname);
         RegisterFields(AbpAdminDomainErrorCodes.Identity.InvalidNicknameAndLoginEmailMismatchAndDuplicateEmail, loginEmailMismatch, invalidNickname, emailTaken);
-        Register(new PublicErrorDefinition
-        {
-            InternalCode = ClientErrorCodes.NotFound,
-            PublicCode = ClientErrorCodes.NotFound,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "NotFound",
-            Kind = PublicErrorKind.NotFound,
-        });
-        var rateLimitedParameters = new PublicErrorParameterDefinition[]
-        {
-            new()
-            {
-                Name = ClientErrorFieldNames.RetryAfterSeconds,
-                Source = PublicErrorParameterSource.RetryAfterSeconds,
-                ValueType = PublicErrorParameterValueType.Int32,
-                MinValue = 0,
-                MaxValue = 86400,
-                CanReturnToClient = true,
-            },
-        };
 
-        Register(new PublicErrorDefinition
+        Register(Define(ClientErrorCodes.NotFound, "NotFound", PublicErrorKind.NotFound));
+        var rateLimited = Define(ClientErrorCodes.RateLimited, "RateLimited", PublicErrorKind.RateLimited) with
         {
-            InternalCode = ClientErrorCodes.RateLimited,
-            PublicCode = ClientErrorCodes.RateLimited,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "RateLimited",
-            Kind = PublicErrorKind.RateLimited,
-            AllowedParameters = rateLimitedParameters,
-        });
-        Register(new PublicErrorDefinition
+            AllowedParameters = [retryAfter],
+        };
+        Register(rateLimited);
+        var conflict = Define(ClientErrorCodes.Conflict, "Conflict", PublicErrorKind.Conflict);
+        Register(conflict);
+        Register(conflict with { InternalCode = AbpAdminDomainErrorCodes.Identity.RoleHasUsers });
+        Register(conflict with { InternalCode = AbpAdminDomainErrorCodes.Identity.RoleHasDepartments });
+        Register(Define(ClientErrorCodes.OperationFailed, "OperationFailed", PublicErrorKind.Business));
+
+        var unexpected = Define(ClientErrorCodes.Unexpected, "Unexpected", PublicErrorKind.Server) with
         {
-            InternalCode = ClientErrorCodes.Conflict,
-            PublicCode = ClientErrorCodes.Conflict,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "Conflict",
-            Kind = PublicErrorKind.Conflict,
-        });
-        Register(new PublicErrorDefinition
-        {
-            InternalCode = ClientErrorCodes.OperationFailed,
-            PublicCode = ClientErrorCodes.OperationFailed,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "OperationFailed",
-            Kind = PublicErrorKind.Business,
-        });
-        Register(new PublicErrorDefinition
-        {
-            InternalCode = ClientErrorCodes.Unexpected,
-            PublicCode = ClientErrorCodes.Unexpected,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "Unexpected",
-            Kind = PublicErrorKind.Server,
-            AllowedParameters = unexpectedParameters,
-            PublicHttpStatuses = [500, 503],
-        });
-        Register(new PublicErrorDefinition
-        {
-            InternalCode = AbpAdminDomainErrorCodes.Imaging.ImageProcessingBusy,
-            PublicCode = ClientErrorCodes.Unexpected,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "Unexpected",
-            Kind = PublicErrorKind.Server,
-            AllowedParameters = unexpectedParameters,
-            PublicHttpStatuses = [500, 503],
-        });
-        Register(new PublicErrorDefinition
-        {
-            InternalCode = AbpAdminDomainErrorCodes.RateLimiting.OperationRateLimitExceeded,
-            PublicCode = ClientErrorCodes.RateLimited,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "RateLimited",
-            Kind = PublicErrorKind.RateLimited,
-            AllowedParameters = rateLimitedParameters,
-        });
-        Register(new PublicErrorDefinition
-        {
-            InternalCode = AbpAdminDomainErrorCodes.RateLimiting.OperationBanned,
-            PublicCode = ClientErrorCodes.RateLimited,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "RateLimited",
-            Kind = PublicErrorKind.RateLimited,
-            AllowedParameters = rateLimitedParameters,
-        });
-        Register(new PublicErrorDefinition
-        {
-            InternalCode = AbpAdminDomainErrorCodes.Files.ContentMismatch,
-            PublicCode = AbpAdminDomainErrorCodes.Files.ContentMismatch,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "FileContentMismatch",
-            Kind = PublicErrorKind.Validation,
             AllowedParameters =
             [
-                new PublicErrorParameterDefinition
+                retryAfter with
                 {
-                    Name = ManagementCompatibilityDataWhitelist.FileUploadRejection.FileName,
                     Source = PublicErrorParameterSource.ExceptionData,
-                    SourceKey = ManagementCompatibilityDataWhitelist.FileUploadRejection.FileName,
-                    ValueType = PublicErrorParameterValueType.String,
-                    MaxLength = 256,
-                    CanReturnToClient = true,
-                },
-                new PublicErrorParameterDefinition
-                {
-                    Name = ManagementCompatibilityDataWhitelist.FileUploadRejection.Reason,
-                    Source = PublicErrorParameterSource.ExceptionData,
-                    SourceKey = ManagementCompatibilityDataWhitelist.FileUploadRejection.Reason,
-                    ValueType = PublicErrorParameterValueType.String,
-                    MaxLength = 64,
-                    CanReturnToClient = true,
+                    SourceKey = nameof(AbpAdminImageProcessingBusyException.RetryAfterSeconds),
                 },
             ],
-        });
-        Register(new PublicErrorDefinition
-        {
-            InternalCode = "AbpAdmin:Export:SyncThresholdExceeded",
-            PublicCode = "AbpAdmin:Export:SyncThresholdExceeded",
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "SyncExportThresholdExceeded",
-            Kind = PublicErrorKind.Business,
-        });
+            PublicHttpStatuses = [500, 503],
+        };
+        Register(unexpected);
+        Register(unexpected with { InternalCode = AbpAdminDomainErrorCodes.Imaging.ImageProcessingBusy });
+        Register(rateLimited with { InternalCode = AbpAdminDomainErrorCodes.RateLimiting.OperationRateLimitExceeded });
+        Register(rateLimited with { InternalCode = AbpAdminDomainErrorCodes.RateLimiting.OperationBanned });
 
-        // 反提权守卫码登记（安全审计 run-3 契约漂移收口）：IdentityClaimAuthorityGuard 抛出的
-        // CannotCarryRole 与 OrganizationUnitRoleConferralGuard/RoleDataScope 写面抛出的
-        // RoleDataScopeEscalation 此前未登记进公开目录——管线 fail-closed 把它们展平成
-        // 400 Client:OperationFailed（强制语义完好，但管理端与 sectest 断言失去专属码，
-        // 且 HTTP 状态从 403 漂到 400）。Forbidden 语义（拒绝越权授予）与公共码保留：
-        // 内部码即公开码（与 FileContentMismatch 同模式），HTTP 403。
-        Register(new PublicErrorDefinition
+        static PublicErrorParameterDefinition FileField(string name, int maxLength) => new()
         {
-            InternalCode = AbpAdminIdentityClaimsErrorCodes.CannotCarryRole,
-            PublicCode = AbpAdminIdentityClaimsErrorCodes.CannotCarryRole,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "CannotCarryRole",
-            Kind = PublicErrorKind.Forbidden,
-        });
-        Register(new PublicErrorDefinition
+            Name = name,
+            Source = PublicErrorParameterSource.ExceptionData,
+            SourceKey = name,
+            ValueType = PublicErrorParameterValueType.String,
+            MaxLength = maxLength,
+            CanReturnToClient = true,
+        };
+
+        Register(Define(AbpAdminDomainErrorCodes.Files.ContentMismatch, "FileContentMismatch", PublicErrorKind.Validation) with
         {
-            InternalCode = AbpAdminDomainErrorCodes.DataScopes.RoleDataScopeEscalation,
-            PublicCode = AbpAdminDomainErrorCodes.DataScopes.RoleDataScopeEscalation,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = "RoleDataScopeEscalation",
-            Kind = PublicErrorKind.Forbidden,
+            AllowedParameters =
+            [
+                FileField(ManagementCompatibilityDataWhitelist.FileUploadRejection.FileName, 256),
+                FileField(ManagementCompatibilityDataWhitelist.FileUploadRejection.Reason, 64),
+            ],
         });
-        RegisterRolePermissionError(AbpAdminDomainErrorCodes.Identity.RolePermissionTargetChanged,
-            "RolePermissionTargetChanged", PublicErrorKind.Conflict);
-        RegisterRolePermissionError(AbpAdminDomainErrorCodes.Identity.RolePermissionNameAmbiguous,
-            "RolePermissionNameAmbiguous", PublicErrorKind.Conflict);
-        RegisterRolePermissionError(AbpAdminDomainErrorCodes.Identity.RolePermissionIdRequired,
-            "RolePermissionIdRequired", PublicErrorKind.Validation);
+        Register(Define("AbpAdmin:Export:SyncThresholdExceeded", "SyncExportThresholdExceeded", PublicErrorKind.Business));
+
+        Register(Define(AbpAdminIdentityClaimsErrorCodes.CannotCarryRole, "CannotCarryRole", PublicErrorKind.Forbidden));
+        Register(Define(AbpAdminDomainErrorCodes.DataScopes.RoleDataScopeEscalation, "RoleDataScopeEscalation", PublicErrorKind.Forbidden));
+        Register(Define(AbpAdminDomainErrorCodes.Identity.RolePermissionTargetChanged,
+            "RolePermissionTargetChanged", PublicErrorKind.Conflict));
+        Register(Define(AbpAdminDomainErrorCodes.Identity.RolePermissionNameAmbiguous,
+            "RolePermissionNameAmbiguous", PublicErrorKind.Conflict));
+        Register(Define(AbpAdminDomainErrorCodes.Identity.RolePermissionIdRequired,
+            "RolePermissionIdRequired", PublicErrorKind.Validation));
     }
 
-    private void RegisterRolePermissionError(string code, string messageKey, PublicErrorKind kind)
+    private static PublicErrorDefinition Define(string code, string messageKey, PublicErrorKind kind) => new()
     {
-        Register(new PublicErrorDefinition
-        {
-            InternalCode = code,
-            PublicCode = code,
-            ResourceType = typeof(ClientErrorResource),
-            MessageKey = messageKey,
-            Kind = kind,
-        });
-    }
+        InternalCode = code,
+        PublicCode = code,
+        ResourceType = typeof(ClientErrorResource),
+        MessageKey = messageKey,
+        Kind = kind,
+    };
 
     IEnumerable<PublicErrorDefinition> IPublicErrorDefinitionProvider.GetDefinitions()
     {

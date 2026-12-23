@@ -4,9 +4,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.ClientErrors;
 
-/// <summary>
-/// 按路径前缀选择错误协议。未登记 /api 仍走 ABP 信封；非 API 返回 null。
-/// </summary>
 public class ControlledProtocolRegistry : IControlledProtocolRegistry, ISingletonDependency
 {
     private static readonly ControlledProtocolRegistration Api = new()

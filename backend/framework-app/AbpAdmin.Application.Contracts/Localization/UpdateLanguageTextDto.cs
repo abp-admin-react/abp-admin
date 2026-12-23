@@ -16,10 +16,7 @@ public class UpdateLanguageTextDto
     [StringLength(LanguageTextConsts.MaxNameLength)]
     public string Name { get; set; } = string.Empty;
 
-    /// <summary>
-    /// 本地化值。允许空串（AllowEmptyStrings）——与实体 LanguageText 的"空串 = 显式未翻译"
-    /// 语义对齐（用户清空文本框保存 = 标记未翻译，而非参数错误）。
-    /// </summary>
+    /// <summary>本地化文本，空串明确表示未翻译。</summary>
     [Required(AllowEmptyStrings = true)]
     [StringLength(LanguageTextConsts.MaxValueLength)]
     public string Value { get; set; } = string.Empty;

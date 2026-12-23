@@ -12,10 +12,6 @@ using Volo.Abp.Http;
 
 namespace AbpAdmin.HttpApi.ClientErrors;
 
-/// <summary>
-/// 中间件路径：按协议适配器或 ABP writer 写一次安全响应。
-/// 响应已开始则 no-op 并打 Warning，与 Filter / Writer 同一口径。
-/// </summary>
 public class ClientErrorHttpDispatcher : ITransientDependency
 {
     private readonly ILogger<ClientErrorHttpDispatcher> _logger;
@@ -34,15 +30,6 @@ public class ClientErrorHttpDispatcher : ITransientDependency
         });
     }
 
-    /// <summary>
-    /// 已知内部码的手写出口。协议默认走路径登记表。
-    /// </summary>
-    /// <param name="httpContext">当前请求。</param>
-    /// <param name="internalCode">公开目录内部码；null 时按状态码投影。</param>
-    /// <param name="statusCode">已确定的 HTTP 状态。</param>
-    /// <param name="exceptionData">受控参数快照；只投影批准键。</param>
-    /// <param name="retryAfterSeconds">等待秒数；Clear 后由适配器/Writer 封顶写出。</param>
-    /// <param name="protocolOverride">仅当调用方已处于该协议路径时传入；生产 /api 不得压成 OAuth。</param>
     public Task WriteKnownAsync(
         HttpContext httpContext,
         string? internalCode,

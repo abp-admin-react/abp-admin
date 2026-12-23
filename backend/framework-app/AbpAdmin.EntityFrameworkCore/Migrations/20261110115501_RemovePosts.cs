@@ -11,9 +11,6 @@ namespace AbpAdmin.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // 模板删掉节点不会删除存量租户的菜单快照。仅退役岗位路径或明确绑定
-            // 原五项岗位权限的节点；保留其自定义后代并挂回最近的存活祖先。
-            // 此迁移会删除岗位表和历史数据，Down 只能恢复表结构，不能恢复被清理的数据。
             migrationBuilder.Sql("""
                 CREATE TEMPORARY TABLE "__RetiredPostMenus" ON COMMIT DROP AS
                 SELECT "Id", "ParentId"
@@ -73,7 +70,6 @@ namespace AbpAdmin.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            // 仅恢复原表结构；已退役的岗位、关联、菜单和授权数据不能由回滚重建。
             migrationBuilder.CreateTable(
                 name: "AppIdentityUserPosts",
                 columns: table => new

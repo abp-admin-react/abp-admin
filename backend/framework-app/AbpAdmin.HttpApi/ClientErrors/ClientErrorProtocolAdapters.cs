@@ -7,13 +7,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.HttpApi.ClientErrors;
 
-/// <summary>
-/// OAuth 错误协议适配器。
-/// 实现 IClientErrorProtocolAdapter 契约，处理 OAuth 端点（/connect/*）的错误响应。
-/// 生产路径由登记表选择本适配器；不得用 protocolOverride 把 /api 压成 OAuth。
-/// 经 ABP 约定式注册为单例（无状态），显式暴露为 IClientErrorProtocolAdapter
-/// （类名不符合 I{ClassName} 默认暴露约定，供 IEnumerable 聚合解析）。
-/// </summary>
 [ExposeServices(typeof(IClientErrorProtocolAdapter))]
 public class OAuthErrorProtocolAdapter : IClientErrorProtocolAdapter, ISingletonDependency
 {
@@ -71,10 +64,6 @@ public class OAuthErrorProtocolAdapter : IClientErrorProtocolAdapter, ISingleton
     }
 }
 
-/// <summary>
-/// ABP 错误信封协议适配器（默认回退，不接管任何请求——由 ResponseWriter 统一出口）。
-/// 显式暴露为 IClientErrorProtocolAdapter 供聚合解析。
-/// </summary>
 [ExposeServices(typeof(IClientErrorProtocolAdapter))]
 public class AbpEnvelopeProtocolAdapter : IClientErrorProtocolAdapter, ISingletonDependency
 {
@@ -89,9 +78,6 @@ public class AbpEnvelopeProtocolAdapter : IClientErrorProtocolAdapter, ISingleto
     }
 }
 
-/// <summary>
-/// SignalR Hub 握手协议适配器：不套 ABP 信封，已开始则不写。
-/// </summary>
 [ExposeServices(typeof(IClientErrorProtocolAdapter))]
 public class SignalRProtocolAdapter : IClientErrorProtocolAdapter, ISingletonDependency
 {
@@ -112,9 +98,6 @@ public class SignalRProtocolAdapter : IClientErrorProtocolAdapter, ISingletonDep
     }
 }
 
-/// <summary>
-/// TokenGateway 未捕获失败：固定 INTERNAL 形状，不含异常原文。
-/// </summary>
 [ExposeServices(typeof(IClientErrorProtocolAdapter))]
 public class GatewayErrorProtocolAdapter : IClientErrorProtocolAdapter, ISingletonDependency
 {

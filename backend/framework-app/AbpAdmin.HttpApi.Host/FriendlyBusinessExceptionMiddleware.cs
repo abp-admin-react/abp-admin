@@ -11,9 +11,6 @@ using Volo.Abp.ExceptionHandling;
 
 namespace AbpAdmin;
 
-/// <summary>
-/// 外层协议感知兜底：受控入口尚未被 MVC filter / UOW 异常中间件消费的异常。
-/// </summary>
 public class FriendlyBusinessExceptionMiddleware
 {
     private readonly RequestDelegate _next;

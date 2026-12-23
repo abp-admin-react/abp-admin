@@ -4,6 +4,8 @@
     "AuthenticationRequired": "请先登录后再试。",
     "Forbidden": "没有权限执行此操作。",
     "ValidationFailed": "输入校验未通过。",
+    "MenuPackageUnavailable": "所选套餐已不可用，请重新选择。",
+    "MenuPackageEmpty": "所选套餐没有菜单，请改选有菜单的套餐。",
     "InvalidNickname": "请输入 1 到 64 个字符的昵称，不能使用邮箱地址或控制字符。",
     "LoginEmailMismatch": "使用邮箱作为新登录名时，请填写本账号的邮箱地址。",
     "UserNameTaken": "用户名已被使用，请更换用户名。",

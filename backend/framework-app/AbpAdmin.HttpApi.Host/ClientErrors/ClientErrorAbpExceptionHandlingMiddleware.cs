@@ -12,10 +12,6 @@ using Volo.Abp.ExceptionHandling;
 
 namespace AbpAdmin.ClientErrors;
 
-/// <summary>
-/// 替换 UseUnitOfWork 隐式安装的 AbpExceptionHandlingMiddleware。
-/// 受控入口投影后写一次；非 API 页面委托原行为。
-/// </summary>
 [Dependency(ReplaceServices = true)]
 [ExposeServices(typeof(AbpExceptionHandlingMiddleware))]
 public class ClientErrorAbpExceptionHandlingMiddleware : AbpExceptionHandlingMiddleware

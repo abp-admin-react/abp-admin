@@ -5,9 +5,6 @@ using Volo.Abp.EntityFrameworkCore.Modeling;
 
 namespace AbpAdmin.EntityFrameworkCore.Configs;
 
-/// <summary>
-/// 语言与语言文本（数据库驱动本地化）实体映射（自 AbpAdminDbContext.OnModelCreating 拆出，模型零差异搬移）。
-/// </summary>
 public class LanguageConfig : IEntityTypeConfiguration<Language>
 {
     public void Configure(EntityTypeBuilder<Language> b)

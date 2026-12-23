@@ -8,19 +8,10 @@ using Volo.Abp.AspNetCore.Mvc;
 
 namespace AbpAdmin.Controllers;
 
-/// <summary>
-/// Cookie Consent 控制器。记录用户的接受状态。
-///
-/// 免责说明：Cookie Consent 功能只负责显示横幅并记录用户的接受状态，
-/// 不会自动阻止任何非必要 cookie 或跟踪脚本。如果应用中集成了统计、广告
-/// 或第三方跟踪脚本，需要开发者自己根据接受状态去控制这些脚本是否加载。
-/// </summary>
+/// <summary>记录用户对 Cookie 策略的选择。</summary>
 [Route("api/app/cookie-consent")]
 public class CookieConsentController : AbpController
 {
-    /// <summary>
-    /// 接受状态 cookie 名。
-    /// </summary>
     public const string ConsentCookieName = ".AbpAdmin.CookieConsent";
 
     private readonly AbpAdminCookieConsentOptions _options;

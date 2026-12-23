@@ -4,6 +4,8 @@
     "AuthenticationRequired": "Authentication required. Please log in.",
     "Forbidden": "You do not have permission to perform this action.",
     "ValidationFailed": "The input validation failed.",
+    "MenuPackageUnavailable": "The selected menu package is no longer available. Choose another package.",
+    "MenuPackageEmpty": "The selected package is empty. Choose a package with menus.",
     "InvalidNickname": "Enter a nickname of 1–64 characters. Email addresses and control characters are not allowed.",
     "LoginEmailMismatch": "An email address used as a new login name must match this account’s email address.",
     "UserNameTaken": "This username is already in use. Choose a different username.",

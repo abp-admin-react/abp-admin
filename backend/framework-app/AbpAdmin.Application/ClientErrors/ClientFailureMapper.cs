@@ -1,14 +1,10 @@
 using System;
 using System.Collections.Generic;
-using Volo.Abp;
 using Volo.Abp.DependencyInjection;
 using Volo.Abp.ExceptionHandling;
 
 namespace AbpAdmin.ClientErrors;
 
-/// <summary>
-/// HTTP 200 任务/批量失败结果映射。不是 ApplicationService，避免被 Auto API 暴露。
-/// </summary>
 public class ClientFailureMapper : ITransientDependency
 {
     private readonly IClientErrorProjectionCore _projectionCore;
@@ -18,7 +14,6 @@ public class ClientFailureMapper : ITransientDependency
         _projectionCore = projectionCore;
     }
 
-    /// <summary>按内部码投影 HTTP 200 任务失败结果。Data 只含批准键。</summary>
     public ClientFailureDto CreateFailureResult(
         string? internalCode,
         IReadOnlyDictionary<string, object?>? exceptionData,
@@ -47,9 +42,6 @@ public class ClientFailureMapper : ITransientDependency
         };
     }
 
-    /// <summary>
-    /// 丢弃原文，走 OperationFailed 公开码。rawMessage 不得进入客户响应。
-    /// </summary>
     public ClientFailureDto CreateFailureFromMessage(
         string? rawMessage,
         string? correlationId,
@@ -63,7 +55,6 @@ public class ClientFailureMapper : ITransientDependency
             cultureName);
     }
 
-    /// <summary>从异常取内部码和 Data 快照，再走公开目录。异常原文不回传。</summary>
     public ClientFailureDto CreateFailureFromException(
         Exception exception,
         string? correlationId,

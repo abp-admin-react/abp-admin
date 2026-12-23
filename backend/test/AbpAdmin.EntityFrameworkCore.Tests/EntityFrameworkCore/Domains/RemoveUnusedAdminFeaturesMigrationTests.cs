@@ -59,8 +59,6 @@ public class RemoveUnusedAdminFeaturesMigrationTests
             var hiddenMenuPaths = await context.Database.SqlQueryRaw<string>(
                 """SELECT "Path" AS "Value" FROM "AppMenus" WHERE "IsHide" ORDER BY "Path" """)
                 .ToArrayAsync();
-            // 原来仅靠角色勾选受限的菜单隐藏。绑定功能权限、无角色授权、非 R 授权
-            // 以及其他租户的孤立授权都不能改变菜单现有的隐藏设置。
             hiddenMenuPaths.ShouldBe(new[] { "/legacy-role-only", "/tenant-legacy-role-only" });
             (await context.Database.SqlQueryRaw<string>(
                 """

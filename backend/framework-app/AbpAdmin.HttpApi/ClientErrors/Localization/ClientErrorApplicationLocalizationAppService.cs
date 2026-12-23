@@ -1,4 +1,5 @@
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.RequestLocalization;
 using Microsoft.Extensions.Options;
 using Volo.Abp.AspNetCore.Mvc.ApplicationConfigurations;
 using Volo.Abp.DependencyInjection;
@@ -7,9 +8,6 @@ using Volo.Abp.Localization.External;
 
 namespace AbpAdmin.HttpApi.ClientErrors.Localization;
 
-/// <summary>
-/// 替换独立本地化服务及其具体类型，覆盖脚本控制器的具体类注入。
-/// </summary>
 [Dependency(ReplaceServices = true)]
 [ExposeServices(
     typeof(IAbpApplicationLocalizationAppService),
@@ -22,8 +20,9 @@ public class ClientErrorApplicationLocalizationAppService : AbpApplicationLocali
     public ClientErrorApplicationLocalizationAppService(
         IExternalLocalizationStore externalLocalizationStore,
         IOptions<AbpLocalizationOptions> localizationOptions,
+        AbpRequestCultureResolver requestCultureResolver,
         PublicLocalizationViewFilter filter)
-        : base(externalLocalizationStore, localizationOptions)
+        : base(externalLocalizationStore, localizationOptions, requestCultureResolver)
     {
         _filter = filter;
     }

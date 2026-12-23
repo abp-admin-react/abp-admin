@@ -8,9 +8,6 @@ using Microsoft.AspNetCore.Mvc.ApplicationModels;
 
 namespace AbpAdmin.HttpApi.ClientErrors;
 
-/// <summary>
-/// 为每个 MVC 动作写入受众元数据。属性优先；其余按显式名单，不按权限前缀自动升级。
-/// </summary>
 public sealed class ClientErrorAudienceConvention : IApplicationModelConvention
 {
     private static readonly HashSet<string> SharedControllerTypeNames = new(StringComparer.Ordinal)

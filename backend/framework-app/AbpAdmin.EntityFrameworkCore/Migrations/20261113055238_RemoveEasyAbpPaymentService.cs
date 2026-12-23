@@ -85,7 +85,6 @@ namespace AbpAdmin.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            // 只恢复表结构和菜单绑定。已退役的业务数据、权限和设置不会恢复。
             migrationBuilder.Sql("""
                 UPDATE "AppMenus"
                 SET "PermissionName" = 'AbpAdmin.Payments'

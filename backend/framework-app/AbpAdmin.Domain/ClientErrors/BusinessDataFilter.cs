@@ -4,28 +4,17 @@ using AbpAdmin.ClientErrors;
 
 namespace AbpAdmin.Domain.ClientErrors;
 
-/// <summary>
-/// 业务异常数据过滤器 - 用于安全过滤业务异常中的 data 字段。
-/// 批准数据字段白名单过滤。
-/// </summary>
 public static class BusinessDataFilter
 {
     private static readonly ApprovedDataFieldSet DefaultApprovedFields = new(
         new[] { ClientErrorFieldNames.CorrelationId });
 
-    /// <summary>
-    /// 使用默认批准字段过滤业务数据。
-    /// 默认只允许 correlationId。
-    /// </summary>
     public static IReadOnlyDictionary<string, object?> FilterDefault(
         IReadOnlyDictionary<string, object?>? source)
     {
         return DefaultApprovedFields.Filter(source);
     }
 
-    /// <summary>
-    /// 使用指定的批准字段集合过滤业务数据。
-    /// </summary>
     public static IReadOnlyDictionary<string, object?> FilterWithApprovedFields(
         IReadOnlyDictionary<string, object?>? source,
         ApprovedDataFieldSet approvedFields)
@@ -38,9 +27,6 @@ public static class BusinessDataFilter
         return approvedFields.Filter(source);
     }
 
-    /// <summary>
-    /// 使用端点登记的批准字段过滤业务数据。
-    /// </summary>
     public static IReadOnlyDictionary<string, object?> FilterWithEndpointRegistration(
         IReadOnlyDictionary<string, object?>? source,
         AdminErrorEndpointRegistration? registration)

@@ -7,7 +7,8 @@ using AbpAdmin.Imaging;
 using AbpAdmin.RateLimiting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Volo.Abp;
+using Volo.Abp.Authorization;
+using Volo.Abp.Data;
 using Volo.Abp.DependencyInjection;
 using Volo.Abp.Domain.Entities;
 using Volo.Abp.ExceptionHandling;
@@ -16,9 +17,6 @@ using Volo.Abp.Validation;
 
 namespace AbpAdmin.HttpApi.ClientErrors;
 
-/// <summary>
-/// HTTP 层组装投影输入并确定状态码。不修改原异常。
-/// </summary>
 public class ClientErrorHttpProjector : IClientErrorHttpProjector, ITransientDependency
 {
     private readonly IClientErrorProjectionCore _projectionCore;
@@ -32,9 +30,6 @@ public class ClientErrorHttpProjector : IClientErrorHttpProjector, ITransientDep
         _eligibilityResolver = eligibilityResolver;
     }
 
-    /// <summary>
-    /// 同步包装。HTTP 热路径必须走 <see cref="ProjectAsync"/>，避免资格解析阻塞线程池。
-    /// </summary>
     public ClientErrorHttpProjection? Project(ClientErrorHttpProjectionContext context)
     {
         return ProjectAsync(context).GetAwaiter().GetResult();
@@ -71,15 +66,6 @@ public class ClientErrorHttpProjector : IClientErrorHttpProjector, ITransientDep
         }
     }
 
-    /// <summary>
-    /// 组装投影输入：声明受众优先；仅 AdminCompatibility 走资格闸；文化取当前 UI 文化。
-    /// </summary>
-    /// <param name="context">HTTP 投影上下文。不得为 null。</param>
-    /// <returns>安全信封模型。资格失败时受众降为 Public，不抛给客户端。</returns>
-    /// <remarks>
-    /// Public/Shared 不调用资格解析，避免每个客户错误都记 Admin degrade。
-    /// 取消异常不在此捕获，由 <see cref="ProjectAsync"/> 的 filter 继续抛出。
-    /// </remarks>
     private async Task<ClientErrorHttpProjection> ProjectCoreAsync(ClientErrorHttpProjectionContext context)
     {
         var httpContext = context.HttpContext;
@@ -117,7 +103,13 @@ public class ClientErrorHttpProjector : IClientErrorHttpProjector, ITransientDep
         if (context.Exception != null)
         {
             exceptionData ??= ExtractExceptionData(context.Exception);
-            if (context.Exception is AbpAdminOperationRateLimitingException)
+            if (context.Exception is AbpAuthorizationException && httpContext.Request.Path.StartsWithSegments("/api"))
+            {
+                internalCode = httpContext.User.Identity?.IsAuthenticated == true
+                    ? ClientErrorCodes.Forbidden
+                    : ClientErrorCodes.AuthenticationRequired;
+            }
+            else if (context.Exception is AbpAdminOperationRateLimitingException)
             {
                 internalCode ??= ClientErrorCodes.RateLimited;
                 retryAfter ??= TryReadRetryAfter(exceptionData);
@@ -130,12 +122,12 @@ public class ClientErrorHttpProjector : IClientErrorHttpProjector, ITransientDep
             else
             {
                 internalCode ??= (context.Exception as IHasErrorCode)?.Code;
-                // Framework exceptions without an explicit code use the safe public envelope for their type.
                 if (string.IsNullOrEmpty(internalCode))
                 {
                     internalCode = context.Exception switch
                     {
                         AbpValidationException => ClientErrorCodes.ValidationFailed,
+                        AbpDbConcurrencyException => ClientErrorCodes.Conflict,
                         EntityNotFoundException => ClientErrorCodes.NotFound,
                         _ => internalCode
                     };
@@ -210,17 +202,6 @@ public class ClientErrorHttpProjector : IClientErrorHttpProjector, ITransientDep
         };
     }
 
-    /// <summary>
-    /// 决定 HTTP 状态码。目录 Kind 优先于 ABP 的 BusinessException 默认 403。
-    /// </summary>
-    /// <param name="context">可带显式状态（WriteKnown / ActionResults）。</param>
-    /// <param name="kind">投影核心给出的公开分类。</param>
-    /// <returns>400–599 状态码。</returns>
-    /// <remarks>
-    /// ABP <c>IHttpExceptionStatusCodeFinder</c> 把未标状态的 <c>BusinessException</c> 映射成 403。
-    /// 若先信 finder，已登记的 <c>Client:NotFound</c> 会变成 Forbidden，登录恢复和 404 静默都会走错。
-    /// 页面流 Kind（401/403/404/400/409/429）以目录为准；Server 才保留已写出的 503 等。
-    /// </remarks>
     private static int DetermineHttpStatus(ClientErrorHttpProjectionContext context, PublicErrorKind kind)
     {
         if (context.HttpStatusCode is >= 400 and <= 599)

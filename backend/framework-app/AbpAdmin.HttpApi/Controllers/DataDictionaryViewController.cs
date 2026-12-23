@@ -1,20 +1,12 @@
 using AbpAdmin.Grids;
 using System.Threading.Tasks;
 using AbpAdmin.DataDictionaries;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Volo.Abp.Application.Dtos;
 
 namespace AbpAdmin.Controllers;
 
-/// <summary>
-/// 字典管理面控制器。
-/// 应用服务的方法标记了 [RemoteService(false)]，路由由这里钉死：
-/// ABP 常规路由只会把名为 id 的参数放进路径（ConventionalRouteBuilder），
-/// 规格要求的 /api/app/data-dictionary-view/* 路由只能靠显式 Controller。
-/// EasyAbp 模块的控制器（api/data-dictionary/data-dictionary，全量替换、无静态结构锁）
-/// 已随模块 HttpApi 依赖移除而整体下线，字典读写只有这里的路由。
-/// </summary>
+/// <summary>按编码管理字典。ABP 约定路由只识别 id，显式路由用于保留编码路径。</summary>
 [Route("api/app/data-dictionary-view")]
 public class DataDictionaryViewController : AbpAdminController
 {
@@ -60,10 +52,7 @@ public class DataDictionaryViewController : AbpAdminController
         await _dataDictionaryViewAppService.DeleteAsync(code);
     }
 
-    /// <summary>
-    /// 原子保存字典显示信息与全部字典项（含展示元数据，同一工作单元提交）：
-    /// 字典写入的唯一入口。Items 是全量替换语义（漏传即删除），静态字典有服务端结构锁，整单拒绝。
-    /// </summary>
+    /// <summary>全量保存字典和展示元数据。省略的非静态项会被删除，静态字典禁止更改项结构。</summary>
     [HttpPut("{dictionaryCode}/items")]
     public async Task<DataDictionaryViewDto> SaveItemsAsync(
         string dictionaryCode,

@@ -44,7 +44,6 @@ public class UserNicknameAndScopedEmailMigrationTests
             (await db.Database.SqlQueryRaw<int>("""SELECT count(*)::int AS "Value" FROM "AbpUsers" WHERE NOT "IsDeleted" """).SingleAsync())
                 .ShouldBe(2);
 
-            // 模拟管理员释放冲突邮箱，再用正式的旧 JSON 格式写入可迁移和无效的昵称。
             await db.Database.ExecuteSqlRawAsync("""
                 UPDATE "AbpUsers"
                 SET "ExtraProperties" = jsonb_build_object('Nickname', '　历史昵称　', 'Unrelated', 'kept')::text
@@ -74,7 +73,6 @@ public class UserNicknameAndScopedEmailMigrationTests
                 """SELECT count(*)::int AS "Value" FROM "AbpUsers" WHERE NOT "IsDeleted" AND "ExtraProperties"::jsonb ? 'Nickname' """)
                 .SingleAsync()).ShouldBe(0);
 
-            // 回滚要留下升级后的最新昵称，也不能把已删除账号的残留列值写回 JSON。
             await db.Database.ExecuteSqlRawAsync("""
                 UPDATE "AbpUsers" SET "Nickname" = '修改后的昵称' WHERE "UserName" = 'legacy-a';
                 UPDATE "AbpUsers" SET "Nickname" = '新昵称' WHERE "UserName" = 'invalid-email';

@@ -1,7 +1,6 @@
 using System;
 using System.Threading.Tasks;
 using AbpAdmin.ClientErrors;
-using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -12,10 +11,6 @@ using Volo.Abp.Users;
 
 namespace AbpAdmin.HttpApi.ClientErrors;
 
-/// <summary>
-/// 管理资格：未登记、未声明、未认证、租户未就绪、权限失败一律降级 Public。
-/// Details 只写 Debug 日志，不进响应。
-/// </summary>
 public class AdminErrorEligibilityResolver : IAdminErrorEligibilityResolver, ITransientDependency
 {
     private readonly ILogger<AdminErrorEligibilityResolver> _logger;

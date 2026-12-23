@@ -4,9 +4,6 @@ using Volo.Abp.DependencyInjection;
 
 namespace AbpAdmin.ClientErrors;
 
-/// <summary>
-/// 校验 ClientErrorHandling 文化与范围。未知键由 Host 严格绑定拒绝。
-/// </summary>
 public class PublicErrorOptionsValidator : IValidateOptions<ClientErrorHandlingOptions>, ISingletonDependency
 {
     public ValidateOptionsResult Validate(string? name, ClientErrorHandlingOptions options)

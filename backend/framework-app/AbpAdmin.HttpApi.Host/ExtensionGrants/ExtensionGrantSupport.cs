@@ -8,7 +8,6 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using OpenIddict.Abstractions;
-using OpenIddict.Server;
 using OpenIddict.Server.AspNetCore;
 using Volo.Abp.OpenIddict;
 using Volo.Abp.OpenIddict.ExtensionGrantTypes;
@@ -16,19 +15,11 @@ using SignInResult = Microsoft.AspNetCore.Mvc.SignInResult;
 
 namespace AbpAdmin.ExtensionGrants;
 
-/// <summary>
-/// 三个扩展授权（Passwordless / Impersonation / LinkedAccount）的公共件
-/// （审查轮从三份逐字节私有副本收拢）：错误结果、scope 解析、资源解析、
-/// principal 签发管线。impersonation 保留其差异（impersonator claims +
-/// IDataFilter 关过滤器建 principal、剥 offline_access）。
-/// </summary>
 internal static class ExtensionGrantSupport
 {
-    /// <summary>调用方未传 scope 时的默认集。linked-account / passwordless 保留 offline_access（真实登录会话）。</summary>
     public static readonly ImmutableArray<string> DefaultScopesWithOfflineAccess =
         new[] { "AbpAdmin", "profile", "roles", "email", "phone", "offline_access" }.ToImmutableArray();
 
-    /// <summary>impersonation / 委托票的默认集：剥 offline_access，避免短会话被拉成可刷新长会话。</summary>
     public static readonly ImmutableArray<string> DefaultScopesWithoutOfflineAccess =
         new[] { "AbpAdmin", "profile", "roles", "email", "phone" }.ToImmutableArray();
 
@@ -45,10 +36,6 @@ internal static class ExtensionGrantSupport
             properties);
     }
 
-    /// <summary>
-    /// 解析请求 scope（未传时取默认集）；stripOfflineAccess 为 true 时强制剔除
-    /// offline_access（即便请求显式携带）。
-    /// </summary>
     public static ImmutableArray<string> GetScopes(ExtensionGrantContext context, bool stripOfflineAccess)
     {
         var scopes = context.Request.GetScopes();
@@ -84,10 +71,6 @@ internal static class ExtensionGrantSupport
         return resources;
     }
 
-    /// <summary>
-    /// principal 签发管线：SetScopes → SetResources → AbpOpenIddictClaimsPrincipalManager → SignInResult。
-    /// principal 由各 grant 自行构建（claims factory / 附加 claims）。
-    /// </summary>
     public static async Task<IActionResult> SignInWithScopesAsync(
         ExtensionGrantContext context,
         ClaimsPrincipal claimsPrincipal,

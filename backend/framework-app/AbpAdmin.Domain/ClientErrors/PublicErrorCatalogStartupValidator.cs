@@ -4,10 +4,6 @@ using Volo.Abp;
 
 namespace AbpAdmin.ClientErrors;
 
-/// <summary>
-/// 启动期公开目录校验：重复内部码、基础码 kind、同一公开码不一致定义。
-/// 只读内存，不访问数据库或外部服务。
-/// </summary>
 public static class PublicErrorCatalogStartupValidator
 {
     public static void Validate(IEnumerable<PublicErrorDefinition> definitions)

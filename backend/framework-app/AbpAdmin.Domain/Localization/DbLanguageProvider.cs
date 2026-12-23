@@ -1,12 +1,5 @@
-// 验证结论（2026-08-17，基于 Volo.Abp.Localization 10.6.0）：
-// - ILanguageProvider: 存在，签名为 Task<IReadOnlyList<LanguageInfo>> GetLanguagesAsync()，可通过 Services.Replace 替换
-// - IExternalLocalizationStore: 存在，位于 Volo.Abp.Localization.External 命名空间，被框架的本地化管线消费
-// - 动态 contributor: 可运行时追加，LocalizationResourceBase.Contributors 是公开的 LocalizationResourceContributorList 类型
-// 因此本任务的实现路径选择了：替换 ILanguageProvider + 实现 IExternalLocalizationStore，负债定级为低。
-
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Volo.Abp.Caching;
@@ -16,10 +9,6 @@ using Volo.Abp.Threading;
 
 namespace AbpAdmin.Localization;
 
-/// <summary>
-/// 从数据库读取语言列表的 ILanguageProvider 实现。
-/// 数据库无启用语言时回退到框架静态配置，保证系统在种子跑之前也能起来。
-/// </summary>
 public class DbLanguageProvider : ILanguageProvider, ITransientDependency
 {
     private readonly IOptions<AbpLocalizationOptions> _localizationOptions;
@@ -52,7 +41,6 @@ public class DbLanguageProvider : ILanguageProvider, ITransientDependency
 
         if (cacheItem?.Languages == null || cacheItem.Languages.Count == 0)
         {
-            // 数据库无启用语言时回退框架静态配置
             return _localizationOptions.Value.Languages;
         }
 

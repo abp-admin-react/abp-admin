@@ -2,7 +2,6 @@ using System.Collections.Generic;
 
 namespace AbpAdmin.Grids;
 
-/// <summary>分页列表查询。列组之间取交集，组内依 Join 组合；Sort 的顺序即排序优先级。</summary>
 public sealed class GridQueryInput
 {
     public int SkipCount { get; set; }

@@ -35,9 +35,6 @@ public class AbpAdminApplicationContractsModule : AbpModule
 
     public override void ConfigureServices(ServiceConfigurationContext context)
     {
-        // Account 模块资源补丁：上游缺 TextTemplate:Abp.Account.PasswordResetLink 的本地化
-        // （文本模板页的显示名按 AccountResource 解析，缺 key 时回落成原始键名）。
-        // 补丁 JSON 复用 Domain.Shared 的 /Localization/AbpAdmin 虚拟路径（已在虚拟文件系统注册）。
         Configure<Volo.Abp.Localization.AbpLocalizationOptions>(options =>
         {
             options.Resources

@@ -11,8 +11,6 @@ namespace AbpAdmin.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // 模板变化不会清理存量租户菜单。只删除已退役页面的确切路径，保留
-            // 其他菜单及其套餐配置，并将受影响的自定义子项挂回最近的存活祖先。
             migrationBuilder.Sql("""
                 CREATE TEMPORARY TABLE "__RetiredAdminMenus" ON COMMIT DROP AS
                 SELECT "Id", "ParentId"
@@ -93,7 +91,6 @@ namespace AbpAdmin.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            // 仅恢复旧表结构。回滚不会恢复已退役的数据或修改过的菜单隐藏设置。
             migrationBuilder.CreateTable(
                 name: "AppDataScopeDemos",
                 columns: table => new

@@ -10,7 +10,6 @@ using Xunit;
 
 namespace AbpAdmin.EntityFrameworkCore.Domains;
 
-/// <summary>在 Testcontainers 的独立 schema 中验证存量岗位数据的精确退役，不连接现有数据库。</summary>
 public class RemovePostsMigrationTests
 {
     [Fact]
@@ -50,7 +49,6 @@ public class RemovePostsMigrationTests
             var paths = await context.Database.SqlQueryRaw<string>(
                 "SELECT \"Path\" AS \"Value\" FROM \"AppMenus\" ORDER BY \"Path\"").ToArrayAsync();
             paths.ShouldBe(new[] { "/custom-kept", "/lookalike-kept", "/root" });
-            // 两层退役祖先下的自定义子项挂回原存活目录，避免保留节点因断链被隐藏。
             (await context.Database.SqlQueryRaw<Guid>(
                 "SELECT \"ParentId\" AS \"Value\" FROM \"AppMenus\" WHERE \"Path\" = '/custom-kept'")
                 .SingleAsync()).ShouldBe(Guid.Parse("10000000-0000-0000-0000-000000000001"));

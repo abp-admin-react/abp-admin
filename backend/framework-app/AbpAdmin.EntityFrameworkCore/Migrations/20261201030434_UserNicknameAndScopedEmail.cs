@@ -10,7 +10,6 @@ namespace AbpAdmin.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // Keep existing accounts untouched and tell the operator which account IDs need review.
             migrationBuilder.Sql("""
                 LOCK TABLE "AbpUsers" IN SHARE ROW EXCLUSIVE MODE;
                 DO $$
@@ -32,7 +31,6 @@ namespace AbpAdmin.Migrations
                 maxLength: 64,
                 nullable: true);
 
-            // ABP now stores Nickname only in the mapped column. Move valid legacy values and retire the old key.
             migrationBuilder.Sql("""
                 WITH legacy AS (
                     SELECT "Id", CASE WHEN pg_input_is_valid("ExtraProperties", 'jsonb')
@@ -73,7 +71,6 @@ namespace AbpAdmin.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            // The previous model reads Nickname from JSON. Include nicknames added or changed since the upgrade.
             migrationBuilder.Sql("""
                 LOCK TABLE "AbpUsers" IN SHARE ROW EXCLUSIVE MODE;
                 UPDATE "AbpUsers"
