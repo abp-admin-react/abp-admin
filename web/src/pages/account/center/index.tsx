@@ -6,25 +6,31 @@ import {
   ProFormText,
 } from '@ant-design/pro-components';
 import { useModel } from '@umijs/max';
-import { App, Space } from 'antd';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import { Alert, App, Button, Collapse, Space, Spin } from 'antd';
+import type React from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   changeMyPassword,
   getMyProfile,
   type ProfileDto,
   updateMyProfile,
 } from '@/abp/account';
+import { getLoginMethods } from '@/abp/accountSecurity';
 import { getNickname } from '@/abp/userNickname';
 import {
   NicknameAndEmailFields,
   showAccountFieldErrors,
 } from '@/components/NicknameAndEmailFields';
+import { pageBreadcrumb } from '@/components/PageHelp';
+import { useAsyncData } from '@/hooks/useAsyncData';
+import { confirmPasswordRules } from '../passwordRules';
 import AvatarUpload from './AvatarUpload';
 import AuthenticatorTab from './tabs/AuthenticatorTab';
 import ContactConfirmSection from './tabs/ContactConfirmSection';
 import DelegationTab from './tabs/DelegationTab';
 import ExternalLoginsTab from './tabs/ExternalLoginsTab';
 import LinkedAccountsTab from './tabs/LinkedAccountsTab';
+import MembershipTab from './tabs/MembershipTab';
 import PasskeysTab from './tabs/PasskeysTab';
 import PersonalDataTab from './tabs/PersonalDataTab';
 import SecuritySettingsTab from './tabs/SecuritySettingsTab';
@@ -57,11 +63,21 @@ function AccountCenter() {
 const AccountCenterSession: React.FC = () => {
   const { message, modal } = App.useApp();
   const { initialState, setInitialState } = useModel('@@initialState');
+  const session = initialState?.currentUser?.employeeSession;
+  const personalEmployee = session?.direct === true && !session.isBuiltIn;
   const profileFormKey = useId();
+  const [active, setActive] = useState('profile');
+  const contacts = useRef<HTMLElement>(null);
+  function confirmContacts() {
+    setActive('profile');
+    requestAnimationFrame(() => {
+      contacts.current?.focus({ preventScroll: true });
+      contacts.current?.scrollIntoView?.({ block: 'center' });
+    });
+  }
   const profileFormRef = useRef<ProFormInstance<ProfileFormValues>>(undefined);
   const profileLifetime = useRef<AbortController | undefined>(undefined);
   const [profile, setProfile] = useState<ProfileDto>();
-  // 资料保存成功后递增，通知联系方式确认面板重拉确认状态
   const [contactRefreshKey, setContactRefreshKey] = useState(0);
   const settings = initialState?.settingValues ?? {};
   const canUpdateEmail =
@@ -92,9 +108,19 @@ const AccountCenterSession: React.FC = () => {
   }
 
   return (
-    <PageContainer>
+    <PageContainer
+      title="个人中心"
+      breadcrumb={pageBreadcrumb(
+        '个人账户',
+        '个人中心',
+        '修改个人资料、密码和登录验证方式。',
+      )}
+    >
       <ProCard
         tabs={{
+          activeKey: active,
+          tabBarGutter: 16,
+          onChange: setActive,
           items: [
             {
               key: 'profile',
@@ -132,7 +158,6 @@ const AccountCenterSession: React.FC = () => {
                       try {
                         const current = await getMyProfile(signal);
                         if (signal.aborted) return false;
-                        // 联系方式确认和安全设置也会更新并发戳。只有资料仍与表单快照相同时才使用新戳。
                         if (
                           profileFields.some(
                             (key) =>
@@ -209,86 +234,63 @@ const AccountCenterSession: React.FC = () => {
                     <ProFormText name="surname" label="姓" />
                     <ProFormText name="phoneNumber" label="手机号" />
                   </ProForm>
-                  <ContactConfirmSection refreshKey={contactRefreshKey} />
+                  <section
+                    aria-label="确认联系方式"
+                    tabIndex={-1}
+                    ref={contacts}
+                  >
+                    <ContactConfirmSection refreshKey={contactRefreshKey} />
+                  </section>
                 </Space>
               ),
             },
-            profile?.isExternal || profile?.hasPassword === false
-              ? null
-              : {
-                  key: 'password',
-                  label: '修改密码',
-                  children: (
-                    <ProForm
-                      submitter={{ searchConfig: { submitText: '修改密码' } }}
-                      onFinish={async (values) => {
-                        await changeMyPassword({
-                          currentPassword: values.currentPassword,
-                          newPassword: values.newPassword,
-                        });
-                        message.success('密码已修改');
-                        return true;
-                      }}
-                    >
-                      <ProFormText.Password
-                        name="currentPassword"
-                        label="当前密码"
-                        rules={[{ required: true, message: '请输入当前密码' }]}
-                      />
-                      <ProFormText.Password
-                        name="newPassword"
-                        label="新密码"
-                        rules={[{ required: true, message: '请输入新密码' }]}
-                      />
-                      <ProFormText.Password
-                        name="confirmPassword"
-                        label="确认新密码"
-                        dependencies={['newPassword']}
-                        rules={[
-                          { required: true, message: '请再次输入新密码' },
-                          ({ getFieldValue }) => ({
-                            validator(_, value) {
-                              if (
-                                !value ||
-                                getFieldValue('newPassword') === value
-                              ) {
-                                return Promise.resolve();
-                              }
-                              return Promise.reject(
-                                new Error('两次输入的密码不一致'),
-                              );
-                            },
-                          }),
-                        ]}
-                      />
-                    </ProForm>
-                  ),
-                },
             {
               key: 'security',
-              label: '安全设置',
-              children: <SecuritySettingsTab />,
+              label: '登录与安全',
+              children: active === 'security' && (
+                <LoginMethods
+                  profile={profile}
+                  confirmContacts={confirmContacts}
+                />
+              ),
             },
-            {
-              key: 'logins',
-              label: '账号关联',
-              children: <ExternalLoginsTab />,
-            },
-            {
-              key: 'linked-accounts',
-              label: '多账号',
-              children: <LinkedAccountsTab />,
-            },
-            {
-              key: 'authenticator',
-              label: 'Authenticator',
-              children: <AuthenticatorTab />,
-            },
-            {
-              key: 'passkeys',
-              label: 'Passkey',
-              children: <PasskeysTab />,
-            },
+            ...(session?.direct
+              ? [
+                  {
+                    key: 'connections',
+                    label: '账号关联',
+                    children: active === 'connections' && (
+                      <Collapse
+                        accordion
+                        destroyOnHidden
+                        items={[
+                          {
+                            key: 'membership',
+                            label: '关联本人会员',
+                            children: <MembershipTab />,
+                          },
+                          ...(personalEmployee
+                            ? [
+                                {
+                                  key: 'staff',
+                                  label: '切换员工账号',
+                                  children: (
+                                    <>
+                                      <p>
+                                        切换后以目标员工的身份和权限工作，会员身份保持独立。
+                                      </p>
+                                      <LinkedAccountsTab />
+                                    </>
+                                  ),
+                                },
+                              ]
+                            : []),
+                        ]}
+                      />
+                    ),
+                  },
+                ]
+              : []),
             {
               key: 'delegation',
               label: '权限委托',
@@ -297,13 +299,137 @@ const AccountCenterSession: React.FC = () => {
             {
               key: 'personal-data',
               label: '个人数据',
-              children: <PersonalDataTab />,
+              children: <PersonalDataTab canDelete={personalEmployee} />,
             },
-          ].filter(Boolean) as any,
+          ],
         }}
       />
     </PageContainer>
   );
 };
+
+function LoginMethods({
+  profile,
+  confirmContacts,
+}: {
+  profile?: ProfileDto;
+  confirmContacts: () => void;
+}) {
+  const { message } = App.useApp();
+  const { data, loading, refresh } = useAsyncData(getLoginMethods);
+  const [open, setOpen] = useState<string>();
+  if (!data)
+    return loading ? (
+      <Spin aria-label="读取登录方式" />
+    ) : (
+      <Alert
+        type="error"
+        title="无法读取登录方式"
+        action={
+          <Button onClick={() => refresh().catch(() => undefined)}>重试</Button>
+        }
+      />
+    );
+  const items = [
+    ...(profile &&
+    !profile.isExternal &&
+    profile.hasPassword !== false &&
+    data.hasPassword
+      ? [
+          {
+            key: 'password',
+            label: '修改密码',
+            extra: '已设置',
+            children: (
+              <ProForm
+                submitter={{ searchConfig: { submitText: '修改密码' } }}
+                onFinish={async (values) => {
+                  await changeMyPassword({
+                    currentPassword: values.currentPassword,
+                    newPassword: values.newPassword,
+                  });
+                  message.success('密码已修改');
+                  setOpen(undefined);
+                  return true;
+                }}
+              >
+                <ProFormText.Password
+                  name="currentPassword"
+                  label="当前密码"
+                  rules={[{ required: true, message: '请输入当前密码' }]}
+                />
+                <ProFormText.Password
+                  name="newPassword"
+                  label="新密码"
+                  rules={[{ required: true, message: '请输入新密码' }]}
+                />
+                <ProFormText.Password
+                  name="confirmPassword"
+                  label="确认新密码"
+                  dependencies={['newPassword']}
+                  rules={confirmPasswordRules}
+                />
+              </ProForm>
+            ),
+          },
+        ]
+      : []),
+    {
+      key: 'factor',
+      label: '双因素认证',
+      extra: data.twoFactorEnabled ? '已启用' : '未启用',
+      children: <SecuritySettingsTab />,
+    },
+    {
+      key: 'passkey',
+      label: '通行密钥',
+      extra: data.passkeyCount ? `已添加 ${data.passkeyCount} 个` : '未添加',
+      children: <PasskeysTab />,
+    },
+    {
+      key: 'authenticator',
+      label: '验证器应用',
+      extra: data.authenticatorEnabled ? '已启用' : '未启用',
+      children: <AuthenticatorTab />,
+    },
+    {
+      key: 'external',
+      label: '第三方登录',
+      extra: data.externalLoginCount
+        ? `已关联 ${data.externalLoginCount} 个`
+        : '未关联',
+      children: <ExternalLoginsTab />,
+    },
+  ];
+
+  return (
+    <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+      {!data.hasConfirmedContact && (
+        <Alert
+          type="warning"
+          showIcon
+          title="启用双因素认证前，请先确认邮箱或手机号。"
+          action={
+            <Button size="small" onClick={confirmContacts}>
+              确认联系方式
+            </Button>
+          }
+        />
+      )}
+      <Collapse
+        accordion
+        activeKey={open ? [open] : []}
+        destroyOnHidden
+        onChange={(keys) => {
+          if (open) void refresh().catch(() => undefined);
+          setOpen(keys[0]);
+        }}
+        items={items.map((item) =>
+          item.key === open ? { ...item, extra: undefined } : item,
+        )}
+      />
+    </Space>
+  );
+}
 
 export default AccountCenter;

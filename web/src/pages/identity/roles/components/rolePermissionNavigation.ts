@@ -1,4 +1,4 @@
-import { describeMenuItem, splitPinnedMenuItems } from '@/abp/menuPresentation';
+import { describeMenuItem } from '@/abp/menuPresentation';
 import type {
   PermissionGroup,
   RolePermissionMenu,
@@ -12,6 +12,9 @@ export type PermissionLocation = {
   path: string;
   icon?: string | null;
   menu?: true;
+  visibility?: RolePermissionMenu['visibility'];
+  references?: string[];
+  operationOrder?: string[];
   group?: PermissionGroup;
   children: PermissionLocation[];
 };
@@ -21,7 +24,6 @@ export function buildPermissionNavigation(
   menus: RolePermissionMenu[] | undefined,
   label: (locale: string, fallback: string) => string,
   chainEnabled: boolean | undefined,
-  pinSidebarMenus: boolean,
   usages?: ReadonlyMap<string, RolePermissionUsage>,
 ) {
   const fromGroup = (group: PermissionGroup): PermissionLocation => ({
@@ -32,12 +34,28 @@ export function buildPermissionNavigation(
     children: [],
   });
   const original = groups.filter(({ permissions }) => permissions.length);
-  if (!menus && !usages) return original.map(fromGroup);
+  if (!menus?.length) return original.map(fromGroup);
 
   const bindings = new Map<string, Set<string>>();
+  const primary = new Map<string, string>();
+  const conditions = new Set<string>();
+  let hasPrimaryKeys = false;
   function index(items: RolePermissionMenu[]) {
     for (const item of items) {
       if (item.path != null && !isSafeMenuPath(item.path)) continue;
+      if (
+        item.visibility?.requiredPermissionName ||
+        item.visibility?.anyPermissionNames.length
+      ) {
+        conditions.add(item.id);
+      }
+      if (item.primaryPermissionNames) {
+        hasPrimaryKeys = true;
+        const buttons = new Set(item.permissionNames);
+        for (const name of item.primaryPermissionNames) {
+          if (buttons.has(name)) primary.set(name, item.id);
+        }
+      }
       for (const name of item.permissionNames) {
         const destinations = bindings.get(name) ?? new Set<string>();
         destinations.add(item.id);
@@ -46,7 +64,7 @@ export function buildPermissionNavigation(
       index(item.children);
     }
   }
-  index(menus ?? []);
+  index(menus);
 
   const parents = new Map(
     original.flatMap(({ permissions }) =>
@@ -54,48 +72,41 @@ export function buildPermissionNavigation(
     ),
   );
   const assigned = new Map<string, PermissionGroup['permissions']>();
-  const sections = new Map<
-    string,
-    { source: PermissionGroup; group: PermissionGroup }
-  >();
-  const sectionOwners = new Map<string, string[]>();
+  const references = new Map<string, string[]>();
   for (const group of original) {
     for (const permission of group.permissions) {
-      const usage = usages?.get(permission.name);
       const ancestors = new Set<string>();
       let name: string | undefined = permission.name;
       let destinations = bindings.get(name);
-      // 新接口已经解析完整菜单归属，旧接口只提供导航条件。
-      while (!usages && !destinations && name && !ancestors.has(name)) {
+      while (
+        !hasPrimaryKeys &&
+        !usages &&
+        !destinations &&
+        name &&
+        !ancestors.has(name)
+      ) {
         ancestors.add(name);
         name = parents.get(name);
         destinations = name ? bindings.get(name) : undefined;
-      }
-      if (!destinations) {
-        const key = usage?.section
-          ? `section:${JSON.stringify([group.name, usage.section])}`
-          : `group:${group.name}`;
-        let section = sections.get(key);
-        if (!section) {
-          const owner = group.displayName || group.name;
-          const title = usage?.section || owner;
-          section = {
-            source: group,
-            group: { name: key, displayName: title, permissions: [] },
-          };
-          sections.set(key, section);
-          const owners = sectionOwners.get(title) ?? [];
-          owners.push(owner);
-          sectionOwners.set(title, owners);
+        if (destinations && destinations.size > 1) {
+          destinations = undefined;
+          break;
         }
-        section.group.permissions.push(permission);
-        continue;
       }
+      if (!destinations?.size) continue;
+      const owner = hasPrimaryKeys
+        ? primary.get(permission.name)
+        : [...destinations].sort()[0];
+      if (!owner) continue;
       for (const id of destinations) {
-        const permissions = assigned.get(id) ?? [];
-        permissions.push(permission);
-        assigned.set(id, permissions);
+        if (id === owner) continue;
+        const others = references.get(id) ?? [];
+        others.push(permission.name);
+        references.set(id, others);
       }
+      const permissions = assigned.get(owner) ?? [];
+      permissions.push(permission);
+      assigned.set(owner, permissions);
     }
   }
 
@@ -122,7 +133,10 @@ export function buildPermissionNavigation(
           presentation.legacyLocaleKey,
           titles,
         );
-        const permissions = assigned.get(item.id);
+        const refs = references.get(item.id);
+        const permissions =
+          assigned.get(item.id) ??
+          (refs || conditions.has(item.id) ? [] : undefined);
         if (!permissions && !children.length) return [];
         return [
           {
@@ -130,6 +144,9 @@ export function buildPermissionNavigation(
             title,
             icon: item.icon,
             menu: true,
+            visibility: item.visibility,
+            references: refs,
+            operationOrder: item.permissionNames,
             path: titles.join(' › '),
             group: permissions
               ? { name: item.id, displayName: title, permissions }
@@ -140,25 +157,7 @@ export function buildPermissionNavigation(
       });
   }
 
-  const { regular, pinned } = splitPinnedMenuItems(menus ?? []);
-  const navigation = build(
-    pinSidebarMenus ? [...regular, ...pinned] : (menus ?? []),
-  );
-  for (const { source, group } of sections.values()) {
-    // 不同模块可以使用相同译名；分别保留授权边界，并在发生重名时标明来源。
-    const owners = sectionOwners.get(group.displayName) ?? [];
-    if (owners.length > 1) {
-      const label = source.displayName || source.name;
-      const owner =
-        label !== group.displayName &&
-        owners.indexOf(label) === owners.lastIndexOf(label)
-          ? label
-          : source.name;
-      group.displayName = `${group.displayName}（${owner}）`;
-    }
-    navigation.push(fromGroup(group));
-  }
-  return navigation;
+  return build(menus);
 }
 
 export function permissionLocations(

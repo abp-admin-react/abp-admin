@@ -1,6 +1,6 @@
-import { AgGridReact } from 'ag-grid-react';
+import { type ProColumns, ProTable } from '@ant-design/pro-components';
 import { App, Button, Space } from 'antd';
-import React from 'react';
+import type React from 'react';
 import {
   deletePasskey,
   getPasskeyCreationOptions,
@@ -8,12 +8,8 @@ import {
   registerPasskey,
   type UserPasskeyDto,
 } from '@/abp/accountSecurity';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
 
-// base64url <-> ArrayBuffer（WebAuthn 凭据字段编解码，自 index.tsx 拆分）
 function b64ToBuf(value: string) {
   const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
   const pad =
@@ -36,44 +32,40 @@ function bufToB64(buffer: ArrayBuffer) {
     .replace(/=+$/g, '');
 }
 
-/** Passkey Tab：注册 / 删除 Passkey 凭据（自 index.tsx 拆分，见重构报告问题 4） */
-
 const PasskeysTab: React.FC = () => {
   const { message } = App.useApp();
 
-  const grid = useSearchableRemoteGrid<UserPasskeyDto>({
-    columnDefs: toGridColumns<UserPasskeyDto>(
-      [
-        { title: '名称', dataIndex: 'name', width: 180 },
-        {
-          title: '凭证',
-          dataIndex: 'credentialId',
-          ellipsis: true,
-          width: 240,
-        },
-        {
-          title: '操作',
-          render: (_, record) => (
-            <Button
-              type="link"
-              danger
-              size="small"
-              onClick={async () => {
-                await deletePasskey(record.credentialId);
-                message.success('已删除');
-                grid.refresh();
-              }}
-            >
-              删除
-            </Button>
-          ),
-        },
-      ],
-      { kinds: {} },
-    ),
-    getRowId: ({ data }) => data.credentialId,
-    ariaLabel: '通行密钥',
-    query: queryPasskeys,
+  const columns: ProColumns<UserPasskeyDto>[] = [
+    { sorter: true, title: '名称', dataIndex: 'name', width: 180 },
+    {
+      sorter: true,
+      title: '凭证',
+      dataIndex: 'credentialId',
+      ellipsis: true,
+      width: 240,
+    },
+    {
+      fixed: 'right' as const,
+      title: '操作',
+      render: (_, record) => (
+        <Button
+          type="link"
+          danger
+          size="small"
+          onClick={async () => {
+            await deletePasskey(record.credentialId);
+            message.success('已删除');
+            grid.refresh();
+          }}
+        >
+          删除
+        </Button>
+      ),
+    },
+  ];
+  const grid = useProQuery<UserPasskeyDto>(queryPasskeys, {
+    name: '通行密钥',
+    columns,
   });
 
   return (
@@ -95,15 +87,18 @@ const PasskeysTab: React.FC = () => {
           })) as PublicKeyCredential;
           const response = cred.response as AuthenticatorAttestationResponse;
           await registerPasskey({
-            credentialJson: JSON.stringify({
-              id: cred.id,
-              rawId: bufToB64(cred.rawId),
-              type: cred.type,
-              response: {
-                clientDataJSON: bufToB64(response.clientDataJSON),
-                attestationObject: bufToB64(response.attestationObject),
+            credentialJson: JSON.stringify(
+              cred.toJSON?.() ?? {
+                id: cred.id,
+                rawId: bufToB64(cred.rawId),
+                type: cred.type,
+                clientExtensionResults: cred.getClientExtensionResults(),
+                response: {
+                  clientDataJSON: bufToB64(response.clientDataJSON),
+                  attestationObject: bufToB64(response.attestationObject),
+                },
               },
-            }),
+            ),
             name: 'browser',
           });
           message.success('Passkey 已注册');
@@ -113,20 +108,13 @@ const PasskeysTab: React.FC = () => {
         注册 Passkey
       </Button>
 
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 8,
-          marginBottom: 8,
-        }}
-      >
-        {grid.searchBox}
-      </div>
-      <AgGridReact<UserPasskeyDto>
-        {...grid.gridProps}
-        containerStyle={{ width: '100%', height: 320 }}
+      <div className="admin-table-toolbar">{grid.searchBox}</div>
+      <ProTable<UserPasskeyDto>
+        {...listDefaults}
+        aria-label="通行密钥"
+        rowKey={(data) => data.credentialId}
+        columns={columns}
+        {...grid.queryProps}
       />
     </Space>
   );

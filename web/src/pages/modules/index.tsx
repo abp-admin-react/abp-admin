@@ -1,8 +1,16 @@
 import { PageContainer } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useAccess, useAppData, useIntl, useModel } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
-import { Alert, App, Button, Modal, Space, Tag } from 'antd';
+import {
+  Alert,
+  App,
+  Button,
+  Modal,
+  Space,
+  Table,
+  type TableColumnsType,
+  Tag,
+} from 'antd';
 import { useRef, useState } from 'react';
 import { resolveModuleEntry } from '@/abp/moduleEntry';
 import {
@@ -13,7 +21,10 @@ import {
   previewModuleChange,
   updateModuleManagement,
 } from '@/abp/moduleManagement';
-import { toGridColumns, useSearchableLocalGrid } from '@/components/remoteGrid';
+import { pageBreadcrumb } from '@/components/PageHelp';
+import { localSorter } from '@/components/table/localValues';
+import { useLocalRows } from '@/components/table/useLocalRows';
+
 import english from '@/locales/en-US/modules';
 
 const managementKey = ['module-management'] as const;
@@ -130,94 +141,92 @@ export default function ModulesPage() {
     }
   }
 
-  const grid = useSearchableLocalGrid<
+  const columns: TableColumnsType<
     ManagedModule & { name: string; status: string; related: string }
-  >({
-    columnDefs: toGridColumns<
-      ManagedModule & { name: string; status: string; related: string }
-    >(
-      [
-        {
-          title: t('pages.modules.column.module'),
-          dataIndex: 'name',
-          render: (_, module) => moduleName(module.id),
-        },
-        {
-          title: t('pages.modules.column.status'),
-          dataIndex: 'status',
-          render: (_, module) =>
-            !state?.initialized ? (
-              <Tag>{t('pages.modules.status.pending')}</Tag>
-            ) : module.isEnabled ? (
-              <Tag color="success">{t('pages.modules.status.enabled')}</Tag>
-            ) : (
-              <Tag>{t('pages.modules.status.disabled')}</Tag>
-            ),
-        },
-        {
-          title: t('pages.modules.column.dependencies'),
-          dataIndex: 'related',
-          render: (_, module) => moduleList(module.dependencies) || '—',
-        },
-        {
-          title: t('pages.modules.column.actions'),
-          render: (_, module) => {
-            const configurationPath = resolveModuleEntry(
-              module.configurationPath,
-              clientRoutes,
-              access,
-            );
-            const historyPath = resolveModuleEntry(
-              module.historyPath,
-              clientRoutes,
-              access,
-            );
-            return (
-              <Space wrap>
-                {configurationPath && (
-                  <Link
-                    to={configurationPath}
-                    aria-label={t('pages.modules.configureLabel', {
-                      module: moduleName(module.id),
-                    })}
-                  >
-                    {t('pages.modules.configure')}
-                  </Link>
+  > = [
+    {
+      sorter: localSorter('name'),
+      title: t('pages.modules.column.module'),
+      dataIndex: 'name',
+      render: (_, module) => moduleName(module.id),
+    },
+    {
+      sorter: localSorter('status'),
+      title: t('pages.modules.column.status'),
+      dataIndex: 'status',
+      render: (_, module) =>
+        !state?.initialized ? (
+          <Tag>{t('pages.modules.status.pending')}</Tag>
+        ) : module.isEnabled ? (
+          <Tag color="success">{t('pages.modules.status.enabled')}</Tag>
+        ) : (
+          <Tag>{t('pages.modules.status.disabled')}</Tag>
+        ),
+    },
+    {
+      sorter: localSorter('related'),
+      title: t('pages.modules.column.dependencies'),
+      dataIndex: 'related',
+      render: (_, module) => moduleList(module.dependencies) || '—',
+    },
+    {
+      title: t('pages.modules.column.actions'),
+      render: (_, module) => {
+        const configurationPath = resolveModuleEntry(
+          module.configurationPath,
+          clientRoutes,
+          access,
+        );
+        const historyPath = resolveModuleEntry(
+          module.historyPath,
+          clientRoutes,
+          access,
+        );
+        return (
+          <Space wrap>
+            {configurationPath && (
+              <Link
+                to={configurationPath}
+                aria-label={t('pages.modules.configureLabel', {
+                  module: moduleName(module.id),
+                })}
+              >
+                {t('pages.modules.configure')}
+              </Link>
+            )}
+            {historyPath && (
+              <Link
+                to={historyPath}
+                aria-label={t('pages.modules.historyLabel', {
+                  module: moduleName(module.id),
+                })}
+              >
+                {t('pages.modules.history')}
+              </Link>
+            )}
+            {access.canUpdateModuleManagement && (
+              <Button
+                disabled={!state?.initialized || pending}
+                danger={module.isEnabled}
+                aria-label={actionLabel(module.id, !module.isEnabled)}
+                onClick={() => void showPreview(module)}
+              >
+                {t(
+                  module.isEnabled
+                    ? 'pages.modules.disable'
+                    : 'pages.modules.enable',
                 )}
-                {historyPath && (
-                  <Link
-                    to={historyPath}
-                    aria-label={t('pages.modules.historyLabel', {
-                      module: moduleName(module.id),
-                    })}
-                  >
-                    {t('pages.modules.history')}
-                  </Link>
-                )}
-                {access.canUpdateModuleManagement && (
-                  <Button
-                    disabled={!state?.initialized || pending}
-                    danger={module.isEnabled}
-                    aria-label={actionLabel(module.id, !module.isEnabled)}
-                    onClick={() => void showPreview(module)}
-                  >
-                    {t(
-                      module.isEnabled
-                        ? 'pages.modules.disable'
-                        : 'pages.modules.enable',
-                    )}
-                  </Button>
-                )}
-              </Space>
-            );
-          },
-        },
-      ],
-      { kinds: {} },
-    ),
-    getRowId: ({ data }) => data.id,
-    ariaLabel: '平台模块',
-    rowData: modules.map((m) => ({
+              </Button>
+            )}
+          </Space>
+        );
+      },
+    },
+  ];
+  const grid = useLocalRows<
+    ManagedModule & { name: string; status: string; related: string }
+  >(
+    modules.map((m) => ({
       ...m,
       name: moduleName(m.id),
       related: moduleList(m.dependencies),
@@ -227,15 +236,21 @@ export default function ModulesPage() {
           ? t('pages.modules.status.enabled')
           : t('pages.modules.status.disabled'),
     })),
-    keywordFields: ['id', 'name', 'status', 'related'],
-  });
+    {
+      name: '平台模块',
+      columns,
+      keywordFields: ['id', 'name', 'status', 'related'],
+    },
+  );
 
   return (
     <PageContainer
       title={pageTitle}
-      breadcrumb={{
-        items: [{ title: t('pages.modules.platform') }, { title: pageTitle }],
-      }}
+      breadcrumb={pageBreadcrumb(
+        t('pages.modules.platform'),
+        pageTitle,
+        t('pages.modules.help'),
+      )}
     >
       {moduleQuery.isError && (
         <Alert
@@ -259,22 +274,16 @@ export default function ModulesPage() {
         />
       )}
 
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 8,
-          marginBottom: 8,
-        }}
-      >
-        {grid.searchBox}
-      </div>
-      <AgGridReact<
-        ManagedModule & { name: string; status: string; related: string }
-      >
-        {...grid.gridProps}
+      <div className="admin-table-toolbar">{grid.searchBox}</div>
+      <Table<ManagedModule & { name: string; status: string; related: string }>
+        size="middle"
+        scroll={{ x: 'max-content' }}
+        aria-label="平台模块"
+        rowKey="id"
+        columns={columns}
         loading={moduleQuery.isLoading}
+        dataSource={grid.dataSource}
+        pagination={{ defaultPageSize: 20, hideOnSinglePage: true }}
       />
 
       <Modal

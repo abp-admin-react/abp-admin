@@ -1,5 +1,5 @@
-import { App, Popconfirm } from 'antd';
-import React from 'react';
+import { App, Button, Popconfirm } from 'antd';
+import type React from 'react';
 import { impersonateTenant } from '@/abp/account';
 import { applyImpersonatedTokens } from '@/abp/oidc';
 import type { TenantDto } from '@/abp/types';
@@ -8,7 +8,6 @@ type ImpersonateActionProps = {
   record: TenantDto;
 };
 
-/** 以租户管理员身份模拟登录（全量刷新重建身份），从首页操作列抽离。 */
 const ImpersonateAction: React.FC<ImpersonateActionProps> = ({ record }) => {
   const { message } = App.useApp();
 
@@ -21,14 +20,13 @@ const ImpersonateAction: React.FC<ImpersonateActionProps> = ({ record }) => {
           const result = await impersonateTenant(record.id);
           await applyImpersonatedTokens(result);
           message.success('已切换到模拟身份');
-          // 全量刷新，使 initialState / 权限 / 菜单按新身份重建
           window.location.reload();
-        } catch {
-          // 错误由全局 errorHandler 统一提示
-        }
+        } catch {}
       }}
     >
-      <a>以此租户身份登录</a>
+      <Button type="link" size="small">
+        以此租户身份登录
+      </Button>
     </Popconfirm>
   );
 };

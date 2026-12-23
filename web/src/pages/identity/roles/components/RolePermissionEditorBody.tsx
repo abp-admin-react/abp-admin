@@ -1,783 +1,744 @@
-import { DownOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
-import { Button, Checkbox, Empty, Input, Segmented, Select, Tag } from 'antd';
-import { createStyles } from 'antd-style';
-import { type ReactNode, useId, useMemo, useRef, useState } from 'react';
-import { toMenuIcon } from '@/abp/menuIcons';
+import {
+  ArrowRightOutlined,
+  DownCircleOutlined,
+  DownOutlined,
+  InfoCircleOutlined,
+  LinkOutlined,
+  RightOutlined,
+  SearchOutlined,
+  UpCircleOutlined,
+  WarningOutlined,
+} from '@ant-design/icons';
+import { Button, Checkbox, Empty, Input, Segmented, Tooltip } from 'antd';
+import { type ReactNode, useEffect, useId, useMemo, useState } from 'react';
 import type {
   PermissionGrantInfo,
   PermissionGroup,
   RolePermissionUsage,
 } from '@/abp/permissions';
 import {
-  type PermissionLocation,
-  permissionLocations,
-} from './rolePermissionNavigation';
+  buildPermissionIndex,
+  entryStatus,
+  type PermissionRow,
+} from './rolePermissionIndex';
+import type { PermissionLocation } from './rolePermissionNavigation';
+import { useStyles } from './rolePermissionStyles';
 
 type PermissionUpdate = { name: string; isGranted: boolean };
 
 type Props = {
   groups: PermissionGroup[];
-  navigation?: PermissionLocation[];
+  navigation: PermissionLocation[];
+  initialMenuId?: string;
+  initialPermissionName?: string;
   usages?: ReadonlyMap<string, RolePermissionUsage>;
   fallbackDescription?: (name: string) => string | undefined;
   children?: ReactNode;
   changes: ReadonlyMap<string, boolean>;
+  readOnly?: boolean;
   disabled: boolean;
   onChange: (updates: PermissionUpdate[]) => void;
 };
 
-type PermissionRow = {
-  permission: PermissionGrantInfo;
-  path: string;
-  searchText: string;
-  children: PermissionRow[];
-};
+type Filter = 'all' | 'granted' | 'pending' | 'unbound';
 
-// pending = 尚未 PUT 的草稿；界面文案为「本次改动」。
-type Filter = 'all' | 'granted' | 'pending';
-
-const filterOptions: { value: Filter; label: string }[] = [
-  { value: 'all', label: '全部' },
-  { value: 'granted', label: '已授权' },
-  { value: 'pending', label: '本次改动' },
-];
-
-const useStyles = createStyles(({ css, token }) => ({
-  editor: css`
-    container: role-permissions / inline-size;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    min-inline-size: 0;
-    min-block-size: 0;
-    flex: 1 1 auto;
-    overflow: clip;
-    block-size: 100%;
-  `,
-  filters: css`
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-    flex: none;
-  `,
-  columns: css`
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    align-items: stretch;
-    gap: 16px;
-    flex: 1 1 auto;
-    min-inline-size: 0;
-    min-block-size: 0;
-    overflow: clip;
-
-    @container role-permissions (min-width: 38rem) {
-      grid-template-columns: minmax(9rem, 27%) minmax(0, 1fr);
-    }
-  `,
-  groupNavigation: css`
-    display: none;
-    min-inline-size: 0;
-    min-block-size: 0;
-    overflow-y: auto;
-    scrollbar-gutter: stable;
-    overscroll-behavior: contain;
-    align-content: start;
-
-    @container role-permissions (min-width: 38rem) {
-      display: grid;
-      gap: 4px;
-    }
-  `,
-  navigationList: css`
-    margin: 0;
-    padding: 0;
-    list-style: none;
-
-    & & { padding-inline-start: 12px; }
-
-    & li + li { margin-block-start: 3px; }
-
-    & summary {
-      padding: 8px;
-      color: ${token.colorText};
-      font-weight: ${token.fontWeightStrong};
-      overflow-wrap: anywhere;
-      cursor: pointer;
-    }
-  `,
-  menuLabel: css`
-    display: inline-flex;
-    align-items: baseline;
-    gap: 6px;
-    min-inline-size: 0;
-    overflow-wrap: anywhere;
-  `,
-  locationHeading: css`
-    margin: 0;
-    color: ${token.colorText};
-    font-size: ${token.fontSize}px;
-    font-weight: ${token.fontWeightStrong};
-    overflow-wrap: anywhere;
-  `,
-  groupButton: css`
-    display: flex;
-    align-items: start;
-    justify-content: space-between;
-    gap: 8px;
-    inline-size: 100%;
-    block-size: auto;
-    padding: 8px;
-    text-align: start;
-    white-space: normal;
-    overflow-wrap: anywhere;
-
-    &[aria-current='true'] {
-      background: ${token.colorPrimaryBg};
-      color: ${token.colorPrimaryText};
-      font-weight: ${token.fontWeightStrong};
-    }
-  `,
-  groupCount: css`
-    flex: none;
-    color: ${token.colorTextSecondary};
-    font-size: ${token.fontSizeSM}px;
-    font-variant-numeric: tabular-nums;
-  `,
-  selectField: css`
-    display: grid;
-    gap: 4px;
-    min-inline-size: 0;
-
-    @container role-permissions (min-width: 38rem) {
-      display: none;
-    }
-  `,
-  field: css`
-    display: grid;
-    gap: 4px;
-    min-inline-size: 0;
-  `,
-  toolbar: css`
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    flex: none;
-
-    @media (pointer: coarse) {
-      & button { min-block-size: 3rem; }
-    }
-  `,
-  checkbox: css`
-    @media (pointer: coarse) {
-      min-block-size: 3rem;
-      align-items: center;
-    }
-  `,
-  summary: css`
-    color: ${token.colorTextSecondary};
-    font-size: ${token.fontSizeSM}px;
-  `,
-  review: css`
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 4px 12px;
-    flex: none;
-    padding-block: 6px;
-    border-block-start: 1px solid ${token.colorBorderSecondary};
-    background: ${token.colorBgElevated};
-
-    &:empty { display: none; }
-  `,
-  workspace: css`
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    min-inline-size: 0;
-    min-block-size: 0;
-    overflow: clip;
-  `,
-  // 右侧独立滚动；stable gutter 避免滚动条出现时把「将授予」挤换行。
-  permissionPane: css`
-    flex: 1 1 auto;
-    min-inline-size: 0;
-    min-block-size: 0;
-    overflow-y: auto;
-    scrollbar-gutter: stable;
-    overscroll-behavior: contain;
-    border: 1px solid ${token.colorBorderSecondary};
-    border-radius: ${token.borderRadius}px;
-  `,
-  permissionList: css`
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  `,
-  permissionChildren: css`
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  `,
-  permissionRow: css`
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-    column-gap: 12px;
-    min-inline-size: 0;
-    padding: 8px 12px;
-    border-block-end: 1px solid ${token.colorBorderSecondary};
-  `,
-  permissionActions: css`
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: 8px;
-    justify-self: end;
-
-    @media (pointer: coarse) {
-      & button { min-block-size: 3rem; }
-    }
-  `,
-  permissionLabel: css`
-    display: flex;
-    align-items: center;
-    column-gap: 4px;
-  `,
-  disclosure: css`
-    flex: none;
-    inline-size: 24px;
-
-    @media (pointer: coarse) {
-      inline-size: 40px;
-      min-block-size: 3rem;
-    }
-  `,
-  permissionMain: css`
-    display: grid;
-    gap: 3px;
-    min-inline-size: 0;
-    overflow-wrap: anywhere;
-  `,
-  permissionDetails: css`
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px 10px;
-    color: ${token.colorTextSecondary};
-    font-size: ${token.fontSizeSM}px;
-
-    & details > summary { cursor: pointer; }
-    & ul { padding-inline-start: 1.5em; }
-  `,
-}));
-
-function indexPermissions(group: PermissionGroup, location?: string) {
-  const groupsByParent = new Map<string | undefined, PermissionGrantInfo[]>();
-  const permissionNames = new Set(group.permissions.map(({ name }) => name));
-  const groupLabel = location || group.displayName || group.name;
-  const rows: PermissionRow[] = [];
-  const roots: PermissionRow[] = [];
-  const visited = new Set<string>();
-
-  for (const permission of group.permissions) {
-    const parent =
-      permission.parentName && permissionNames.has(permission.parentName)
-        ? permission.parentName
-        : undefined;
-    const siblings = groupsByParent.get(parent) ?? [];
-    siblings.push(permission);
-    groupsByParent.set(parent, siblings);
+function branchPaths(nodes: PermissionLocation[]) {
+  const paths = new Map<string, string[]>();
+  function visit(node: PermissionLocation, parents: string[]) {
+    const path = [...parents, node.id];
+    paths.set(node.id, path);
+    for (const child of node.children) visit(child, path);
   }
-
-  function append(
-    permission: PermissionGrantInfo,
-    ancestors: string[],
-    destination: PermissionRow[],
-  ) {
-    if (visited.has(permission.name)) return;
-    visited.add(permission.name);
-    const path = ancestors.join(' › ');
-    const row: PermissionRow = {
-      permission,
-      path,
-      // 权限键（如 BizTemplate.Projects.Delete）只进搜索，列表不渲染。
-      searchText: [path, group.name, permission.displayName, permission.name]
-        .join(' ')
-        .toLowerCase(),
-      children: [],
-    };
-    destination.push(row);
-    rows.push(row);
-    for (const child of groupsByParent.get(permission.name) ?? []) {
-      append(
-        child,
-        [...ancestors, permission.displayName || permission.name],
-        row.children,
-      );
-    }
-  }
-
-  for (const permission of [
-    ...(groupsByParent.get(undefined) ?? []),
-    ...group.permissions,
-  ]) {
-    append(permission, [groupLabel], roots);
-  }
-
-  return {
-    group,
-    location: groupLabel,
-    rows,
-    roots,
-    granted: rows.filter(({ permission }) => permission.isGranted).length,
-  };
+  for (const node of nodes) visit(node, []);
+  return paths;
 }
 
 export default function RolePermissionEditorBody({
   groups,
-  navigation,
+  navigation: tree,
+  initialMenuId,
+  initialPermissionName,
   usages,
   fallbackDescription,
   children: guidance,
   changes,
+  readOnly = false,
   disabled,
   onChange,
 }: Props) {
   const { styles } = useStyles();
   const id = useId();
-  const filtersRef = useRef<HTMLFormElement>(null);
   const [query, setQuery] = useState('');
+  const [showDetails, setShowDetails] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
-  const [selectedGroupName, setSelectedGroupName] = useState<string>();
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const locations = useMemo(
-    () => (navigation ? permissionLocations(navigation) : undefined),
-    [navigation],
-  );
-  const groupRows = useMemo(
-    () =>
-      locations
-        ? locations.map((node) => indexPermissions(node.group, node.path))
-        : groups
-            .filter(({ permissions }) => permissions.length > 0)
-            .map((group) => indexPermissions(group)),
-    [groups, locations],
-  );
-  const { allRows, shared } = useMemo(() => {
-    const originals = new Map(
-      groups.flatMap(({ name, displayName, permissions }) =>
-        permissions.map(
-          (permission) => [permission.name, `${name} ${displayName}`] as const,
-        ),
-      ),
+  const { groupsByName, allRows, byName, shared, visibilityRefs, locations } =
+    useMemo(
+      () => buildPermissionIndex(groups, tree, usages),
+      [groups, tree, usages],
     );
-    const byName = new Map<string, PermissionRow>();
-    const shared = new Map<string, { id: string; path: string }[]>();
-    for (const { group, rows, location } of groupRows) {
-      for (const row of rows) {
-        const name = row.permission.name;
-        const previous = byName.get(name);
-        const paths = shared.get(name) ?? [];
-        paths.push({ id: group.name, path: location });
-        shared.set(name, paths);
-        byName.set(
-          name,
-          previous
-            ? {
-                ...previous,
-                searchText: `${previous.searchText} ${row.searchText}`,
-              }
-            : {
-                ...row,
-                searchText:
-                  `${row.searchText} ${originals.get(name) ?? ''} ${usages?.get(name)?.description ?? ''}`.toLowerCase(),
-              },
-        );
-      }
+  const paths = useMemo(() => branchPaths(tree), [tree]);
+  const selections = useMemo(() => {
+    const branches = new Map<
+      string,
+      { all: PermissionGrantInfo[]; batch: PermissionGrantInfo[] }
+    >();
+    function collect(node: PermissionLocation): PermissionGrantInfo[] {
+      if (!node.menu) return [];
+      const items = (node.group?.permissions ?? []).filter(
+        ({ isEditable }) => readOnly || isEditable !== false,
+      );
+      for (const child of node.children) items.push(...collect(child));
+      branches.set(node.id, {
+        all: items,
+        batch: readOnly
+          ? items
+          : items.filter(({ name }) => !usages?.get(name)?.individualOnly),
+      });
+      return items;
     }
-    return { allRows: [...byName.values()], shared };
-  }, [groupRows, groups, usages]);
-  const groupsByName = useMemo(
-    () => new Map(groupRows.map((row) => [row.group.name, row] as const)),
-    [groupRows],
-  );
-  const selectedGroup =
-    groupsByName.get(selectedGroupName ?? '') ?? groupRows[0];
-  const selectedLocation = locations?.find(
-    (node) => node.id === selectedGroup?.group.name,
-  );
-  const searchTerms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const isGlobal = searchTerms.length > 0 || filter === 'pending';
-  // 树形浏览用缩进表达层级，不再重复展示分组路径。
-  const browsingTree = !isGlobal && filter === 'all';
-  const visibleRows = (isGlobal ? allRows : (selectedGroup?.rows ?? [])).filter(
-    ({ permission, searchText }) => {
-      if (filter === 'granted' && !permission.isGranted) return false;
-      if (filter === 'pending' && !changes.has(permission.name)) return false;
-      return searchTerms.every((term) => searchText.includes(term));
+    for (const node of tree) collect(node);
+    const roots = tree.flatMap((node) => branches.get(node.id)?.batch ?? []);
+    const hasIndividual = tree.some((node) => {
+      const group = branches.get(node.id);
+      return group && group.all.length > group.batch.length;
+    });
+    return { branches, roots, hasIndividual };
+  }, [tree, usages, readOnly]);
+  const [target, setTarget] = useState<
+    { id: string; fromMenu: boolean; action?: string } | undefined
+  >(() => {
+    if (!initialMenuId) return;
+    const owner =
+      initialPermissionName && shared.get(initialPermissionName)?.[0];
+    return {
+      id: owner ? owner.id : initialMenuId,
+      fromMenu: true,
+      action: initialPermissionName,
+    };
+  });
+  const missingTarget =
+    target &&
+    (target.fromMenu
+      ? target.action
+        ? !shared
+            .get(target.action)
+            ?.some((location) => location.id === initialMenuId)
+        : !locations.some((node) => node.menu && node.id === target.id)
+      : !paths.has(target.id));
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => {
+    if (!target) {
+      if (paths.size <= 8) return new Set();
+      const open = new Set(
+        tree.filter((node) => node.children.length).map((node) => node.id),
+      );
+      return new Set([...paths.keys()].filter((key) => !open.has(key)));
+    }
+    const opened = missingTarget ? [] : (paths.get(target.id) ?? []);
+    return new Set([...paths.keys()].filter((key) => !opened.includes(key)));
+  });
+  useEffect(() => {
+    if (!target || missingTarget) return;
+    const checkbox = target.action
+      ? document.getElementById(
+          `${id}-permission-${encodeURIComponent(target.action)}`,
+        )
+      : null;
+    const element = checkbox?.matches(':disabled')
+      ? checkbox.closest<HTMLElement>('[data-target=true]')
+      : (checkbox ??
+        document.getElementById(`${id}-node-${encodeURIComponent(target.id)}`));
+    element?.scrollIntoView?.({ block: 'nearest' });
+    element?.focus({ preventScroll: true });
+  }, [target, id, missingTarget]);
+
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const filtering = terms.length > 0 || filter !== 'all';
+  const unboundCount = allRows.length - shared.size;
+  const showUnbound = unboundCount > 0;
+  const filterOptions: { value: Filter; label: string }[] = [
+    {
+      value: 'all',
+      label: !terms.length && tree.some((node) => node.menu) ? '菜单' : '全部',
     },
-  );
-  const plannedValue = (permission: PermissionGrantInfo) =>
+    { value: 'granted', label: '已授权' },
+  ];
+  if (!readOnly) filterOptions.push({ value: 'pending', label: '本次改动' });
+  if (showUnbound)
+    filterOptions.push({
+      value: 'unbound',
+      label: `未关联菜单（${unboundCount}）`,
+    });
+  const planned = (permission: PermissionGrantInfo) =>
     changes.get(permission.name) ?? permission.isGranted;
-  const editableRows = (selectedGroup?.rows ?? []).filter(
-    ({ permission }) =>
-      permission.isEditable !== false &&
-      !usages?.get(permission.name)?.individualOnly,
-  );
-  const grantable = editableRows.filter(
-    ({ permission }) => !plannedValue(permission),
-  );
-  const revocable = editableRows.filter(({ permission }) =>
-    plannedValue(permission),
-  );
-  const hasPending = changes.size > 0;
-  function changeGroup(isGranted: boolean) {
-    const updates = (isGranted ? grantable : revocable).map(
-      ({ permission }) => ({ name: permission.name, isGranted }),
-    );
-    onChange(updates);
-  }
+  const matches = (text: string) => terms.every((term) => text.includes(term));
+  const inFilter = ({ permission }: PermissionRow) =>
+    filter === 'pending'
+      ? changes.has(permission.name)
+      : filter === 'granted'
+        ? permission.isGranted
+        : filter !== 'unbound' || !shared.has(permission.name);
+  const candidates = filter === 'all' ? allRows : allRows.filter(inFilter);
+  const directMatches = terms.length
+    ? candidates.filter(({ path, permission }) =>
+        matches(
+          [
+            path,
+            permission.name,
+            permission.displayName,
+            ...(shared.get(permission.name) ?? []).map((ref) => ref.path),
+          ]
+            .join(' ')
+            .toLowerCase(),
+        ),
+      )
+    : candidates;
+  const matchingEntries =
+    filter === 'all' && terms.length
+      ? locations.filter(
+          (node) =>
+            node.menu &&
+            !node.group.permissions.length &&
+            matches(node.path.toLowerCase()),
+        )
+      : [];
+  const results =
+    terms.length && !directMatches.length && !matchingEntries.length
+      ? candidates.filter((row) => matches(row.searchText))
+      : directMatches;
 
-  function selectGroup(name: string) {
-    setSelectedGroupName(name);
-    setQuery('');
-    if (filter === 'pending') setFilter('all');
-  }
-
-  function showPending() {
-    // 跨组核对草稿时清掉搜索，避免只看到当前关键词命中的改动。
-    setFilter('pending');
-    setQuery('');
-  }
-
-  function toggleBranch(name: string) {
+  function toggle(key: string) {
     setCollapsed((before) => {
       const after = new Set(before);
-      if (after.has(name)) after.delete(name);
-      else after.add(name);
+      if (after.has(key)) after.delete(key);
+      else after.add(key);
       return after;
     });
   }
 
-  function groupButton(
-    { group, rows, granted }: ReturnType<typeof indexPermissions>,
-    node?: PermissionLocation,
+  function jumpTo(key: string, action?: string) {
+    setQuery('');
+    setFilter('all');
+    setTarget({ id: key, fromMenu: false, action });
+    setCollapsed((before) => {
+      const after = new Set(before);
+      for (const part of paths.get(key) ?? []) after.delete(part);
+      for (const row of groupsByName.get(key)?.rows ?? [])
+        after.delete(`action:${row.permission.name}`);
+      return after;
+    });
+  }
+
+  function changeFilter(value: Filter) {
+    setFilter(value);
+    if (value === 'pending' || value === 'unbound') setQuery('');
+  }
+
+  function selectGroup(
+    items: PermissionGrantInfo[],
+    label: string,
+    caption?: string,
   ) {
-    const title = node?.title ?? (group.displayName || group.name);
+    if (!items.length) return null;
+    const count = items.filter(planned).length;
+    const full = count === items.length;
     return (
-      <Button
-        key={group.name}
-        type="text"
-        className={styles.groupButton}
-        aria-controls={`${id}-permissions`}
-        aria-label={`${title}，已授权 ${granted} 项，共 ${rows.length} 项`}
-        aria-current={
-          !isGlobal && selectedGroup?.group.name === group.name
-            ? 'true'
-            : undefined
+      <Checkbox
+        className={styles.groupCheck}
+        aria-label={label}
+        title={
+          readOnly
+            ? `已授权 ${count} / ${items.length}，仅供查看`
+            : `${full ? '取消选择' : '全选'}可批量修改的 ${items.length} 项，不含仅单选及锁定项`
         }
-        onClick={() => selectGroup(group.name)}
-      >
-        <span className={styles.menuLabel}>
-          {node?.icon && toMenuIcon(node.icon)}
-          {title}
-        </span>
-        <span className={styles.groupCount} title="已授权 / 总数" aria-hidden>
-          {granted}/{rows.length}
-        </span>
-      </Button>
-    );
-  }
-
-  function renderNavigation(nodes: PermissionLocation[]) {
-    return (
-      <ul className={styles.navigationList}>
-        {nodes.map((node) => {
-          const entry = groupsByName.get(node.id);
-          return (
-            <li key={node.id}>
-              {node.children.length ? (
-                <details open>
-                  <summary>
-                    <span className={styles.menuLabel}>
-                      {node.icon && toMenuIcon(node.icon)}
-                      {node.title}
-                    </span>
-                  </summary>
-                  {entry && groupButton(entry, node)}
-                  {renderNavigation(node.children)}
-                </details>
-              ) : (
-                entry && groupButton(entry, node)
-              )}
-            </li>
+        checked={full}
+        indeterminate={count > 0 && !full}
+        disabled={disabled || readOnly}
+        onChange={(event) => {
+          if (disabled || readOnly) return;
+          const isGranted = event.target.checked;
+          onChange(
+            items
+              .filter((permission) => planned(permission) !== isGranted)
+              .map(({ name }) => ({ name, isGranted })),
           );
-        })}
-      </ul>
+        }}
+      >
+        {caption}
+      </Checkbox>
     );
   }
 
-  function renderPermission(row: PermissionRow, depth = 0) {
-    const { permission, path, children } = row;
-    const { name, displayName, isGranted, isEditable } = permission;
+  function renderPermission(row: PermissionRow) {
+    const { permission, children } = row;
+    const { name, displayName } = permission;
+    const isEditable = !readOnly && permission.isEditable !== false;
     const label = displayName || name;
-    const detailsId = `${id}-${name}`;
-    const childrenId = `${detailsId}-children`;
-    const change = changes.get(name);
-    const expandable = browsingTree && children.length > 0;
-    const expanded = expandable && !collapsed.has(name);
-    const menuPaths = shared.get(name) ?? [];
-    const showPath = !browsingTree && Boolean(path) && menuPaths.length <= 1;
+    const current = !filtering && !missingTarget && target?.action === name;
+    const detailsId = `${id}-details-${encodeURIComponent(name)}`;
+    const action = `action:${name}`;
+    const expandable = !filtering && children.length > 0;
+    const expanded = expandable && !collapsed.has(action);
     const usage = usages?.get(name);
+    const individualOnly = isEditable && usage?.individualOnly;
     const description = usage?.description || fallbackDescription?.(name);
-    const showDetails =
-      showPath || menuPaths.length > 1 || description || usage?.individualOnly;
-
+    const [owner, ...alsoUsedBy] = shared.get(name) ?? [];
+    const sharedHint = alsoUsedBy.length
+      ? `共用页面 · ${alsoUsedBy.map((ref) => ref.path).join('、')}`
+      : undefined;
+    const parent =
+      permission.parentName && byName.get(permission.parentName)?.permission;
+    const warning =
+      parent && planned(permission) && !planned(parent)
+        ? `本角色未选「${parent.displayName || parent.name}」`
+        : undefined;
+    const help = [
+      description,
+      isEditable === false && '不可修改',
+      individualOnly && '仅单选，批量授予或撤销不会改变此项',
+      sharedHint,
+      warning,
+    ]
+      .filter(Boolean)
+      .join(' ');
     return (
-      <li key={name}>
+      <li key={name} className={styles.operation} data-branch={expandable}>
         <div
-          className={styles.permissionRow}
-          style={{ paddingInlineStart: 12 + Math.min(depth, 4) * 14 }}
+          className={styles.item}
+          data-target={current}
+          tabIndex={current && isEditable === false ? -1 : undefined}
         >
-          <div className={styles.permissionMain}>
-            <div className={styles.permissionLabel}>
-              {expandable ? (
-                <Button
-                  type="text"
-                  size="small"
-                  className={styles.disclosure}
-                  icon={expanded ? <DownOutlined /> : <RightOutlined />}
-                  aria-label={`${expanded ? '折叠' : '展开'}${label}子权限`}
-                  aria-expanded={expanded}
-                  aria-controls={childrenId}
-                  onClick={() => toggleBranch(name)}
-                />
-              ) : (
-                browsingTree && <span className={styles.disclosure} />
-              )}
-              <Checkbox
-                className={styles.checkbox}
-                aria-describedby={showDetails ? detailsId : undefined}
-                name={name}
-                checked={plannedValue(permission)}
-                disabled={disabled || isEditable === false}
-                onChange={(event) =>
-                  onChange([{ name, isGranted: event.target.checked }])
-                }
+          {expandable && (
+            <button
+              type="button"
+              className={styles.toggle}
+              aria-label={`${expanded ? '折叠' : '展开'}${label}子权限`}
+              aria-expanded={expanded}
+              aria-controls={`${detailsId}-children`}
+              onClick={() => toggle(action)}
+            >
+              {expanded ? <DownOutlined /> : <RightOutlined />}
+            </button>
+          )}
+          <Checkbox
+            id={`${id}-permission-${encodeURIComponent(name)}`}
+            className={styles.checkbox}
+            aria-describedby={help ? detailsId : undefined}
+            name={name}
+            checked={planned(permission)}
+            disabled={disabled || isEditable === false}
+            onChange={(event) =>
+              onChange([{ name, isGranted: event.target.checked }])
+            }
+          >
+            <span
+              className={readOnly ? styles.readOnlyLabel : undefined}
+              title={description || undefined}
+            >
+              {label}
+            </span>
+          </Checkbox>
+          {individualOnly && (
+            <span className={styles.summary} title="批量授予或撤销不会改变此项">
+              仅单选
+            </span>
+          )}
+          {help && (
+            <span hidden id={detailsId}>
+              {help}
+            </span>
+          )}
+          {sharedHint && !showDetails && (
+            <Tooltip title={sharedHint} trigger={['hover', 'focus', 'click']}>
+              <button
+                type="button"
+                className={styles.toggle}
+                aria-label={sharedHint}
               >
-                {label}
-              </Checkbox>
-            </div>
-            {showDetails && (
-              <div className={styles.permissionDetails} id={detailsId}>
-                {showPath && <span>{path}</span>}
-                {description && <span>{description}</span>}
-                {usage?.individualOnly && <span>需单独勾选或撤销</span>}
-                {menuPaths.length > 1 && (
-                  <details>
-                    <summary>同时关联 {menuPaths.length} 个菜单</summary>
-                    <ul>
-                      {menuPaths.map((menu) => (
-                        <li key={menu.id}>{menu.path}</li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-              </div>
-            )}
-          </div>
-          {(change !== undefined || isEditable === false) && (
-            <div className={styles.permissionActions}>
-              {isEditable === false && <Tag>不可修改</Tag>}
-              {change !== undefined && (
-                <>
-                  <Tag color={change ? 'success' : 'error'}>
-                    {change ? '将授予' : '将取消'}
-                  </Tag>
-                  <Button
-                    type="link"
-                    aria-label={`撤回${label}的变更`}
-                    disabled={disabled || isEditable === false}
-                    onClick={() => onChange([{ name, isGranted }])}
-                  >
-                    撤回
-                  </Button>
-                </>
-              )}
-            </div>
+                <LinkOutlined />
+              </button>
+            </Tooltip>
+          )}
+          {warning && !showDetails && (
+            <Tooltip title={warning} trigger={['hover', 'focus', 'click']}>
+              <button
+                type="button"
+                className={styles.warning}
+                aria-label={warning}
+              >
+                <WarningOutlined />
+              </button>
+            </Tooltip>
+          )}
+          {filter === 'pending' && (
+            <span className={styles.summary}>
+              {changes.get(name) ? '新增' : '撤销'}
+            </span>
           )}
         </div>
+        {(filtering || showDetails) && (
+          <div className={styles.details}>
+            {filtering && owner && (
+              <Button
+                size="small"
+                type="link"
+                onClick={() => jumpTo(owner.id, name)}
+              >
+                {row.path}
+              </Button>
+            )}
+            {filtering && !owner && <span>{row.path} · 未关联菜单</span>}
+            {showDetails && description && <span>{description}</span>}
+            {showDetails && warning && (
+              <span className={styles.warning}>{warning}</span>
+            )}
+            {showDetails && sharedHint && <span>{sharedHint}</span>}
+            {showDetails &&
+              visibilityRefs.get(name)?.map((ref) => {
+                if (!filtering && ref.id === owner?.id) return null;
+                const visibility = locations.find(
+                  (node) => node.id === ref.id,
+                )?.visibility;
+                const before = entryStatus(visibility, byName);
+                const after = entryStatus(visibility, byName, changes);
+                return (
+                  <span key={ref.id}>
+                    {ref.path} · {before !== after && `${before} → `}
+                    {after}
+                  </span>
+                );
+              })}
+          </div>
+        )}
         {expandable && (
           <ul
-            className={styles.permissionChildren}
-            id={childrenId}
+            className={styles.operations}
+            id={`${detailsId}-children`}
             hidden={!expanded}
           >
-            {expanded &&
-              children.map((child) => renderPermission(child, depth + 1))}
+            {expanded && children.map(renderPermission)}
           </ul>
         )}
       </li>
     );
   }
 
-  if (!allRows.length) {
+  function renderReference(name: string) {
+    const permission = byName.get(name)?.permission;
+    const owner = shared.get(name)?.[0];
+    if (!permission) return null;
+    const label = permission.displayName || name;
+    return (
+      <li key={name} className={styles.reference}>
+        <Button
+          size="small"
+          type="link"
+          onClick={() => {
+            if (owner) return jumpTo(owner.id, name);
+            setFilter('unbound');
+            setQuery(label);
+          }}
+          aria-label={`查看${label.replace(/^查看/, '')}的授权位置`}
+          title={owner?.path ?? '未关联菜单'}
+        >
+          {label}
+          {showDetails && (planned(permission) ? ' · 已选' : ' · 未选')}
+          <ArrowRightOutlined />
+        </Button>
+      </li>
+    );
+  }
+
+  function renderLocation(node: PermissionLocation) {
+    const group = groupsByName.get(node.id);
+    if (!group) return null;
+    const { rows, roots, entryNames } = group;
+    const { requiredPermissionName: required, anyPermissionNames: any = [] } =
+      node.visibility ?? {};
+    const ownEntries = rows.filter(({ permission }) =>
+      entryNames.has(permission.name),
+    );
+    const operations = new Map(roots.map((row) => [row.permission.name, row]));
+    const references =
+      showDetails || !operations.size ? node.references : undefined;
+    const ordered = new Set([
+      ...(node.operationOrder ?? []).filter(
+        (name) => operations.has(name) || references?.includes(name),
+      ),
+      ...operations.keys(),
+      ...(references ?? []),
+    ]);
+    if (showDetails || (!ordered.size && !node.children.length)) {
+      for (const name of entryNames)
+        if (!ownEntries.some(({ permission }) => permission.name === name))
+          ordered.add(name);
+    }
+    const names = (keys: string[]) =>
+      keys
+        .map((name) => byName.get(name)?.permission.displayName || '权限不可用')
+        .join('、');
+
+    return (
+      <>
+        {showDetails &&
+          (required ||
+            any.length > 0 ||
+            node.visibility?.hasOtherConditions) && (
+            <div className={styles.details}>
+              {required && <span>必选 · {names([required])}</span>}
+              {any.length > 0 && !any.includes(required ?? '') && (
+                <span>任选一项 · {names(any)}</span>
+              )}
+              {node.visibility?.hasOtherConditions && (
+                <span>菜单另有显示条件</span>
+              )}
+            </div>
+          )}
+        {ordered.size > 0 && (
+          <ul className={styles.operations} data-verbose={showDetails}>
+            {[...ordered].map((name) => {
+              const row = operations.get(name);
+              return row ? renderPermission(row) : renderReference(name);
+            })}
+          </ul>
+        )}
+      </>
+    );
+  }
+
+  function renderNode(node: PermissionLocation) {
+    const { id: key, title, children, visibility } = node;
+    const group = groupsByName.get(key);
+    const rows = group?.rows ?? [];
+    const selection = selections.branches.get(key);
+    const items = selection?.batch ?? [];
+    const selectable = selection?.all ?? rows.map((row) => row.permission);
+    const count = selectable.filter(planned).length;
+    const total = selectable.length;
+    const changed = selectable.some((permission) =>
+      changes.has(permission.name),
+    );
+    const expanded = !collapsed.has(key);
+    const saved = entryStatus(visibility, byName);
+    const status = entryStatus(visibility, byName, changes);
+    const current = !missingTarget && target?.id === key;
+    const nodeId = `${id}-node-${encodeURIComponent(key)}`;
+    const single =
+      !showDetails &&
+      (!target?.fromMenu || (!missingTarget && key === target.id)) &&
+      !children.length &&
+      rows.length === 1 &&
+      (rows[0].permission.displayName === title ||
+        rows[0].permission.displayName?.startsWith(`${title}（`));
+    if (single) {
+      return (
+        <li key={key} className={styles.node} data-current={current}>
+          <fieldset
+            className={styles.contents}
+            aria-label={node.path}
+            id={nodeId}
+            tabIndex={-1}
+          >
+            {renderLocation(node)}
+          </fieldset>
+        </li>
+      );
+    }
+    return (
+      <li
+        key={key}
+        className={styles.node}
+        data-catalog={children.length > 0}
+        data-current={current}
+      >
+        <h3 className={styles.heading} aria-label={node.path}>
+          {selectGroup(items, `选择${node.path}下的权限`)}
+          <button
+            type="button"
+            className={styles.branch}
+            id={nodeId}
+            onClick={() => {
+              if (missingTarget) setTarget(undefined);
+              toggle(key);
+            }}
+            aria-current={current ? 'true' : undefined}
+            aria-controls={expanded ? `${nodeId}-items` : undefined}
+            aria-expanded={expanded}
+            aria-label={
+              total && rows.length
+                ? `${title}，${changed ? '已选' : '已授权'} ${count} 项，共 ${total} 项${changed ? '，含本次改动' : ''}${status ? `，入口条件${status}` : ''}`
+                : title
+            }
+          >
+            {expanded ? <DownOutlined /> : <RightOutlined />}
+            <span>{title}</span>
+            {showDetails && status && status !== '未设入口权限' && (
+              <span className={styles.summary}>
+                {saved !== status && `${saved} → `}
+                {status}
+              </span>
+            )}
+            {selection && total > items.length && (
+              <span className={styles.summary}>
+                {total - items.length} 项需单选
+              </span>
+            )}
+            {total > 0 ? (
+              <span className={styles.count} data-changed={changed}>
+                {count} / {total}
+              </span>
+            ) : node.references?.length ? (
+              <span className={styles.count}>共用权限</span>
+            ) : null}
+          </button>
+        </h3>
+        {expanded && (
+          <fieldset
+            id={`${nodeId}-items`}
+            aria-label={node.path}
+            className={styles.contents}
+          >
+            {renderLocation(node)}
+            {children.length > 0 && (
+              <ul className={styles.tree}>{children.map(renderNode)}</ul>
+            )}
+          </fieldset>
+        )}
+      </li>
+    );
+  }
+  if (!allRows.length)
     return (
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
         description="没有可配置的权限"
       />
     );
-  }
-
   return (
     <div className={styles.editor}>
-      <search>
-        <form
-          aria-label="功能权限筛选"
-          className={styles.filters}
-          ref={filtersRef}
-          onSubmit={(event) => event.preventDefault()}
-        >
-          <div className={styles.field}>
-            <label htmlFor={`${id}-query`}>搜索权限</label>
-            <Input
-              id={`${id}-query`}
-              name="permissionSearch"
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={navigation ? '菜单、权限名称或代码' : '权限名称'}
-              prefix={<SearchOutlined aria-hidden />}
-              allowClear
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-            />
-          </div>
-          <div className={styles.selectField}>
-            <label htmlFor={`${id}-group`}>
-              {navigation ? '菜单' : '权限分组'}
-            </label>
-            <Select
-              id={`${id}-group`}
-              value={isGlobal ? undefined : selectedGroup?.group.name}
-              placeholder="全部分组"
-              onChange={selectGroup}
-              options={
-                locations
-                  ? locations.map((node) => ({
-                      value: node.id,
-                      label: node.path,
-                    }))
-                  : groupRows.map(({ group }) => ({
-                      value: group.name,
-                      label: group.displayName || group.name,
-                    }))
-              }
-            />
-          </div>
-          <div className={styles.toolbar}>
-            <Segmented
-              aria-label="权限筛选"
-              name={`${id}-filter`}
-              options={filterOptions}
-              value={filter}
-              onChange={(value) => {
-                if (value === 'pending') showPending();
-                else setFilter(value);
-              }}
-            />
-            <span className={styles.summary}>共 {visibleRows.length} 项</span>
-          </div>
-        </form>
-      </search>
-      {guidance}
-      <div className={styles.columns}>
-        <nav
-          className={styles.groupNavigation}
-          aria-label={navigation ? '功能权限菜单' : '权限分组导航'}
-        >
-          {navigation
-            ? renderNavigation(navigation)
-            : groupRows.map((entry) => groupButton(entry))}
-        </nav>
-        <div className={styles.workspace}>
-          {navigation && (
-            <h3 className={styles.locationHeading} id={`${id}-location`}>
-              {isGlobal
-                ? filter === 'pending'
-                  ? '本次改动'
-                  : '搜索结果'
-                : selectedLocation?.path}
-            </h3>
-          )}
-          {browsingTree && (
-            <div className={styles.toolbar}>
-              <Button
-                disabled={disabled || !grantable.length}
-                onClick={() => changeGroup(true)}
-              >
-                授予{selectedLocation?.menu ? '此菜单' : '本组'}{' '}
-                {grantable.length} 项
-              </Button>
-              <Button
-                disabled={disabled || !revocable.length}
-                onClick={() => changeGroup(false)}
-              >
-                撤销{selectedLocation?.menu ? '此菜单' : '本组'}{' '}
-                {revocable.length} 项
-              </Button>
-            </div>
-          )}
-          <section
-            key={isGlobal ? 'global' : selectedGroup?.group.name}
-            id={`${id}-permissions`}
-            className={styles.permissionPane}
-            aria-labelledby={navigation ? `${id}-location` : undefined}
-            aria-label={navigation ? undefined : '功能权限'}
+      <form
+        aria-label="功能权限筛选"
+        className={styles.filters}
+        data-unbound={showUnbound}
+        onSubmit={(event) => event.preventDefault()}
+      >
+        <Input
+          id={`${id}-query`}
+          aria-label="搜索权限"
+          name="permissionSearch"
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="搜索菜单、权限名称或代码"
+          prefix={<SearchOutlined aria-hidden />}
+          allowClear
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+        <Segmented<Filter>
+          aria-label="权限筛选"
+          name={`${id}-filter`}
+          classNames={{ label: styles.filterLabel }}
+          size={showUnbound ? 'small' : 'middle'}
+          options={filterOptions}
+          value={filter}
+          onChange={changeFilter}
+        />
+        <div className={styles.toolbar}>
+          <Button
+            type={showDetails ? 'primary' : 'text'}
+            aria-pressed={showDetails}
+            aria-label="权限说明"
+            title={showDetails ? '隐藏权限说明' : '显示权限说明'}
+            icon={<InfoCircleOutlined />}
+            onClick={() => setShowDetails(!showDetails)}
           >
-            {visibleRows.length ? (
-              <ul className={styles.permissionList}>
-                {(browsingTree
-                  ? (selectedGroup?.roots ?? [])
-                  : visibleRows
-                ).map((row) => renderPermission(row))}
-              </ul>
-            ) : (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={
-                  filter === 'pending' && !hasPending
-                    ? '还没有改动'
-                    : '没有符合条件的权限'
-                }
-              />
-            )}
-          </section>
-        </div>
-      </div>
-      <div className={styles.review}>
-        {hasPending && (
-          <>
-            <span className={styles.summary} role="status">
-              {changes.size} 项改动尚未保存，保存后才会生效
-            </span>
+            <span className={styles.detailsLabel}>权限说明</span>
+          </Button>
+          {filtering && (
             <Button
               type="link"
+              size="small"
               onClick={() => {
-                showPending();
-                filtersRef.current?.scrollIntoView?.({ block: 'start' });
+                setQuery('');
+                setFilter('all');
               }}
             >
-              只看这些改动
+              返回权限树
             </Button>
+          )}
+        </div>
+      </form>
+      {guidance}
+      <section
+        aria-label="功能权限"
+        className={styles.pane}
+        key={filtering ? 'filtered' : 'tree'}
+      >
+        {filtering || (!tree.length && !missingTarget) ? (
+          results.length || (filter === 'all' && matchingEntries.length) ? (
+            <ul className={styles.results}>
+              {filter === 'all' &&
+                matchingEntries.map((entry) => (
+                  <li key={entry.id}>
+                    <Button type="link" onClick={() => jumpTo(entry.id)}>
+                      查看入口 · {entry.path}
+                    </Button>
+                  </li>
+                ))}
+              {results.map(renderPermission)}
+            </ul>
+          ) : (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={
+                filter === 'pending' && !changes.size
+                  ? '还没有改动'
+                  : '没有符合条件的权限'
+              }
+            />
+          )
+        ) : (
+          <>
+            {missingTarget && (
+              <p className={styles.warning}>
+                此菜单没有可定位的权限，请展开其他菜单或搜索功能。
+              </p>
+            )}
+            <div className={styles.treeTools}>
+              {tree.length > 1 &&
+                !target?.fromMenu &&
+                selectGroup(selections.roots, '全选菜单权限', '全选菜单权限')}
+              {selections.hasIndividual && (
+                <span className={styles.summary}>批量操作不含仅单选项</span>
+              )}
+              <Button
+                type="text"
+                size="small"
+                aria-expanded={collapsed.size === 0}
+                icon={
+                  collapsed.size ? (
+                    <DownCircleOutlined aria-hidden />
+                  ) : (
+                    <UpCircleOutlined aria-hidden />
+                  )
+                }
+                onClick={() => {
+                  if (collapsed.size) {
+                    setCollapsed(new Set());
+                    setTarget(undefined);
+                  } else setCollapsed(new Set(paths.keys()));
+                }}
+              >
+                {collapsed.size ? '全部展开' : '全部收起'}
+              </Button>
+            </div>
+            <ul className={styles.tree} aria-label="功能权限菜单">
+              {tree.map(renderNode)}
+            </ul>
           </>
         )}
-      </div>
+      </section>
     </div>
   );
 }

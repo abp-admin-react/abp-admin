@@ -1,5 +1,3 @@
-vi.mock('ag-grid-react', () => import('@/../tests/gridTestDouble'));
-
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   fireEvent,

@@ -4,15 +4,20 @@ import {
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
+  ProFormTreeSelect,
 } from '@ant-design/pro-components';
 import { App, Collapse } from 'antd';
-import React, { useRef, useState } from 'react';
+import type React from 'react';
+import { useId, useRef, useState } from 'react';
 import {
   createUserByNickname,
+  type EmployeeDepartmentDto,
+  getEmployeeDepartments,
   getUserDirectRoleNames,
   getUserEffectiveRoleNames,
   type IdentityRoleDto,
   type IdentityUserDto,
+  type IdentityUserGridRowDto,
   resetUserPassword,
   updateUser,
 } from '@/abp/identity';
@@ -22,15 +27,12 @@ import {
   showAccountFieldErrors,
 } from '@/components/NicknameAndEmailFields';
 import { type AbpValidationError, isNotFound } from '@/requestErrorConfig';
-
-/**
- * 用户管理页的新建、编辑和重置密码表单。
- * 含随机密码生成器（仅重置弹窗暴露按钮）与表单值→DTO 的收窄提交。
- */
+import {
+  adminRoleLabel,
+  isBuiltInAdmin,
+} from '../../roles/components/rolePresentation';
 
 const PASSWORD_LENGTH = 16;
-// 四类字符各一个集合，用于「每类至少 1 位」的保底；剔除易混淆的 l / I / O / 0 / 1，
-// 便于管理员把口令抄录、转达给用户。特殊字符只取常见且无需转义的一组。
 const PASSWORD_CHARSETS = [
   'abcdefghijkmnopqrstuvwxyz',
   'ABCDEFGHJKLMNPQRSTUVWXYZ',
@@ -38,11 +40,6 @@ const PASSWORD_CHARSETS = [
   '!@#$%^&*-_=+',
 ];
 
-/**
- * 生成随机密码：前 4 位保证四类字符各占 1 个，其余从全集取样，
- * 最后 Fisher–Yates 洗牌消除固定位置；随机源用 crypto.getRandomValues
- * （密码材料不可用 Math.random），模集合长度取样的偏差在 2^-32 量级可忽略。
- */
 export const generateRandomPassword = (): string => {
   const randoms = new Uint32Array(PASSWORD_LENGTH * 2);
   crypto.getRandomValues(randoms);
@@ -60,20 +57,16 @@ export const generateRandomPassword = (): string => {
   return chars.join('');
 };
 
-/**
- * 把新生成的随机密码写入表单的 password 字段。
- * 单独成函数并导出：按钮→表单的接线（字段名、formRef 调用）是纯静默失败路径
- * （formRef 未挂上/字段改名时点了没反应、无任何报错），用假表单直接锚定。
- */
 export const fillRandomPassword = (form?: ProFormInstance) => {
   form?.setFieldsValue({ password: generateRandomPassword() });
 };
 
 export const ResetPasswordForm: React.FC<{
-  record: IdentityUserDto;
+  record: IdentityUserGridRowDto;
+  canViewContact: boolean;
   onSuccess: () => void;
   onClose?: () => void;
-}> = ({ record, onSuccess, onClose }) => {
+}> = ({ record, canViewContact, onSuccess, onClose }) => {
   const { message } = App.useApp();
   const formRef = useRef<ProFormInstance>(undefined);
   return (
@@ -89,12 +82,10 @@ export const ResetPasswordForm: React.FC<{
       width={420}
       onFinish={async (values) => {
         try {
-          await resetUserPassword(record, values.password);
+          await resetUserPassword(record, values.password, canViewContact);
         } catch (error) {
-          // 404 = 该用户刚在别处被删除：全局层对 404 静默，页面层按契约自行提示并关弹窗刷新，
-          // 否则弹窗停留、无任何反馈（「点了个没反应」）；其余错误照旧抛回全局提示并保持弹窗
           if (isNotFound(error)) {
-            message.warning('该用户已被删除');
+            message.warning('员工不存在或已超出管理范围，请核对最新名单。');
             onSuccess();
             return true;
           }
@@ -110,8 +101,6 @@ export const ResetPasswordForm: React.FC<{
         label="新密码"
         rules={[{ required: true, message: '请输入新密码' }]}
         fieldProps={{
-          // 阻止浏览器密码管理器把管理员自己的站点口令 autofill 进来，
-          // 被误当成随机值提交、把目标用户的密码重置成管理员口令（GUI 实测复现过）
           autoComplete: 'new-password',
           addonAfter: (
             <a onClick={() => fillRandomPassword(formRef.current)}>随机密码</a>
@@ -122,7 +111,6 @@ export const ResetPasswordForm: React.FC<{
   );
 };
 
-/** UserForm 的表单值形状：替代此前的 onFinish values: any，让表单项→DTO 的契约可编译期校验 */
 type UserFormValues = {
   nickname?: string;
   email?: string;
@@ -131,6 +119,7 @@ type UserFormValues = {
   phoneNumber?: string;
   password?: string;
   roleNames?: string[];
+  organizationUnitIds?: string[];
   isActive?: boolean;
   lockoutEnabled?: boolean;
 };
@@ -139,9 +128,14 @@ export const UserForm: React.FC<{
   title: string;
   trigger?: React.ReactElement;
   onClose?: () => void;
+  tenantId?: string | null;
   roles: IdentityRoleDto[];
   canManageRoles?: boolean;
-  record?: IdentityUserDto;
+  canManageDepartments?: boolean;
+  canViewContact?: boolean;
+  canEditSecurity?: boolean;
+  canOpenAccess?: boolean;
+  record?: IdentityUserDto | IdentityUserGridRowDto;
   hideActive?: boolean;
   onSuccess: () => void;
 }> = ({
@@ -149,24 +143,65 @@ export const UserForm: React.FC<{
   trigger,
   onClose,
   roles,
+  tenantId,
   canManageRoles = false,
+  canManageDepartments = false,
+  canViewContact = false,
+  canEditSecurity = false,
+  canOpenAccess,
   record,
   hideActive,
   onSuccess,
 }) => {
   const { message } = App.useApp();
   const formRef = useRef<ProFormInstance<UserFormValues>>(undefined);
+  const formKey = useId();
   const loadedRoles = useRef<Set<string> | undefined>(undefined);
   const inheritedRoles = useRef<Set<string>>(new Set());
   const [inheritedList, setInheritedList] = useState<string[]>([]);
 
+  const [departments, setDepartments] = useState<EmployeeDepartmentDto[]>();
   const originalNickname = record && getNickname(record);
+  const contactDisabled = !!record && !canViewContact;
+  const showLockout =
+    canEditSecurity && (!record || record.lockoutEnabled != null);
+
+  function showInheritedRoles(
+    names: string[],
+    selected?: EmployeeDepartmentDto[],
+  ) {
+    const direct = new Set(
+      [...(loadedRoles.current ?? [])].map((name) => name.toLowerCase()),
+    );
+    setInheritedList(
+      selected
+        ? selected
+            .filter((unit) => unit.roleNames.length)
+            .map(
+              (unit) =>
+                `${unit.displayName}授予「${unit.roleNames.join('、')}」`,
+            )
+        : [...new Set(names)],
+    );
+    inheritedRoles.current = new Set(
+      names
+        .map((name) => name.toLowerCase())
+        .filter((name) => !direct.has(name)),
+    );
+  }
+  function directSelection(names: string[] = []) {
+    return names.filter(
+      (name) => !inheritedRoles.current.has(name.toLowerCase()),
+    );
+  }
+
   const showFieldErrors = (errors: AbpValidationError[]) =>
     showAccountFieldErrors(formRef.current, errors);
 
   return (
     <ModalForm<UserFormValues>
       formRef={formRef}
+      formKey={formKey}
       title={title}
       trigger={trigger}
       open={onClose ? true : undefined}
@@ -177,56 +212,73 @@ export const UserForm: React.FC<{
       scrollToFirstError={{ focus: true }}
       modalProps={{ destroyOnHidden: true }}
       request={async () => {
+        setDepartments(undefined);
         loadedRoles.current = undefined;
-        inheritedRoles.current = new Set();
-        setInheritedList([]);
-        if (!record) {
-          return { isActive: true, lockoutEnabled: true, roleNames: [] };
-        }
-        const values = {
+        showInheritedRoles([]);
+        const [options, direct, effective] = await Promise.all([
+          canManageDepartments ? getEmployeeDepartments(record?.id) : undefined,
+          canManageRoles && record
+            ? getUserDirectRoleNames(record.id)
+            : undefined,
+          canManageRoles && record && !canManageDepartments
+            ? getUserEffectiveRoleNames(record.id)
+            : [],
+        ]);
+        setDepartments(options);
+        const selected = options?.filter((unit) => unit.isMember);
+        const roleNames = direct?.items ?? [];
+        if (canManageRoles) loadedRoles.current = new Set(roleNames);
+        const directKeys = new Set(roleNames.map((name) => name.toLowerCase()));
+        showInheritedRoles(
+          selected?.flatMap((unit) => unit.roleNames) ??
+            effective.filter((name) => !directKeys.has(name.toLowerCase())),
+          selected,
+        );
+        return {
           ...record,
           nickname: originalNickname,
-          name: record.name ?? undefined,
-          surname: record.surname ?? undefined,
-          phoneNumber: record.phoneNumber ?? undefined,
-        };
-        // 已选只放直接角色。部门角色放进多选会让人以为勾上就能离开部门后保留，
-        // 但 ABP SetRolesAsync 看到「已经通过部门持有」就不会写入 AbpUserRoles。
-        if (!canManageRoles) {
-          return { ...values, roleNames: undefined };
-        }
-        const [directRoles, effectiveNames] = await Promise.all([
-          getUserDirectRoleNames(record.id),
-          getUserEffectiveRoleNames(record.id),
-        ]);
-        const roleNames = directRoles.items ?? [];
-        const directKeys = new Set(roleNames.map((name) => name.toLowerCase()));
-        const inherited = effectiveNames.filter(
-          (name) => !directKeys.has(name.toLowerCase()),
-        );
-        inheritedRoles.current = new Set(
-          inherited.map((name) => name.toLowerCase()),
-        );
-        setInheritedList(inherited);
-        loadedRoles.current = new Set(roleNames);
-        return {
-          ...values,
-          roleNames,
+          name: record?.name ?? undefined,
+          surname: record?.surname ?? undefined,
+          phoneNumber: record?.phoneNumber ?? undefined,
+          isActive: record?.isActive ?? true,
+          lockoutEnabled: record?.lockoutEnabled ?? true,
+          roleNames: canManageRoles ? roleNames : undefined,
+          organizationUnitIds: selected?.map((unit) => unit.id),
         };
       }}
+      onValuesChange={(changed, values) => {
+        if (!departments || !('organizationUnitIds' in changed)) return;
+        const ids = new Set(values.organizationUnitIds);
+        const selected = departments.filter((unit) => ids.has(unit.id));
+        showInheritedRoles(
+          departments
+            .filter((unit) => unit.isMember || ids.has(unit.id))
+            .flatMap((unit) => unit.roleNames),
+          selected,
+        );
+        if (canManageRoles && values.roleNames?.length)
+          formRef.current?.setFieldValue(
+            'roleNames',
+            directSelection(values.roleNames),
+          );
+      }}
       onFinish={async (values: UserFormValues) => {
-        // required 规则已挡空值，这里按分支收窄给 DTO 的必填字段；
-        // 未展开更多选项时保留已有开关值；没有角色管理权限时不回写角色。
         const nickname = values.nickname?.trim();
-        if (!values.email) return false;
+        const email = contactDisabled ? record.email : values.email;
+        if (!email) return false;
+        if (canManageDepartments && !departments) {
+          message.warning('部门信息未加载，请重新打开表单');
+          return false;
+        }
+        const selectedIds = values.organizationUnitIds ?? [];
+        const previousIds = departments
+          ?.filter((unit) => unit.isMember)
+          .map((unit) => unit.id);
         try {
           if (record) {
             const previousRoles = loadedRoles.current;
-            // ProForm 多选清空常得到 undefined 而非 []；用 ?? [] 才能把「清空全部」交给 SetRolesAsync。
-            // 部门授予的名字即使被塞进表单也不提交：服务端会丢掉，勾选不会变成直接成员。
-            const nextRoles = (values.roleNames ?? []).filter(
-              (name) => !inheritedRoles.current.has(name.toLowerCase()),
-            );
+            // 外部约束：ProForm 清空多选可能返回 undefined。修改风险：不显式提交空 roleNames 数组会保留旧角色。
+            const nextRoles = directSelection(values.roleNames);
             const rolesChanged =
               canManageRoles &&
               !!previousRoles &&
@@ -236,19 +288,26 @@ export const UserForm: React.FC<{
             await updateUser(
               record.id,
               {
-                userName: record.userName,
+                userName: record.userName || record.id,
                 ...(nickname && nickname !== originalNickname
                   ? { extraProperties: { Nickname: nickname } }
                   : {}),
-                email: values.email,
+                email,
                 name: values.name,
                 surname: values.surname,
-                phoneNumber: values.phoneNumber,
+                ...(canViewContact && { phoneNumber: values.phoneNumber }),
                 isActive: hideActive
                   ? record.isActive
                   : (values.isActive ?? record.isActive),
-                lockoutEnabled: values.lockoutEnabled ?? record.lockoutEnabled,
+                lockoutEnabled:
+                  (showLockout ? values.lockoutEnabled : undefined) ??
+                  record.lockoutEnabled ??
+                  true,
                 ...(rolesChanged ? { roleNames: nextRoles } : {}),
+                ...(previousIds && {
+                  expectedOrganizationUnitIds: previousIds,
+                  organizationUnitIds: selectedIds,
+                }),
                 concurrencyStamp: record.concurrencyStamp,
               },
               showFieldErrors,
@@ -260,67 +319,125 @@ export const UserForm: React.FC<{
             await createUserByNickname(
               {
                 nickname,
-                email: values.email,
+                email,
                 password: values.password,
                 name: values.name,
                 surname: values.surname,
                 phoneNumber: values.phoneNumber,
                 isActive: values.isActive ?? false,
-                lockoutEnabled: values.lockoutEnabled ?? false,
-                ...(canManageRoles ? { roleNames: values.roleNames } : {}),
+                lockoutEnabled: showLockout
+                  ? (values.lockoutEnabled ?? true)
+                  : true,
+                ...(canManageRoles && {
+                  roleNames: directSelection(values.roleNames),
+                }),
+                ...(canManageDepartments &&
+                  selectedIds.length > 0 && {
+                    organizationUnitIds: selectedIds,
+                  }),
               },
               showFieldErrors,
             );
           }
         } catch (error) {
-          if (record && isNotFound(error)) {
-            message.warning('该用户已被删除');
-            onSuccess();
-            return true;
+          if (isNotFound(error)) {
+            message.warning(
+              '员工或部门已变更，也可能已超出管理范围，请重新核对。',
+            );
+            if (record) {
+              onSuccess();
+              return true;
+            }
           }
-          // Umi 展示错误后仍会 reject；保留弹窗和输入供管理员修正。
           return false;
         }
-        message.success('已保存');
+        message.success(
+          record
+            ? '已保存'
+            : canOpenAccess
+              ? '员工已创建，已开通后台准入'
+              : '员工已创建，后台准入待核实',
+        );
         onSuccess();
         return true;
       }}
     >
       <NicknameAndEmailFields
         nicknameRequired={!record || !!originalNickname}
+        emailMasked={contactDisabled}
       />
       {!record && (
         <ProFormText.Password
           name="password"
           label="密码"
           rules={[{ required: true, message: '请输入密码' }]}
-          // 同重置弹窗：阻止把管理员自己的站点口令 autofill 进新建用户的密码框
           fieldProps={{ autoComplete: 'new-password' }}
+        />
+      )}
+      {canManageDepartments && (
+        <ProFormTreeSelect
+          name="organizationUnitIds"
+          label="所属部门"
+          placeholder="选择已有部门，可多选"
+          fieldProps={{
+            multiple: true,
+            allowClear: true,
+            treeDataSimpleMode: true,
+            showSearch: { treeNodeFilterProp: 'title' },
+            treeData: departments?.map((unit) => ({
+              id: unit.id,
+              pId: unit.parentId,
+              title: unit.displayName,
+              value: unit.id,
+            })),
+          }}
+          extra={
+            inheritedList.length > 0
+              ? `${inheritedList.join('，')}。调离后仅保留其他来源的授权。`
+              : undefined
+          }
         />
       )}
       {canManageRoles && (
         <ProFormSelect
           name="roleNames"
-          label="角色"
+          label="直接角色"
           mode="multiple"
+          placeholder="按需补充岗位角色"
+          fieldProps={{ showSearch: { optionFilterProp: 'label' } }}
           options={roles.map((item) => {
-            const fromDepartment = inheritedList.some(
-              (name) => name.toLowerCase() === item.name.toLowerCase(),
+            const fromDepartment = inheritedRoles.current.has(
+              item.name.toLowerCase(),
             );
+            const label = isBuiltInAdmin(item.name)
+              ? `${adminRoleLabel(tenantId)}（${item.name}）`
+              : item.name;
             return {
-              label: fromDepartment ? `${item.name}（部门授予）` : item.name,
+              label: fromDepartment ? `${label}（部门授予）` : label,
               value: item.name,
               disabled: fromDepartment,
             };
           })}
           extra={
-            inheritedList.length > 0
-              ? `部门授予、离开部门即失效，不能在此勾选：${inheritedList.join('、')}`
-              : '部门授予的角色自动生效，在部门中调整，不会变成这个人的直接角色。'
+            !canManageDepartments && inheritedList.length > 0
+              ? `「${inheritedList.join('、')}」由部门授予，调离后自动失效。`
+              : '直接角色在调离部门后仍然有效。'
           }
         />
       )}
-      {!hideActive && <ProFormSwitch name="isActive" label="启用账号" />}
+      {!hideActive && (
+        <ProFormSwitch
+          name="isActive"
+          label="启用账号"
+          extra={
+            record
+              ? '后台准入单独管理。停用账号会阻止员工登录，不影响其会员账号。'
+              : canOpenAccess
+                ? '保存时同时开通后台准入。启用后可登录后台，业务权限由岗位角色决定。'
+                : '保存后仍需有权人员核实并开通后台准入，启用账号本身不会开放后台。'
+          }
+        />
+      )}
       <Collapse
         items={[
           {
@@ -331,12 +448,18 @@ export const UserForm: React.FC<{
               <>
                 <ProFormText name="name" label="名" />
                 <ProFormText name="surname" label="姓" />
-                <ProFormText name="phoneNumber" label="手机号" />
-                <ProFormSwitch
-                  name="lockoutEnabled"
-                  label="允许登录失败锁定"
-                  extra="连续登录失败达到系统阈值时暂时锁定账号。"
+                <ProFormText
+                  name="phoneNumber"
+                  label="手机号"
+                  disabled={contactDisabled}
                 />
+                {showLockout && (
+                  <ProFormSwitch
+                    name="lockoutEnabled"
+                    label="允许登录失败锁定"
+                    extra="连续登录失败达到系统阈值时暂时锁定账号。"
+                  />
+                )}
               </>
             ),
           },

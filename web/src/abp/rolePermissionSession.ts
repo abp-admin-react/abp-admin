@@ -1,15 +1,81 @@
 import type { AppInitialState } from '@/app';
+import { queryClient, workbenchQueryKey } from '@/queryClient';
 import { getApplicationConfiguration } from './config';
 import { getTenantId } from './tenant';
+import type { AbpApplicationConfiguration } from './types';
 
-type UpdateInitialState = (
+export type UpdateInitialState = (
   update: (state: AppInitialState | undefined) => AppInitialState | undefined,
 ) => Promise<void> | void;
 
 let latestRefresh = 0;
 let latestSessionGeneration = 0;
+const emptyPolicies: Record<string, boolean> = {};
 
-/** 修改本人持有的角色后，重新读取有效授权；菜单通过 rolePermissionRevision 感知这次刷新。 */
+export function applySessionPermissions(
+  current: AppInitialState | undefined,
+  expected: AppInitialState | undefined,
+  configuration: AbpApplicationConfiguration,
+  afterRoleEdit = false,
+): AppInitialState | undefined {
+  const account = configuration.currentUser;
+  const tenant = expected?.currentTenant?.id ?? undefined;
+  const requestTenant = getTenantId();
+  if (
+    !current?.sessionGeneration ||
+    current.tenantMissing ||
+    current.sessionGeneration !== expected?.sessionGeneration ||
+    current.rolePermissionRevision !== expected.rolePermissionRevision ||
+    !account?.isAuthenticated ||
+    !account.id ||
+    account.id !== expected.currentUser?.userid ||
+    account.id !== current.currentUser?.userid ||
+    (current.currentTenant?.id ?? undefined) !== tenant ||
+    (configuration.currentTenant?.id ?? undefined) !== tenant ||
+    (requestTenant && requestTenant !== tenant)
+  )
+    return current;
+  const policies = configuration.auth?.grantedPolicies ?? emptyPolicies;
+  const roles = account.roles ?? [];
+  const employeeSession = configuration.extraProperties?.employeeSession;
+  const oldPolicies = current.grantedPolicies ?? {};
+  const oldRoles = current.currentUser.roles ?? [];
+  const dataScopeVersion =
+    configuration.extraProperties?.dataScopeVersion ?? current.dataScopeVersion;
+  const modules = configuration.extraProperties?.modules;
+  const newerModules =
+    modules && modules.version > (current.moduleAvailability?.version ?? -1);
+  if (
+    !newerModules &&
+    !afterRoleEdit &&
+    dataScopeVersion === current.dataScopeVersion &&
+    employeeSession?.direct === current.currentUser.employeeSession?.direct &&
+    employeeSession?.isBuiltIn ===
+      current.currentUser.employeeSession?.isBuiltIn &&
+    Object.keys(policies).every(
+      (key) => !!policies[key] === !!oldPolicies[key],
+    ) &&
+    Object.keys(oldPolicies).every(
+      (key) => !!policies[key] === !!oldPolicies[key],
+    ) &&
+    roles.length === oldRoles.length &&
+    roles.every((role) => oldRoles.includes(role))
+  )
+    return current;
+  return {
+    ...current,
+    currentUser: {
+      ...current.currentUser,
+      roles,
+      employeeSession,
+    },
+    grantedPolicies: policies,
+    ...(newerModules && { moduleAvailability: modules }),
+    dataScopeVersion,
+    rolePermissionRevision: (current.rolePermissionRevision ?? 0) + 1,
+  };
+}
+
 export async function refreshRolePermissionSession(
   roleName: string,
   initialState: AppInitialState | undefined,
@@ -27,10 +93,8 @@ export async function refreshRolePermissionSession(
 
   const tenantId = initialState.currentTenant?.id ?? undefined;
   const requestTenantId = getTenantId();
-  // 共享存储的租户可能已被其他标签页切换，而此页模型仍是旧租户。
   if (requestTenantId && requestTenantId !== tenantId) return;
 
-  // An old save may finish after the replacement session has already requested its permissions.
   if (initialState.sessionGeneration < latestSessionGeneration) return;
   latestSessionGeneration = initialState.sessionGeneration;
   const refresh = ++latestRefresh;
@@ -50,29 +114,16 @@ export async function refreshRolePermissionSession(
     return;
   }
 
-  const policies = configuration.auth?.grantedPolicies ?? {};
+  const scope = configuration.extraProperties?.dataScopeVersion;
+  if (scope !== undefined && scope !== initialState.dataScopeVersion) {
+    queryClient.removeQueries({ queryKey: workbenchQueryKey(initialState) });
+  }
+
   await setInitialState((current) => {
-    if (
-      refresh !== latestRefresh ||
-      !current ||
-      current.tenantMissing ||
-      current.currentUser?.userid !== user.userid ||
-      current.sessionGeneration !== initialState.sessionGeneration ||
-      (current.currentTenant?.id ?? undefined) !== tenantId ||
-      getTenantId() !== requestTenantId
-    ) {
+    if (refresh !== latestRefresh || getTenantId() !== requestTenantId) {
       return current;
     }
 
-    return {
-      ...current,
-      currentUser: {
-        ...current.currentUser,
-        roles: refreshedUser.roles ?? [],
-        access: policies['AbpIdentity.Users'] ? 'admin' : 'user',
-      },
-      grantedPolicies: policies,
-      rolePermissionRevision: (current.rolePermissionRevision ?? 0) + 1,
-    };
+    return applySessionPermissions(current, initialState, configuration, true);
   });
 }

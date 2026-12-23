@@ -2,7 +2,6 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as imaging from '@/abp/imaging';
 
-// useModel('@@initialState') 的可变替身：验证上传成功后 initialState 里的头像 URL 被刷新
 let mockAvatarUrl: string | undefined;
 const setInitialState = vi.fn();
 
@@ -20,7 +19,6 @@ vi.mock('@/abp/imaging', () => ({
   uploadAvatar: vi.fn(),
 }));
 
-// ImgCrop 替身：直接渲染 children（裁剪交互不在单测范围）
 vi.mock('antd-img-crop', () => ({
   default: ({ children }: any) => <div data-testid="img-crop">{children}</div>,
 }));
@@ -62,7 +60,6 @@ vi.mock('antd', async () => {
               const big = new File(['x'], 'big.png', { type: 'image/png' });
               Object.defineProperty(big, 'size', { value: 6 * 1024 * 1024 });
               const result = beforeUpload?.(big);
-              // 与 antd Upload 行为一致：false 或 LIST_IGNORE('ignore') 都阻止上传
               if (result !== false && result !== 'ignore') {
                 customRequest?.({
                   file: big,
@@ -110,7 +107,6 @@ describe('AvatarUpload', () => {
       expect(imaging.getMyAvatarInfo).toHaveBeenCalledTimes(1);
     });
 
-    // initialState 的头像被更新为带新版本参数的 URL（右上角立即变化）
     await waitFor(() => {
       expect(setInitialState).toHaveBeenCalled();
     });

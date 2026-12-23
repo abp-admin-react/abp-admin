@@ -1,7 +1,7 @@
-/** OIDC 回调先建立会话，再进入工作台。失败时显示错误和返回登录入口。 */
 import { history } from '@umijs/max';
-import { Result, Spin } from 'antd';
-import React, { useEffect, useRef, useState } from 'react';
+import { Button, Result, Spin } from 'antd';
+import type React from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { completeLogin } from '@/abp/oidc';
 import { getStoredTenant } from '@/abp/tenant';
 import { DEFAULT_LANDING_PATH } from '@/utils/redirect';
@@ -31,7 +31,8 @@ const Callback: React.FC = () => {
         title="登录失败"
         subTitle={error}
         extra={
-          <a
+          <Button
+            type="primary"
             onClick={() => {
               const tenantName = getStoredTenant()?.name;
               const search = tenantName
@@ -41,7 +42,7 @@ const Callback: React.FC = () => {
             }}
           >
             返回登录
-          </a>
+          </Button>
         }
       />
     );

@@ -1,20 +1,31 @@
-import { PlusOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
-import { useAccess } from '@umijs/max';
-import { App, Button, Input, Space, Table, Tooltip } from 'antd';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { history, useAccess, useModel } from '@umijs/max';
+import { App, Button, Flex, Grid, Input, Select, Table } from 'antd';
+import type React from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   deleteMenu,
   getMenuTree,
   getPermissionOptions,
+  MENU_TYPE,
+  type MenuSession,
   type MenuTreeDto,
   type PermissionOptionDto,
+  updateMenu,
 } from '@/abp/menus';
+import type { AppInitialState } from '@/app';
+import { isNotFound } from '@/requestErrorConfig';
+import MenuButtonsModal, {
+  canConfigureButtons,
+} from './components/MenuButtonsModal';
 import MenuFormModal from './components/MenuFormModal';
 import { buildMenuColumns } from './components/menuColumns';
 import {
   type MenuFilters,
   type MenuRow,
+  menuRowKey,
+  permissionLabels,
   queryMenuTree,
 } from './components/menuTree';
 import {
@@ -24,28 +35,90 @@ import {
   toMenuTreeSelectData,
 } from './components/menuTypes';
 
-const MenuManagement: React.FC = () => {
+const menuSession = (state: AppInitialState | undefined) =>
+  JSON.stringify([
+    state?.currentUser?.userid,
+    state?.currentTenant?.id,
+    state?.sessionGeneration,
+    state?.rolePermissionRevision,
+  ]);
+
+function MenuManagement() {
+  const { initialState, setInitialState } = useModel('@@initialState');
+  const access = useAccess();
+  const session = menuSession(initialState);
+  const refreshSidebar = useCallback(() => {
+    void setInitialState((state) =>
+      state && !state.tenantMissing && menuSession(state) === session
+        ? { ...state, menuRevision: (state.menuRevision ?? 0) + 1 }
+        : state,
+    );
+  }, [session, setInitialState]);
+  if (
+    !access.canManageMenus ||
+    !initialState?.currentUser?.userid ||
+    initialState.tenantMissing
+  )
+    return null;
+  return (
+    <MenuWorkspace
+      key={session}
+      actor={initialState.currentUser.userid}
+      tenant={initialState.currentTenant?.id ?? null}
+      refreshSidebar={refreshSidebar}
+    />
+  );
+}
+
+function MenuWorkspace({
+  actor,
+  tenant,
+  refreshSidebar,
+}: {
+  actor: string;
+  tenant: string | null;
+  refreshSidebar: () => void;
+}) {
+  const context = useMemo<MenuSession>(
+    () => ({ expectedUserId: actor, expectedTenantId: tenant }),
+    [actor, tenant],
+  );
   const { message } = App.useApp();
   const access = useAccess();
+  const canAuthorize = access.canManageRoles && access.canManageRolePermissions;
+  const [buttons, setButtons] = useState<{ menu?: MenuTreeDto }>();
+  const [toggling, setToggling] = useState<string>();
+  const screens = Grid.useBreakpoint();
+  const combined = !!screens.md && !screens.xxl;
+  const compact = !!(screens.xs || (screens.sm && !screens.md));
 
   const [tree, setTree] = useState<MenuTreeDto[]>([]);
   const [loading, setLoading] = useState(false);
+  const treeRequest = useRef<AbortController | null>(null);
   const [draft, setDraft] = useState('');
   const [keyword, setKeyword] = useState('');
   const [filters, setFilters] = useState<MenuFilters>({});
   const [expandedKeys, setExpandedKeys] = useState<React.Key[]>();
   const [filteredKeys, setFilteredKeys] = useState<React.Key[]>();
   const [editTarget, setEditTarget] = useState<MenuEditTarget>();
+  const canEditTarget =
+    editTarget?.mode === 'edit' ? access.canUpdateMenus : access.canCreateMenus;
+  useEffect(() => {
+    if (!canEditTarget) setEditTarget(undefined);
+    if (!access.canUpdateMenus) setButtons(undefined);
+  }, [canEditTarget, access.canUpdateMenus]);
   const [permissions, setPermissions] = useState<PermissionOptionDto[]>([]);
-  const { rows, branchKeys } = useMemo(
-    () => queryMenuTree(tree, keyword, filters),
-    [tree, keyword, filters],
+  const labels = useMemo(() => permissionLabels(permissions), [permissions]);
+  const { rows, branchKeys, disabledBranches } = useMemo(
+    () => queryMenuTree(tree, keyword, filters, labels),
+    [tree, keyword, filters, labels],
   );
   const filtering = Boolean(
     keyword || Object.values(filters).some((values) => values?.length),
   );
-  // 筛选时展开所有命中路径，并将该视图中的手动展开与平时的展开状态分开保存。
-  const expanded = (filtering ? filteredKeys : expandedKeys) ?? branchKeys;
+  const expanded = filtering
+    ? (filteredKeys ?? branchKeys)
+    : (expandedKeys ?? []);
   const setExpanded = filtering ? setFilteredKeys : setExpandedKeys;
   const allExpanded =
     branchKeys.length > 0 && branchKeys.every((key) => expanded.includes(key));
@@ -60,30 +133,54 @@ const MenuManagement: React.FC = () => {
   }
 
   const reload = useCallback(async () => {
+    treeRequest.current?.abort();
+    const controller = new AbortController();
+    treeRequest.current = controller;
     setLoading(true);
     try {
-      const res = await getMenuTree();
-      setTree(res.items);
-    } catch {
-      // 请求层已有统一错误提示
+      const res = await getMenuTree(controller.signal, context);
+      if (!controller.signal.aborted) setTree(res.items);
+    } catch (error) {
+      if (!controller.signal.aborted && isNotFound(error)) {
+        message.error('无法读取菜单，请刷新重试');
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, []);
+  }, [message, context]);
 
   useEffect(() => {
     reload();
+    return () => treeRequest.current?.abort();
   }, [reload]);
+
+  const changed = useCallback(
+    (action: '创建' | '更新' | '删除') => {
+      if (treeRequest.current?.signal.aborted) return;
+      message.success(`菜单已${action}`);
+      refreshSidebar();
+      reload();
+    },
+    [message, refreshSidebar, reload],
+  );
 
   useEffect(() => {
     if (!access.canManageMenus) return;
-    getPermissionOptions()
-      .then((res) => setPermissions(res.items))
-      .catch(() => undefined);
-  }, [access.canManageMenus]);
+    let active = true;
+    getPermissionOptions(context)
+      .then((res) => {
+        if (active) setPermissions(res.items);
+      })
+      .catch((error) => {
+        if (active && isNotFound(error))
+          message.warning('暂无权限选项，按权限代码显示');
+      });
+    return () => {
+      active = false;
+    };
+  }, [access.canManageMenus, message, context]);
 
   const menuTreeData = useMemo<TreeSelectNode[]>(
-    // 编辑态剔除自身及子孙节点，避免选中后成环（后端会拒，但不应给出非法选项）
     () =>
       toMenuTreeSelectData(
         tree,
@@ -97,6 +194,61 @@ const MenuManagement: React.FC = () => {
     [permissions],
   );
 
+  const hasButtons = useMemo(() => {
+    const hasPage = (node: MenuTreeDto): boolean =>
+      canConfigureButtons(node) || node.children.some(hasPage);
+    return access.canUpdateMenus && tree.some(hasPage);
+  }, [tree, access.canUpdateMenus]);
+
+  const toggleMenu = useCallback(
+    async (node: MenuTreeDto) => {
+      if (!node.concurrencyStamp || !access.canUpdateMenus) return;
+      const {
+        id,
+        title,
+        parentId,
+        type,
+        name,
+        path,
+        icon,
+        orderNo,
+        permissionName,
+        isHide,
+        isEnabled,
+        remark,
+        concurrencyStamp,
+      } = node;
+      setToggling(id);
+      try {
+        await updateMenu(
+          id,
+          {
+            title,
+            parentId,
+            type,
+            name,
+            path,
+            icon,
+            orderNo,
+            permissionName,
+            isHide,
+            isEnabled: !isEnabled,
+            remark,
+            concurrencyStamp,
+          },
+          context,
+        );
+        changed('更新');
+      } catch (error) {
+        if (isNotFound(error)) message.warning('菜单已删除，正在刷新列表');
+        reload();
+      } finally {
+        setToggling(undefined);
+      }
+    },
+    [access.canUpdateMenus, changed, reload, message, context],
+  );
+
   const columns = useMemo(
     () =>
       buildMenuColumns(
@@ -104,44 +256,69 @@ const MenuManagement: React.FC = () => {
           canCreateMenus: !!access.canCreateMenus,
           canUpdateMenus: !!access.canUpdateMenus,
           canDeleteMenus: !!access.canDeleteMenus,
+          onAuthorize: canAuthorize
+            ? (menu, feature) => {
+                history.push(
+                  `/administration/identity/roles?menuId=${encodeURIComponent(menu.id)}`,
+                  {
+                    menuTitle: menu.title,
+                    menuPath: menu.path,
+                    ...(feature
+                      ? {
+                          permissionName: feature.name,
+                          permissionTitle: feature.label,
+                        }
+                      : {}),
+                  },
+                );
+              }
+            : undefined,
+          onButtons: (menu) => setButtons({ menu }),
+          onToggle: toggleMenu,
+          toggling,
           onEdit: (node) => setEditTarget({ mode: 'edit', node }),
+          onCopy: (copyOf) => setEditTarget({ mode: 'create', copyOf }),
           onAddChild: (node) => setEditTarget({ mode: 'create', parent: node }),
           onDelete: async (node) => {
-            await deleteMenu(node.id);
-            message.success('菜单已删除');
-            reload();
+            try {
+              await deleteMenu(node.id, context);
+              changed('删除');
+            } catch (error) {
+              if (treeRequest.current?.signal.aborted) return;
+              if (!isNotFound(error)) throw error;
+              message.warning('菜单不存在或已删除，正在刷新列表');
+              reload();
+            }
           },
         },
         filters,
+        { compact, combined, labels },
       ),
-    [access, message, reload, filters],
+    [
+      access.canCreateMenus,
+      access.canUpdateMenus,
+      access.canDeleteMenus,
+      canAuthorize,
+      context,
+      changed,
+      message,
+      reload,
+      filters,
+      toggleMenu,
+      toggling,
+      compact,
+      combined,
+      labels,
+    ],
   );
 
   return (
     <PageContainer>
-      <Space wrap style={{ marginBottom: 8 }}>
-        <span>
-          菜单树&nbsp;
-          <Tooltip
-            title={
-              <div style={{ lineHeight: 1.8 }}>
-                在此维护菜单名称、顺序、隐藏和启停状态。修改保存后，用户刷新页面即可看到。
-                <br />
-                菜单随绑定的功能权限显示；到角色页配置功能权限，无需再为菜单分配角色。
-                <br />
-                停用目录会隐藏其全部子菜单；隐藏目录自身时，有权限的子菜单仍可显示。
-              </div>
-            }
-          >
-            <QuestionCircleOutlined
-              style={{ color: '#8c8c8c', cursor: 'help' }}
-            />
-          </Tooltip>
-        </span>
+      <Flex gap={8} align="center" wrap style={{ marginBottom: 12 }}>
         <Input.Search
           aria-label="搜索菜单"
-          placeholder="搜索名称、路由或权限"
-          style={{ width: 'min(320px, 100%)' }}
+          placeholder="菜单、路由或权限标识"
+          style={{ width: compact ? '100%' : 285 }}
           maxLength={512}
           allowClear
           value={draft}
@@ -156,12 +333,35 @@ const MenuManagement: React.FC = () => {
             search(value);
           }}
         />
+        <Select
+          aria-label="筛选类型"
+          style={{ width: 112 }}
+          placeholder="全部类型"
+          allowClear
+          value={filters.type?.[0]}
+          options={[
+            { label: '目录', value: MENU_TYPE.Catalog },
+            { label: '菜单', value: MENU_TYPE.Menu },
+            { label: '按钮', value: 'button' },
+          ]}
+          onChange={(type) => {
+            setFilters({ ...filters, type: type ? [type] : null });
+            setFilteredKeys(undefined);
+          }}
+        />
         <Button
           disabled={branchKeys.length === 0}
           onClick={() => setExpanded(allExpanded ? [] : branchKeys)}
         >
           {allExpanded ? '折叠全部' : '展开全部'}
         </Button>
+        <Button
+          icon={<ReloadOutlined aria-hidden />}
+          aria-label="刷新菜单树"
+          title="刷新菜单树"
+          loading={loading}
+          onClick={reload}
+        />
         {filtering && (
           <Button
             onClick={() => {
@@ -176,42 +376,71 @@ const MenuManagement: React.FC = () => {
         {access.canCreateMenus && (
           <Button
             type="primary"
-            icon={<PlusOutlined />}
+            icon={<PlusOutlined aria-hidden />}
+            style={{ marginInlineStart: 'auto' }}
             onClick={() => setEditTarget({ mode: 'create' })}
           >
-            新增顶级菜单
+            新增
           </Button>
         )}
-      </Space>
+      </Flex>
       <Table<MenuRow>
         aria-label="菜单树"
-        rowKey={(row) => row.menu.id}
+        rowKey={menuRowKey}
         columns={columns}
         dataSource={rows}
         loading={loading}
         size="small"
         pagination={false}
-        scroll={{ x: 1156 }}
+        scroll={compact ? undefined : { x: 882 }}
         expandable={{
+          indentSize: compact ? 12 : 14,
           expandedRowKeys: expanded,
           onExpandedRowsChange: (keys) => setExpanded([...keys]),
         }}
         onChange={(_page, nextFilters, _sorter, extra) => {
           if (extra.action === 'filter') {
-            setFilters(nextFilters);
+            setFilters({ ...nextFilters, type: filters.type ?? null });
             setFilteredKeys(undefined);
           }
         }}
       />
       <MenuFormModal
-        target={editTarget}
+        context={context}
+        target={canEditTarget ? editTarget : undefined}
+        onChooseButton={
+          hasButtons
+            ? () => {
+                setEditTarget(undefined);
+                setButtons({});
+              }
+            : undefined
+        }
         menuTreeData={menuTreeData}
         permissionTreeData={permissionTreeData}
+        labels={labels}
+        disabledBranches={disabledBranches}
         onClose={() => setEditTarget(undefined)}
-        onSaved={reload}
+        onSaved={changed}
       />
+      {buttons && hasButtons && (
+        <MenuButtonsModal
+          context={context}
+          tree={tree}
+          initial={buttons.menu}
+          labels={labels}
+          onClose={() => setButtons(undefined)}
+          onRefresh={reload}
+          onSaved={(path) => {
+            setButtons(undefined);
+            setExpanded([...new Set([...expanded, ...path])]);
+            message.success('按钮已更新');
+            reload();
+          }}
+        />
+      )}
     </PageContainer>
   );
-};
+}
 
 export default MenuManagement;

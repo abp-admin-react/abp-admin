@@ -5,20 +5,13 @@ import {
   type ProColumns,
   ProFormText,
   ProFormTextArea,
+  ProTable,
 } from '@ant-design/pro-components';
 import { useAccess } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
-import {
-  Alert,
-  App,
-  Button,
-  Button as GridButton,
-  Space as GridControls,
-  Popconfirm,
-  Tree,
-} from 'antd';
+import { Alert, App, Button, Popconfirm, Tree, Typography } from 'antd';
 import type { DataNode } from 'antd/es/tree';
-import React, { useRef, useState } from 'react';
+import type React from 'react';
+import { useRef, useState } from 'react';
 import { toMenuIcon as iconOf } from '@/abp/menuIcons';
 import type { MenuTreeDto } from '@/abp/menus';
 import {
@@ -30,14 +23,14 @@ import {
   updatePackageMenuSelection,
   updateTenantPackage,
 } from '@/abp/tenantPackages';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import RowActions from '@/components/table/RowActions';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+
+import { tenantPackageOptionsKey } from '@/pages/tenants/hooks/useTenantPackageOptions';
+import { queryClient } from '@/queryClient';
 
 type EditTarget = { mode: 'create' } | { mode: 'edit'; row: TenantPackageDto };
 
-/** 模板菜单树 → antd Tree 数据（勾选键用节点 id）。 */
 function toTreeData(nodes: MenuTreeDto[]): DataNode[] {
   return nodes.map((node) => ({
     title: node.title + (node.path ? `（${node.path}）` : ''),
@@ -45,6 +38,16 @@ function toTreeData(nodes: MenuTreeDto[]): DataNode[] {
     icon: iconOf(node.icon),
     children: toTreeData(node.children),
   }));
+}
+
+function checkedLeaves(
+  nodes: DataNode[],
+  selected: ReadonlySet<string>,
+): string[] {
+  return nodes.flatMap(({ key, children }) => {
+    if (children?.length) return checkedLeaves(children, selected);
+    return selected.has(String(key)) ? [String(key)] : [];
+  });
 }
 
 const TenantPackagePage: React.FC = () => {
@@ -57,6 +60,11 @@ const TenantPackagePage: React.FC = () => {
   const [menuLoading, setMenuLoading] = useState(false);
   const [menuReady, setMenuReady] = useState(false);
   const menuRequest = useRef(0);
+
+  function refreshPackages() {
+    void queryClient.invalidateQueries({ queryKey: tenantPackageOptionsKey });
+    grid.refresh();
+  }
 
   const openMenuModal = async (row: TenantPackageDto) => {
     const request = ++menuRequest.current;
@@ -71,9 +79,7 @@ const TenantPackagePage: React.FC = () => {
       setMenuTree(toTreeData(selection.tree));
       setCheckedKeys(selection.checkedMenuIds);
       setMenuReady(true);
-    } catch {
-      // 未加载到当前套餐的菜单，不能提交空树覆盖原配置。
-    } finally {
+    } catch {} finally {
       if (request === menuRequest.current) setMenuLoading(false);
     }
   };
@@ -84,67 +90,74 @@ const TenantPackagePage: React.FC = () => {
     await updatePackageMenuSelection(menuTarget.id, checkedKeys);
     message.success('套餐菜单已保存');
     setMenuTarget(undefined);
-    grid.refresh();
+    refreshPackages();
     return true;
   };
 
   const columns: ProColumns<TenantPackageDto>[] = [
-    { title: '套餐名', dataIndex: 'name' },
-    { title: '菜单数', dataIndex: 'menuCount', width: 90 },
-    { title: '备注', dataIndex: 'remark', ellipsis: true },
+    { sorter: true, title: '套餐名', dataIndex: 'name' },
+    { sorter: true, title: '菜单数', dataIndex: 'menuCount', width: 90 },
+    { sorter: true, title: '备注', dataIndex: 'remark', ellipsis: true },
     {
+      fixed: 'right' as const,
       title: '操作',
       valueType: 'option',
-      width: 220,
-      render: (_, record) =>
-        [
-          access.canUpdateTenantPackages ? (
-            <a
-              key="edit"
-              onClick={() => setEditTarget({ mode: 'edit', row: record })}
+      width: 174,
+      render: (_, record) => (
+        <RowActions name={record.name ?? ''}>
+          {[
+            <Button
+              type="link"
+              size="small"
+              key="menus"
+              onClick={() => void openMenuModal(record)}
             >
-              编辑
-            </a>
-          ) : null,
-          <a key="menus" onClick={() => void openMenuModal(record)}>
-            {access.canUpdateTenantPackages ? '菜单配置' : '查看菜单'}
-          </a>,
-          access.canDeleteTenantPackages ? (
-            <Popconfirm
-              key="delete"
-              title="确认删除该套餐？已应用过的租户不受影响。"
-              onConfirm={async () => {
-                await deleteTenantPackage(record.id);
-                message.success('套餐已删除');
-                grid.refresh();
-              }}
-            >
-              <a style={{ color: '#ff4d4f' }}>删除</a>
-            </Popconfirm>
-          ) : null,
-        ].filter(Boolean),
+              {access.canUpdateTenantPackages ? '菜单配置' : '查看菜单'}
+            </Button>,
+            access.canUpdateTenantPackages ? (
+              <Button
+                type="link"
+                size="small"
+                key="edit"
+                onClick={() => setEditTarget({ mode: 'edit', row: record })}
+              >
+                编辑
+              </Button>
+            ) : null,
+
+            access.canDeleteTenantPackages ? (
+              <Popconfirm
+                key="delete"
+                title="确认删除该套餐？已应用过的租户不受影响。"
+                onConfirm={async () => {
+                  await deleteTenantPackage(record.id);
+                  message.success('套餐已删除');
+                  refreshPackages();
+                }}
+              >
+                <Button type="link" size="small" danger>
+                  删除
+                </Button>
+              </Popconfirm>
+            ) : null,
+          ]}
+        </RowActions>
+      ),
     },
   ];
 
-  const grid = useSearchableRemoteGrid<TenantPackageDto>({
-    columnDefs: toGridColumns<TenantPackageDto>(columns, {
-      pro: true,
-      kinds: { menuCount: 'number' },
-    }),
-    ariaLabel: '租户套餐',
-    getRowId: ({ data }) => String(data.id),
-    pageSize: 10,
-    query: queryTenantPackages,
+  const grid = useProQuery<TenantPackageDto>(queryTenantPackages, {
+    name: '租户套餐',
+    remember: true,
+    columns,
+    kinds: { menuCount: 'number' },
   });
 
   return (
     <PageContainer title="租户菜单套餐">
       <strong>{'租户套餐'}</strong>
-      <GridControls wrap style={{ marginBottom: 8 }}>
+      <div className="admin-table-toolbar">
         {grid.searchBox}
-        {grid.hasFilters && (
-          <GridButton onClick={grid.clearFilters}>清空筛选</GridButton>
-        )}{' '}
         {[
           access.canCreateTenantPackages ? (
             <Button
@@ -157,8 +170,15 @@ const TenantPackagePage: React.FC = () => {
             </Button>
           ) : null,
         ].filter(Boolean)}
-      </GridControls>
-      <AgGridReact<TenantPackageDto> {...grid.gridProps} />
+      </div>
+      <ProTable<TenantPackageDto>
+        {...listDefaults}
+        aria-label="租户套餐"
+        rowKey="id"
+        columns={columns}
+        pagination={{ ...listDefaults.pagination, defaultPageSize: 10 }}
+        {...grid.queryProps}
+      />
 
       <ModalForm
         title={
@@ -192,7 +212,7 @@ const TenantPackagePage: React.FC = () => {
             message.success('套餐已创建，接下来请配置菜单');
           }
           setEditTarget(undefined);
-          grid.refresh();
+          refreshPackages();
           return true;
         }}
       >
@@ -227,9 +247,9 @@ const TenantPackagePage: React.FC = () => {
             : false
         }
       >
-        <div style={{ marginBottom: 8, color: 'rgba(0,0,0,0.45)' }}>
-          勾选的菜单（含其上级目录）会在应用套餐时拷贝给租户；未勾选的整棵分支不下发。
-        </div>
+        <Typography.Paragraph type="secondary">
+          保存仅更新套餐。应用时用所选菜单和上级目录重置租户菜单，保留角色授权。
+        </Typography.Paragraph>
         {!menuReady && !menuLoading && (
           <Alert
             title="加载菜单失败"
@@ -250,9 +270,8 @@ const TenantPackagePage: React.FC = () => {
             disabled={!access.canUpdateTenantPackages}
             showIcon
             treeData={menuTree}
-            checkedKeys={checkedKeys}
+            checkedKeys={checkedLeaves(menuTree, new Set(checkedKeys))}
             onCheck={(keys, info) => {
-              // 保存"全选 + 半选"节点 id：半选的父目录也要入库，应用套餐时才能挂上祖先链
               const all = [
                 ...(keys as React.Key[]),
                 ...((info.halfCheckedKeys ?? []) as React.Key[]),

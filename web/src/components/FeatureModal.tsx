@@ -5,7 +5,8 @@ import {
   ProFormText,
 } from '@ant-design/pro-components';
 import { App, Button, Popconfirm } from 'antd';
-import React, { useState } from 'react';
+import type React from 'react';
+import { useState } from 'react';
 import {
   deleteFeatures,
   type FeatureDto,
@@ -22,10 +23,6 @@ type FeatureModalProps = {
   onClose: () => void;
 };
 
-/**
- * 按开关渲染的判定：值类型名含 Toggle，或当前值本身就是 'true'/'false' 字符串。
- * 后者兜底：provider 未声明 valueType 的纯布尔功能也能正确渲染成 Switch。
- */
 function isToggle(feature: FeatureDto) {
   const typeName = feature.valueType?.name || '';
   return (
@@ -45,10 +42,6 @@ const FeatureModal: React.FC<FeatureModalProps> = ({
   const { message } = App.useApp();
   const [groups, setGroups] = useState<FeatureGroup[]>([]);
 
-  // 恢复默认 = 调 DELETE 清掉该 provider（providerName+providerKey）名下全部已保存功能值，
-  // 后端逐项失效功能值缓存；providerKey 为 undefined（Host 功能）时整体省略参数——
-  // 见 abp/features.ts providerKeyParams 的 null/'' 语义说明。关闭弹窗后由 destroyOnHidden
-  // 销毁表单，下次打开 request 重新拉取即显示默认值。
   const handleReset = async () => {
     await deleteFeatures(providerName, providerKey);
     message.success('已恢复默认');
@@ -76,7 +69,6 @@ const FeatureModal: React.FC<FeatureModalProps> = ({
         return values;
       }}
       onFinish={async (values) => {
-        // 功能值端点只收字符串：Switch 的布尔值序列化回 'true'/'false'，其余 String() 兜底
         const features = Object.entries(values).map(([name, value]) => ({
           name,
           value:

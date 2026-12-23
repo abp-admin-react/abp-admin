@@ -4,9 +4,11 @@ import type { AbpValidationError } from '@/requestErrorConfig';
 export function NicknameAndEmailFields({
   nicknameRequired,
   emailDisabled = false,
+  emailMasked = false,
 }: {
   nicknameRequired: boolean;
   emailDisabled?: boolean;
+  emailMasked?: boolean;
 }) {
   return (
     <>
@@ -27,15 +29,23 @@ export function NicknameAndEmailFields({
       <Form.Item
         name="email"
         label="邮箱"
-        extra="用于登录当前租户。"
+        extra={
+          emailMasked
+            ? '联系方式已脱敏，保存时保留原值。'
+            : '用于登录当前租户。'
+        }
         validateTrigger="onBlur"
-        rules={[
-          { required: true, message: '请输入邮箱' },
-          { type: 'email', message: '邮箱格式不正确' },
-        ]}
+        rules={
+          emailMasked
+            ? []
+            : [
+                { required: true, message: '请输入邮箱' },
+                { type: 'email', message: '邮箱格式不正确' },
+              ]
+        }
       >
         <Input
-          disabled={emailDisabled}
+          disabled={emailDisabled || emailMasked}
           autoComplete="email"
           inputMode="email"
           allowClear
@@ -62,7 +72,6 @@ export function showAccountFieldErrors(
     )
       return false;
     for (const member of error.members) {
-      // 保留未知错误的全局提示，避免表单只显示部分失败原因。
       if (member !== 'nickname' && member !== 'email') return false;
       messages[member].push(error.message);
     }

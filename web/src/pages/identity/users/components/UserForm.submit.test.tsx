@@ -3,6 +3,7 @@ import { App, Form } from 'antd';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createUserByNickname,
+  getEmployeeDepartments,
   getUserDirectRoleNames,
   getUserEffectiveRoleNames,
   type IdentityUserDto,
@@ -12,6 +13,7 @@ import {
 const harness = vi.hoisted(() => ({ form: vi.fn() }));
 vi.mock('@/abp/identity', () => ({
   createUserByNickname: vi.fn(),
+  getEmployeeDepartments: vi.fn(),
   getUserDirectRoleNames: vi.fn(),
   getUserEffectiveRoleNames: vi.fn(),
   updateUser: vi.fn(),
@@ -25,6 +27,12 @@ vi.mock('@ant-design/pro-components', () => ({
   ProFormText: Object.assign(({ label }: any) => <input aria-label={label} />, {
     Password: () => null,
   }),
+  ProFormTreeSelect: ({ label, extra }: { label: string; extra?: string }) => (
+    <>
+      <select aria-label={label} />
+      {extra && <p>{extra}</p>}
+    </>
+  ),
   ProFormSwitch: ({ label }: any) => (
     <input aria-label={label} type="checkbox" />
   ),
@@ -75,7 +83,9 @@ describe('用户表单角色与更多选项', () => {
     expect(getUserDirectRoleNames).not.toHaveBeenCalled();
     expect(screen.getByText('更多选项')).toBeTruthy();
     expect(screen.queryByText('高级安全选项')).toBeNull();
-    expect(screen.queryByLabelText('角色')).toBeNull();
+    expect(screen.queryByLabelText('直接角色')).toBeNull();
+    expect(screen.queryByLabelText('所属部门')).toBeNull();
+    expect(getEmployeeDepartments).not.toHaveBeenCalled();
     expect(updateUser).toHaveBeenCalledWith(
       'u-1',
       expect.objectContaining({
@@ -110,6 +120,7 @@ describe('用户表单角色与更多选项', () => {
           ]}
           record={record}
           canManageRoles
+          canEditSecurity
           onSuccess={vi.fn()}
         />
       </App>,
@@ -122,7 +133,7 @@ describe('用户表单角色与更多选项', () => {
     expect(seeded).toMatchObject({ roleNames: ['direct-role'] });
     expect(getUserDirectRoleNames).toHaveBeenCalledWith('u-1');
     await waitFor(() => {
-      expect(screen.getByText(/不能在此勾选：ou-role/)).toBeTruthy();
+      expect(screen.getByText(/ou-role.*由部门授予/)).toBeTruthy();
     });
     await act(() =>
       form.onFinish({
@@ -154,7 +165,6 @@ describe('用户表单角色与更多选项', () => {
         roleNames: ['direct-role', 'ou-role'],
       }),
     );
-    // ou-role 只来自部门：提交时丢掉，避免一次「看起来改了角色、其实写不进去」。
     expect(updateUser).toHaveBeenLastCalledWith(
       'u-1',
       expect.not.objectContaining({ roleNames: expect.anything() }),
@@ -174,7 +184,6 @@ describe('用户表单角色与更多选项', () => {
       }),
       expect.any(Function),
     );
-    // ProForm 清空多选常为 undefined：必须提交 []，不能静默跳过 roleNames。
     await act(() =>
       form.onFinish({
         nickname: undefined,
@@ -185,6 +194,75 @@ describe('用户表单角色与更多选项', () => {
     expect(updateUser).toHaveBeenLastCalledWith(
       'u-1',
       expect.objectContaining({ roleNames: [] }),
+      expect.any(Function),
+    );
+  });
+
+  it('没有联系方式或安全信息权限时忽略伪造的表单值，空登录名用 ID 占位', async () => {
+    const { UserForm } = await import('./UserForms');
+    render(
+      <App>
+        <UserForm
+          title="编辑员工"
+          roles={[]}
+          record={{ ...record, userName: '', email: 'a***@example.test' }}
+          onSuccess={vi.fn()}
+        />
+      </App>,
+    );
+    const form = harness.form.mock.calls[0][0];
+    await act(() =>
+      form.onFinish({
+        email: 'wrong@example.test',
+        phoneNumber: '13800000001',
+        lockoutEnabled: false,
+        name: '张伟',
+      }),
+    );
+    expect(updateUser).toHaveBeenCalledExactlyOnceWith(
+      'u-1',
+      expect.objectContaining({
+        userName: 'u-1',
+        email: 'a***@example.test',
+        lockoutEnabled: true,
+        name: '张伟',
+      }),
+      expect.any(Function),
+    );
+    expect(vi.mocked(updateUser).mock.calls[0][1]).not.toHaveProperty(
+      'phoneNumber',
+    );
+  });
+
+  it('允许编辑联系方式时保留用户输入，不能改动隐藏的锁定开关', async () => {
+    const { UserForm } = await import('./UserForms');
+    render(
+      <App>
+        <UserForm
+          title="编辑员工"
+          roles={[]}
+          canViewContact
+          record={record}
+          onSuccess={vi.fn()}
+        />
+      </App>,
+    );
+    const form = harness.form.mock.calls[0][0];
+    await act(() =>
+      form.onFinish({
+        email: 'new@example.test',
+        phoneNumber: '13800000001',
+        lockoutEnabled: false,
+      }),
+    );
+    expect(updateUser).toHaveBeenCalledExactlyOnceWith(
+      'u-1',
+      expect.objectContaining({
+        userName: 'alice',
+        email: 'new@example.test',
+        phoneNumber: '13800000001',
+        lockoutEnabled: true,
+      }),
       expect.any(Function),
     );
   });
@@ -252,6 +330,124 @@ describe('用户表单角色与更多选项', () => {
     );
     expect(vi.mocked(createUserByNickname).mock.calls[0][0]).not.toHaveProperty(
       'roleNames',
+    );
+  });
+
+  it('调岗回传原部门与新部门，不把新部门角色存成直授，原有直授保留', async () => {
+    vi.mocked(getEmployeeDepartments).mockResolvedValue([
+      {
+        id: 'ou-1',
+        parentId: null,
+        code: '01',
+        displayName: '运营',
+        roleNames: ['客服'],
+        isMember: true,
+      },
+      {
+        id: 'ou-2',
+        parentId: null,
+        code: '02',
+        displayName: '研发',
+        roleNames: ['质检', '查账'],
+        isMember: false,
+      },
+    ]);
+    vi.mocked(getUserDirectRoleNames).mockResolvedValue({ items: ['查账'] });
+    const { UserForm } = await import('./UserForms');
+    render(
+      <App>
+        <UserForm
+          title="编辑员工"
+          canManageDepartments
+          canManageRoles
+          roles={[]}
+          record={record}
+          onSuccess={vi.fn()}
+        />
+      </App>,
+    );
+    const latest = () => harness.form.mock.lastCall?.[0];
+    let initial:
+      | { organizationUnitIds: string[]; roleNames: string[] }
+      | undefined;
+    await act(async () => {
+      initial = await latest().request();
+    });
+    expect(initial).toMatchObject({
+      organizationUnitIds: ['ou-1'],
+      roleNames: ['查账'],
+    });
+    expect(getEmployeeDepartments).toHaveBeenCalledExactlyOnceWith(record.id);
+    expect(getUserEffectiveRoleNames).not.toHaveBeenCalled();
+    const change = {
+      organizationUnitIds: ['ou-2'],
+      roleNames: ['查账', '质检', '客服', '直接补充'],
+    };
+    expect(screen.getByText(/运营授予「客服」/)).toBeInTheDocument();
+    act(() => latest().onValuesChange(change, change));
+    expect(screen.getByText(/研发授予「质检、查账」/)).toBeInTheDocument();
+    expect(screen.queryByText(/运营授予/)).toBeNull();
+    await act(() => latest().onFinish({ ...change, email: record.email }));
+    expect(updateUser).toHaveBeenCalledExactlyOnceWith(
+      record.id,
+      expect.objectContaining({
+        roleNames: ['查账', '直接补充'],
+        organizationUnitIds: ['ou-2'],
+        expectedOrganizationUnitIds: ['ou-1'],
+        concurrencyStamp: record.concurrencyStamp,
+      }),
+      expect.any(Function),
+    );
+  });
+
+  it('新建时只传已选部门和补充的直接角色', async () => {
+    vi.mocked(getEmployeeDepartments).mockResolvedValue([
+      {
+        id: 'ou-1',
+        parentId: null,
+        code: '01',
+        displayName: '运营',
+        roleNames: ['客服'],
+        isMember: false,
+      },
+    ]);
+    const { UserForm } = await import('./UserForms');
+    render(
+      <App>
+        <UserForm
+          title="新建员工"
+          canManageDepartments
+          canManageRoles
+          roles={[]}
+          onSuccess={vi.fn()}
+        />
+      </App>,
+    );
+    const latest = () => harness.form.mock.lastCall?.[0];
+    await act(async () => {
+      await latest().request();
+    });
+    const change = {
+      organizationUnitIds: ['ou-1'],
+      roleNames: ['客服', '只读'],
+    };
+    expect(screen.queryByText(/运营授予/)).toBeNull();
+    act(() => latest().onValuesChange(change, change));
+    expect(screen.getByText(/运营授予「客服」/)).toBeInTheDocument();
+    await act(() =>
+      latest().onFinish({
+        ...change,
+        nickname: '小周',
+        email: 'test@example.test',
+        password: 'Dummy.1',
+      }),
+    );
+    expect(createUserByNickname).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        roleNames: ['只读'],
+        organizationUnitIds: ['ou-1'],
+      }),
+      expect.any(Function),
     );
   });
 });

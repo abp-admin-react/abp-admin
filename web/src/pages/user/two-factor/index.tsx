@@ -1,7 +1,8 @@
 import { Helmet, history, useModel } from '@umijs/max';
 import { App, Button, Card, Input, Space, Typography } from 'antd';
 import { createStyles } from 'antd-style';
-import React, { useEffect, useState } from 'react';
+import type React from 'react';
+import { useEffect, useState } from 'react';
 import {
   getTwoFactorStatus,
   sendTwoFactorCode,
@@ -22,7 +23,6 @@ const useStyles = createStyles(() => ({
   },
 }));
 
-/** 面向已登录用户的 SPA 验码页。OIDC 登录时的双因素验证由后端账户页处理。 */
 const TwoFactorVerification: React.FC = () => {
   const { styles } = useStyles();
   const { message } = App.useApp();
@@ -79,15 +79,12 @@ const TwoFactorVerification: React.FC = () => {
 
     setSending(true);
     try {
-      // 收件人由服务端取当前登录用户，入参只传通道
       await sendTwoFactorCode({ provider });
       message.success(
         `验证码已发送到您的${provider === 'Email' ? '邮箱' : '手机'}`,
       );
       setCountdown(60);
-    } catch {
-      // 错误由全局 errorHandler 统一提示
-    } finally {
+    } catch {} finally {
       setSending(false);
     }
   };
@@ -104,9 +101,7 @@ const TwoFactorVerification: React.FC = () => {
       message.success('验证成功');
 
       history.replace(DEFAULT_LANDING_PATH);
-    } catch {
-      // 错误由全局 errorHandler 统一提示
-    } finally {
+    } catch {} finally {
       setLoading(false);
     }
   };

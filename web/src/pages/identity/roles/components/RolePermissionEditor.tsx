@@ -1,7 +1,8 @@
 import { history, useIntl } from '@umijs/max';
 import { Alert, App, Button, Empty, Modal, Space, Spin, Tag } from 'antd';
 import { createStyles } from 'antd-style';
-import React, {
+import type React from 'react';
+import {
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -15,6 +16,7 @@ import {
   type PermissionGroup,
   type PermissionRequestContext,
   type RolePermissionListResult,
+  type RolePermissionMenu,
   updateRolePermissions,
 } from '@/abp/permissions';
 import { getTenantId } from '@/abp/tenant';
@@ -23,15 +25,19 @@ import {
   RequestSessionContextChangedError,
 } from '@/requestErrorConfig';
 import RolePermissionEditorBody from './RolePermissionEditorBody';
+import { affectedMenus } from './rolePermissionIndex';
 import { buildPermissionNavigation } from './rolePermissionNavigation';
+import { adminRoleLabel, isBuiltInAdmin } from './rolePresentation';
 
 type Props = {
   role: IdentityRoleDto;
   userId: string;
   tenantId?: string;
   tenantName?: string;
+  initialMenuId?: string;
+  initialMenuPath?: string;
+  initialPermissionName?: string;
   chainEnabled?: boolean;
-  pinSidebarMenus?: boolean;
   permissionGuidance?: {
     Notice: React.ComponentType<{
       permissions: ReadonlyMap<string, PermissionGrantInfo>;
@@ -42,7 +48,7 @@ type Props = {
     description: (name: string) => string | undefined;
   };
   onClose: () => void;
-  onSaved: () => void;
+  onRefreshSession: () => void;
   onStaleRole?: () => void;
 };
 
@@ -52,11 +58,11 @@ type Phase =
   | 'ready'
   | 'saving'
   | 'submitted'
+  | 'conflict'
   | 'unknown'
   | 'stale';
 type GrantChange = { name: string; isGranted: boolean };
 
-// 弹层固定 85dvh：勾选、展开、换组只在内部滚动。antd 6 语义槽是 container，不是 content。
 const useStyles = createStyles(({ css }) => ({
   container: css`
     display: flex;
@@ -71,6 +77,17 @@ const useStyles = createStyles(({ css }) => ({
     flex: 1 1 auto;
     min-block-size: 0;
     overflow: clip;
+  `,
+  footer: css`
+    display: flex;
+    align-items: center;
+    gap: 4px 12px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    & > [role=status] {
+      margin-inline-end: auto;
+      font-size: 13px;
+    }
   `,
   shell: css`
     display: flex;
@@ -97,6 +114,7 @@ function rebase(
 ) {
   const permissions = indexPermissions(groups);
   const pending = new Map<string, boolean>();
+  const expected: GrantChange[] = [];
   const unavailable: string[] = [];
   for (const [name, grant] of desired) {
     const item = permissions.get(name);
@@ -107,9 +125,10 @@ function rebase(
       );
     } else {
       pending.set(name, grant);
+      expected.push({ name, isGranted: item.isGranted });
     }
   }
-  return { pending, unavailable };
+  return { pending, unavailable, expected };
 }
 
 function responseOf(error: unknown) {
@@ -120,17 +139,18 @@ function responseOf(error: unknown) {
   )?.response;
 }
 
-// 角色、租户或账号变化后由列表重新挂载，草稿只属于打开时的目标。
 const RolePermissionEditor: React.FC<Props> = ({
   role,
   userId,
   tenantId,
   tenantName,
+  initialMenuId,
+  initialMenuPath,
+  initialPermissionName,
   chainEnabled,
-  pinSidebarMenus = true,
   permissionGuidance,
   onClose,
-  onSaved,
+  onRefreshSession,
   onStaleRole,
 }) => {
   const { styles } = useStyles();
@@ -166,13 +186,13 @@ const RolePermissionEditor: React.FC<Props> = ({
         permissionList?.menuTree,
         (id, defaultMessage) => intl.formatMessage({ id, defaultMessage }),
         chainEnabled,
-        pinSidebarMenus,
         usages,
       ),
-    [permissionList, intl, chainEnabled, pinSidebarMenus, usages],
+    [permissionList, intl, chainEnabled, usages],
   );
   const busy = phase === 'saving';
-  const awaitingVerification = phase === 'submitted' || phase === 'unknown';
+  const awaitingVerification =
+    phase === 'submitted' || phase === 'unknown' || phase === 'conflict';
 
   useLayoutEffect(() => {
     alive.current = true;
@@ -192,6 +212,30 @@ const RolePermissionEditor: React.FC<Props> = ({
     readCurrentGroups()
       .then((result) => {
         if (cancelled || !result) return;
+        if (
+          initialMenuId &&
+          (initialPermissionName || (initialMenuPath && result.menuTree))
+        ) {
+          const matches = (item: RolePermissionMenu): boolean =>
+            item.id === initialMenuId
+              ? (!initialMenuPath || item.path === initialMenuPath) &&
+                (!initialPermissionName ||
+                  item.permissionNames.includes(initialPermissionName))
+              : item.children.some(matches);
+          if (
+            !result.menuTree?.some(matches) ||
+            (initialPermissionName &&
+              !indexPermissions(result.groups).has(initialPermissionName))
+          ) {
+            setPhase('stale');
+            setNotice(
+              initialPermissionName
+                ? '所选按钮已变更或不可用，请关闭后从菜单管理重新选择。'
+                : '菜单指向已变化，请关闭后从菜单管理重新选择。',
+            );
+            return;
+          }
+        }
         setPermissionList(result);
         setPhase('ready');
       })
@@ -201,9 +245,32 @@ const RolePermissionEditor: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [role.id, role.name, loadAttempt, tenantId, requestContext]);
+  }, [
+    role.id,
+    role.name,
+    loadAttempt,
+    tenantId,
+    requestContext,
+    initialMenuId,
+    initialMenuPath,
+    initialPermissionName,
+  ]);
 
   const hasChanges = changes.size > 0;
+  const readOnly = isBuiltInAdmin(role.name);
+  const notGranted = readOnly
+    ? Array.from(permissions.values()).filter(
+        (permission) => !permission.isGranted,
+      )
+    : [];
+  const adding = [...changes.values()].filter(Boolean).length;
+  const removing = changes.size - adding;
+  const summary = [
+    adding && `新增 ${adding} 项`,
+    removing && `撤销 ${removing} 项`,
+  ]
+    .filter(Boolean)
+    .join('，');
 
   useEffect(() => {
     if (!hasChanges) return;
@@ -240,7 +307,7 @@ const RolePermissionEditor: React.FC<Props> = ({
   }, [hasChanges, busy, awaitingVerification, onClose, modal]);
 
   function edit(updates: GrantChange[]) {
-    if (phase !== 'ready') return;
+    if (readOnly || phase !== 'ready') return;
     setChanges((previous) => {
       const next = new Map(previous);
       for (const { name, isGranted } of updates) {
@@ -306,19 +373,56 @@ const RolePermissionEditor: React.FC<Props> = ({
     onClose();
   }
 
+  function checkDraftTarget(
+    fresh: RolePermissionListResult,
+    pending: ReadonlyMap<string, boolean>,
+    rechecking = false,
+  ) {
+    if (
+      fresh.permissionUsages?.some(
+        ({ name, individualOnly }) =>
+          individualOnly &&
+          pending.has(name) &&
+          !usages?.get(name)?.individualOnly,
+      )
+    ) {
+      stale('部分操作现需单独勾选，请关闭后重新确认授权。');
+      return false;
+    }
+    if (
+      fresh.isDefault !== undefined &&
+      (permissionList?.isDefault ?? role.isDefault) !== fresh.isDefault
+    ) {
+      stale('旧版默认角色标记已变化，请关闭后重新选择角色。');
+      return false;
+    }
+    if (
+      affectedMenus(permissionList?.menuTree, pending) !==
+      affectedMenus(fresh.menuTree, pending)
+    ) {
+      stale(
+        rechecking
+          ? '核对时发现菜单配置已变化，请关闭后重新选择角色。'
+          : '保存失败，菜单配置已变化，请刷新页面后重试。',
+      );
+      return false;
+    }
+    return true;
+  }
+
   async function verify(
     desired: ReadonlyMap<string, boolean>,
     acknowledged: boolean,
   ) {
-    // 成功回执已触发会话刷新；响应丢失时，只在重新读到服务端状态后刷新，核对本身不重发 PUT。
     setPhase('saving');
     try {
       const fresh = await readCurrentGroups();
       if (!fresh) return;
       const { pending, unavailable } = rebase(fresh.groups, desired);
+      if (!acknowledged) onRefreshSession();
+      if (pending.size && !checkDraftTarget(fresh, pending, true)) return;
       setPermissionList(fresh);
       setChanges(pending);
-      if (!acknowledged) onSaved();
       if (!pending.size && !unavailable.length) {
         finish();
         return;
@@ -348,15 +452,24 @@ const RolePermissionEditor: React.FC<Props> = ({
   }
 
   async function save() {
-    if (phase !== 'ready' || !changes.size) return;
+    if (readOnly || phase !== 'ready' || !changes.size) return;
     setPhase('saving');
     setNotice('');
     let desired: Map<string, boolean>;
+    let expected: GrantChange[];
+    let expectedIsDefault: boolean | undefined;
     try {
       const fresh = await readCurrentGroups();
       if (!fresh) return;
-      const { pending, unavailable } = rebase(fresh.groups, changes);
+      const {
+        pending,
+        unavailable,
+        expected: before,
+      } = rebase(fresh.groups, changes);
+      expectedIsDefault = fresh.isDefault;
+      if (!checkDraftTarget(fresh, pending)) return;
       desired = pending;
+      expected = before;
       setPermissionList(fresh);
       setChanges(pending);
       if (unavailable.length) {
@@ -367,7 +480,7 @@ const RolePermissionEditor: React.FC<Props> = ({
         return;
       }
       if (!desired.size) {
-        onSaved();
+        onRefreshSession();
         finish();
         return;
       }
@@ -383,21 +496,27 @@ const RolePermissionEditor: React.FC<Props> = ({
         role,
         Array.from(desired, ([name, isGranted]) => ({ name, isGranted })),
         requestContext,
+        expected,
+        expectedIsDefault,
       );
     } catch (error) {
       if (handleTargetError(error)) return;
       const status = responseOf(error)?.status;
-      if (status && status >= 400 && status < 500 && status !== 408) {
+      if (status === 409) {
+        setPhase('conflict');
+        setNotice('授权状态已变化，本次未保存。草稿已保留，请重新核对。');
+      } else if (status && status >= 400 && status < 500 && status !== 408) {
         setPhase('ready');
         setNotice('服务端拒绝了本次提交，草稿已保留。请核对角色与权限后重试。');
       } else {
         setPhase('unknown');
         setNotice('提交结果待核实。请先重新核对，再决定是否保存。');
+        onRefreshSession();
       }
       return;
     }
     if (!checkContext()) return;
-    onSaved();
+    onRefreshSession();
     await verify(desired, true);
   }
 
@@ -420,14 +539,20 @@ const RolePermissionEditor: React.FC<Props> = ({
     <Modal
       open
       centered
-      width="min(1120px, 100%)"
+      width="min(940px, 100%)"
       style={{ maxWidth: '100%', marginInline: 'auto' }}
       classNames={{ container: styles.container, body: styles.body }}
       title={
         <Space wrap>
-          <span>功能权限 · {role.name}</span>
-          <Tag>{tenantName || tenantId || '宿主'}</Tag>
-          {role.isDefault && <Tag>默认角色</Tag>}
+          <span>
+            菜单权限 ·{' '}
+            <span>{readOnly ? adminRoleLabel(tenantId) : role.name}</span>
+          </span>
+          {readOnly && <Tag color="blue">只读</Tag>}
+          <Tag>{tenantName || tenantId || '平台'}</Tag>
+          {(permissionList?.isDefault ?? role.isDefault) && (
+            <Tag color="warning">旧版默认角色</Tag>
+          )}
         </Space>
       }
       onCancel={close}
@@ -435,32 +560,70 @@ const RolePermissionEditor: React.FC<Props> = ({
       mask={{ closable: !busy }}
       keyboard={!busy}
       footer={
-        <Space>
-          <Button onClick={close} disabled={busy}>
-            关闭
-          </Button>
-          {awaitingVerification ? (
-            <Button
-              type="primary"
-              onClick={() => void verify(changes, phase === 'submitted')}
-            >
-              重新核对
-            </Button>
-          ) : (
-            <Button
-              type="primary"
-              onClick={save}
-              loading={busy}
-              disabled={phase !== 'ready' || !changes.size}
-            >
-              保存变更
-            </Button>
+        <div className={styles.footer}>
+          {hasChanges && (
+            <span role="status">
+              {phase !== 'ready' && '本次改动 · '}
+              {summary}
+            </span>
           )}
-        </Space>
+          <Space>
+            <Button onClick={close} disabled={busy}>
+              关闭
+            </Button>
+            {!readOnly &&
+              (awaitingVerification ? (
+                <Button
+                  type="primary"
+                  onClick={() => void verify(changes, phase === 'submitted')}
+                >
+                  重新核对
+                </Button>
+              ) : (
+                <Button
+                  type="primary"
+                  onClick={save}
+                  loading={busy}
+                  disabled={phase !== 'ready' || !changes.size}
+                >
+                  保存变更
+                </Button>
+              ))}
+          </Space>
+        </div>
       }
     >
       <div className={styles.shell}>
-        {notice && <Alert type="warning" showIcon title={notice} />}
+        {readOnly && (
+          <Alert
+            type="info"
+            showIcon
+            title={
+              <details>
+                <summary style={{ cursor: 'pointer' }}>
+                  内置管理员的权限由系统维护，仅供查看。自批等敏感操作需单独授权。
+                </summary>
+                初始化时自动补齐{tenantId ? '当前租户' : '宿主端'}
+                的全部常规权限。业务审批规则仍然生效。
+                {notGranted.length > 0 && (
+                  <div style={{ maxHeight: 84, overflowY: 'auto' }}>
+                    未授权（{notGranted.length}）{' '}
+                    {notGranted
+                      .map(({ displayName, name }) => displayName || name)
+                      .join('、')}
+                  </div>
+                )}
+              </details>
+            }
+          />
+        )}
+        {notice && (
+          <Alert
+            type={phase === 'stale' ? 'error' : 'warning'}
+            showIcon
+            title={notice}
+          />
+        )}
         {phase === 'loading' ? (
           <Spin description="加载角色权限">
             <div style={{ minBlockSize: 200 }} />
@@ -478,17 +641,18 @@ const RolePermissionEditor: React.FC<Props> = ({
           />
         ) : permissions.size && permissionList ? (
           <RolePermissionEditorBody
+            initialMenuId={initialMenuId}
+            initialPermissionName={initialPermissionName}
             groups={permissionList.groups}
-            navigation={
-              permissionList.menuTree || usages ? navigation : undefined
-            }
+            navigation={navigation}
             usages={usages}
             fallbackDescription={permissionGuidance?.description}
             changes={changes}
+            readOnly={readOnly}
             disabled={phase !== 'ready'}
             onChange={edit}
           >
-            {permissionGuidance && (
+            {!readOnly && permissionGuidance && (
               <permissionGuidance.Notice
                 permissions={permissions}
                 changes={changes}

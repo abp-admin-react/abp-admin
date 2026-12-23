@@ -1,6 +1,5 @@
 import { request } from '@umijs/max';
 
-/** 由已装配模块贡献的稳定标识，也包括下游扩展。 */
 export type ModuleId = string;
 
 export type ModuleAvailability = {

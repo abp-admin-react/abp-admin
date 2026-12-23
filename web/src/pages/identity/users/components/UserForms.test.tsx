@@ -2,15 +2,6 @@ import type { ProFormInstance } from '@ant-design/pro-components';
 import { describe, expect, it, vi } from 'vitest';
 import { fillRandomPassword, generateRandomPassword } from './UserForms';
 
-/**
- * 随机密码生成的回归锚：重置密码弹窗的「随机密码」按钮依赖它产出可直接提交的口令——
- * 弱口令会通过 UI 直达后端（本仓库默认密码策略只校验长度，复杂度由生成端保证），
- * 或在生产调回强策略后必被拒。fillRandomPassword 锚定按钮→表单的接线（字段名 + formRef）。
- *
- * 字符集断言与 UserForms.tsx 的 PASSWORD_CHARSETS 是刻意的双处维护：ABP 官方（10.7.0）
- * 没有可对齐的前端密码生成器实现，复杂度契约只存在于本仓库前端，断言必须独立复述而非
- * 从被测常量派生——派生版与被测物同源即恒真，改坏字符集时不会红。
- */
 describe('generateRandomPassword', () => {
   const SAMPLES = 50;
 

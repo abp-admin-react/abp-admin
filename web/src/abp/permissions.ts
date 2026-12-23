@@ -1,10 +1,3 @@
-/**
- * 权限授予读写（ABP Permission Management）。
- *
- * - 角色通过稳定 ID 和打开时的名称读写；服务端在锁定角色后核对名称。
- * - 用户和客户端通过 ABP 的 providerName + providerKey 读写。
- * - 菜单/按钮是否可见另见 access.ts 的 grantedPolicies，不走本文件。
- */
 import { request } from '@umijs/max';
 import type { IdentityRoleDto } from './identity';
 
@@ -18,6 +11,7 @@ export type PermissionGrantInfo = {
   parentName?: string;
   isGranted: boolean;
   isEditable?: boolean;
+  grantedProviders?: { providerName: string; providerKey: string }[];
 };
 
 export type PermissionGroup = {
@@ -31,6 +25,12 @@ export type PermissionListResult = {
   groups: PermissionGroup[];
 };
 
+export type RoleMenuVisibility = {
+  requiredPermissionName: string | null;
+  anyPermissionNames: string[];
+  hasOtherConditions: boolean;
+};
+
 export type RolePermissionMenu = {
   id: string;
   title: string;
@@ -39,7 +39,9 @@ export type RolePermissionMenu = {
   name: string | null;
   path: string | null;
   icon: string | null;
+  visibility?: RoleMenuVisibility;
   permissionNames: string[];
+  primaryPermissionNames?: string[];
   children: RolePermissionMenu[];
 };
 
@@ -51,7 +53,7 @@ export type RolePermissionUsage = {
 };
 
 export type RolePermissionListResult = PermissionListResult & {
-  /** Optional while an older host is still serving the legacy group layout. */
+  isDefault?: boolean;
   menuTree?: RolePermissionMenu[];
   permissionUsages?: RolePermissionUsage[];
 };
@@ -61,7 +63,7 @@ export type PermissionRequestContext = {
   userId: string;
 };
 
-function roleRequestOptions(context: PermissionRequestContext) {
+function permissionRequestOptions(context: PermissionRequestContext) {
   return {
     expectedTenantId: context.tenantId ?? null,
     expectedUserId: context.userId,
@@ -78,7 +80,7 @@ export function getRolePermissions(
 ) {
   return request<RolePermissionListResult>(rolePermissionsPath(role), {
     method: 'GET',
-    ...roleRequestOptions(context),
+    ...permissionRequestOptions(context),
     params: { ExpectedRoleName: role.name },
   });
 }
@@ -87,22 +89,31 @@ export function updateRolePermissions(
   role: RoleTarget,
   permissions: PermissionChange[],
   context: PermissionRequestContext,
+  expectedPermissions?: PermissionChange[],
+  expectedIsDefault?: boolean,
 ) {
   return request<void>(rolePermissionsPath(role), {
     method: 'PUT',
-    ...roleRequestOptions(context),
-    data: { expectedRoleName: role.name, permissions },
+    ...permissionRequestOptions(context),
+    data: {
+      expectedRoleName: role.name,
+      permissions,
+      expectedPermissions,
+      expectedIsDefault,
+    },
   });
 }
 
 export async function getPermissions(
   providerName: PermissionProvider,
   providerKey: string,
+  context: PermissionRequestContext,
 ) {
   return request<PermissionListResult>(
     '/api/permission-management/permissions',
     {
       method: 'GET',
+      ...permissionRequestOptions(context),
       params: { providerName, providerKey },
     },
   );
@@ -112,9 +123,21 @@ export async function updatePermissions(
   providerName: PermissionProvider,
   providerKey: string,
   permissions: PermissionChange[],
+  context: PermissionRequestContext,
 ) {
+  if (providerName === 'U') {
+    return request(
+      `/api/identity/users/${encodeURIComponent(providerKey)}/direct-permissions`,
+      {
+        method: 'PUT',
+        ...permissionRequestOptions(context),
+        data: { permissions },
+      },
+    );
+  }
   return request('/api/permission-management/permissions', {
     method: 'PUT',
+    ...permissionRequestOptions(context),
     params: { providerName, providerKey },
     data: { permissions },
   });

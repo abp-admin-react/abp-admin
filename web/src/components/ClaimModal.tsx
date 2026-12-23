@@ -5,7 +5,8 @@ import {
   ProFormText,
 } from '@ant-design/pro-components';
 import { App } from 'antd';
-import React, { useState } from 'react';
+import type React from 'react';
+import { useState } from 'react';
 import {
   type ClaimValueDto,
   getAllClaimTypes,
@@ -54,14 +55,14 @@ const ClaimModal: React.FC<{
         } else if (roleId) {
           await updateRoleClaims(roleId, claims);
         }
-        message.success('声明已保存');
+        message.success('身份属性已保存');
         onClose();
         return true;
       }}
     >
       <ProFormList
         name="claims"
-        creatorButtonProps={{ creatorButtonText: '添加声明' }}
+        creatorButtonProps={{ creatorButtonText: '添加身份属性' }}
         copyIconProps={false}
         deleteIconProps={{ tooltipText: '删除' }}
       >
@@ -70,7 +71,7 @@ const ClaimModal: React.FC<{
           label="类型"
           width="sm"
           options={claimTypeOptions}
-          rules={[{ required: true, message: '请选择声明类型' }]}
+          rules={[{ required: true, message: '请选择身份属性类型' }]}
         />
         <ProFormText name="claimValue" label="值" width="md" />
       </ProFormList>

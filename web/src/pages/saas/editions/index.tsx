@@ -4,16 +4,10 @@ import {
   type ProColumns,
   ProFormSelect,
   ProFormText,
+  ProTable,
 } from '@ant-design/pro-components';
 import { useAccess } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
-import {
-  Alert,
-  App,
-  Button,
-  Button as GridButton,
-  Space as GridControls,
-} from 'antd';
+import { Alert, App, Button } from 'antd';
 import React, { useState } from 'react';
 import {
   createEdition,
@@ -24,10 +18,8 @@ import {
   updateEdition,
 } from '@/abp/proModules';
 import FeatureModal from '@/components/FeatureModal';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import RowActions from '@/components/table/RowActions';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
 
 type EditionItem = { id: string; displayName: string };
 
@@ -35,24 +27,89 @@ const EditionsPage: React.FC = () => {
   const { message } = App.useApp();
   const access = useAccess();
   const [featureTarget, setFeatureTarget] = useState<EditionItem>();
+  React.useEffect(() => {
+    if (!access.canManageEditionFeatures) setFeatureTarget(undefined);
+  }, [access.canManageEditionFeatures]);
 
   const columns: ProColumns<EditionItem>[] = [
-    { title: '名称', dataIndex: 'displayName' },
+    { sorter: true, title: '名称', dataIndex: 'displayName', search: false },
     {
+      fixed: 'right' as const,
       title: '操作',
       valueType: 'option',
-      render: (_, record) => [
-        access.canUpdateEditions ? (
+      width: 174,
+      render: (_, record) => (
+        <RowActions name={record.displayName ?? ''}>
+          {[
+            access.canManageEditionFeatures ? (
+              <Button
+                type="link"
+                size="small"
+                key="features"
+                onClick={() => setFeatureTarget(record)}
+              >
+                功能配置
+              </Button>
+            ) : null,
+            access.canUpdateEditions ? (
+              <ModalForm
+                key="edit"
+                title="编辑版本"
+                trigger={
+                  <Button type="link" size="small">
+                    编辑
+                  </Button>
+                }
+                initialValues={record}
+                onFinish={async (values) => {
+                  await updateEdition(record.id, {
+                    displayName: values.displayName,
+                  });
+                  message.success('已更新');
+                  grid.refresh();
+                  return true;
+                }}
+              >
+                <ProFormText
+                  name="displayName"
+                  label="名称"
+                  rules={[{ required: true }]}
+                />
+              </ModalForm>
+            ) : null,
+            access.canDeleteEditions ? (
+              <DeleteEditionForm
+                key="delete"
+                record={record}
+                onSuccess={() => grid.refresh()}
+              />
+            ) : null,
+          ]}
+        </RowActions>
+      ),
+    },
+  ];
+
+  const grid = useProQuery<EditionItem>(queryEditions, {
+    name: '版本',
+    remember: true,
+    columns,
+  });
+
+  return (
+    <PageContainer
+      title="租户功能版本"
+      content="版本定义一组租户共用的功能。仅为某个租户调整时，请在租户详情中设置。"
+    >
+      <div className="admin-table-toolbar">
+        {grid.searchBox}
+        {access.canCreateEditions && (
           <ModalForm
-            key="edit"
-            title="编辑版本"
-            trigger={<a>编辑</a>}
-            initialValues={record}
+            title="新建版本"
+            trigger={<Button type="primary">新建</Button>}
             onFinish={async (values) => {
-              await updateEdition(record.id, {
-                displayName: values.displayName,
-              });
-              message.success('已更新');
+              await createEdition({ displayName: values.displayName });
+              message.success('已创建');
               grid.refresh();
               return true;
             }}
@@ -63,74 +120,30 @@ const EditionsPage: React.FC = () => {
               rules={[{ required: true }]}
             />
           </ModalForm>
-        ) : null,
-        access.canManageEditionFeatures ? (
-          <a key="features" onClick={() => setFeatureTarget(record)}>
-            功能
-          </a>
-        ) : null,
-        access.canDeleteEditions ? (
-          <DeleteEditionForm
-            key="delete"
-            record={record}
-            onSuccess={() => grid.refresh()}
-          />
-        ) : null,
-      ],
-    },
-  ];
-
-  const grid = useSearchableRemoteGrid<EditionItem>({
-    columnDefs: toGridColumns<EditionItem>(columns, { pro: true, kinds: {} }),
-    ariaLabel: '版本',
-    getRowId: ({ data }) => String(data.id),
-    pageSize: 10,
-    query: queryEditions,
-  });
-
-  return (
-    <PageContainer title="租户功能版本">
-      <GridControls wrap style={{ marginBottom: 8 }}>
-        {grid.searchBox}
-        {grid.hasFilters && (
-          <GridButton onClick={grid.clearFilters}>清空筛选</GridButton>
-        )}{' '}
-        {access.canCreateEditions
-          ? [
-              <ModalForm
-                key="create"
-                title="新建版本"
-                trigger={<Button type="primary">新建</Button>}
-                onFinish={async (values) => {
-                  await createEdition({ displayName: values.displayName });
-                  message.success('已创建');
-                  grid.refresh();
-                  return true;
-                }}
-              >
-                <ProFormText
-                  name="displayName"
-                  label="名称"
-                  rules={[{ required: true }]}
-                />
-              </ModalForm>,
-            ]
-          : undefined}
-      </GridControls>
-      <AgGridReact<EditionItem> {...grid.gridProps} />
+        )}
+      </div>
+      <ProTable<EditionItem>
+        {...listDefaults}
+        aria-label="版本"
+        rowKey="id"
+        columns={columns}
+        pagination={{ ...listDefaults.pagination, defaultPageSize: 10 }}
+        {...grid.queryProps}
+      />
 
       <FeatureModal
-        open={!!featureTarget}
+        open={!!featureTarget && access.canManageEditionFeatures}
         title={`功能 - ${featureTarget?.displayName || ''}`}
         providerName="E"
-        providerKey={featureTarget?.id}
+        providerKey={
+          access.canManageEditionFeatures ? featureTarget?.id : undefined
+        }
         onClose={() => setFeatureTarget(undefined)}
       />
     </PageContainer>
   );
 };
 
-/** T2.8 SaaS Pro 缺口第 5 项：删除版本时迁移租户 */
 const DeleteEditionForm: React.FC<{
   record: EditionItem;
   onSuccess: () => void;
@@ -143,7 +156,11 @@ const DeleteEditionForm: React.FC<{
   return (
     <ModalForm
       title={`删除版本 - ${record.displayName}`}
-      trigger={<a>删除</a>}
+      trigger={
+        <Button type="link" size="small" danger>
+          删除
+        </Button>
+      }
       open={open}
       onOpenChange={(next) => {
         setOpen(next);

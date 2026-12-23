@@ -7,8 +7,9 @@ import {
   ProFormSwitch,
   ProFormText,
 } from '@ant-design/pro-components';
-import { App } from 'antd';
-import React, { useRef, useState } from 'react';
+import { App, Button } from 'antd';
+import type React from 'react';
+import { useRef, useState } from 'react';
 import {
   checkTenantConnectionString,
   getAvailableTenantDatabases,
@@ -23,14 +24,6 @@ type ConnectionStringDrawerProps = {
   tenantName?: string;
 };
 
-/**
- * T2.8 SaaS Pro 缺口第 4 项：租户连接字符串管理。
- * 使用共享数据库开关 / 默认连接串 / 模块特定连接串动态列表 / 每行测试连接。
- * 值语义：留空 = 保持原值（服务端把空/纯掩码都解释为保持原值）。
- * 掩码不回显进输入框：已保存时显示空值 + placeholder 提示——
- * 若回显 "********"，用户在其后追加输入会提交出「掩码+新值」的非法值
- * （服务端已加守卫拒绝，但 UI 层就不该制造这种输入）。
- */
 const ConnectionStringDrawer: React.FC<ConnectionStringDrawerProps> = ({
   tenantId,
   tenantName,
@@ -39,13 +32,9 @@ const ConnectionStringDrawer: React.FC<ConnectionStringDrawerProps> = ({
   const formRef = useRef<ProFormInstance>(undefined);
   const [databases, setDatabases] = useState<string[]>([]);
 
-  // 掩码 → 空值：空值提交时服务端解释为「保持原值」
   const maskToEmpty = (value?: string | null) =>
     value === MASK ? '' : (value ?? '');
 
-  // 测试连接只做连通性探测（服务端开一次连接立即关闭，不写库），不入库。
-  // 掩码分支现为纯防御：掩码已不回显进输入框（见 request/maskToEmpty），
-  // 此处拦截的是用户手工敲入 '********' 的场景——掩码不是可连接的串，直接提示。
   const testConnection = async (value?: string) => {
     const trimmed = (value || '').trim();
     if (!trimmed || trimmed === MASK) {
@@ -68,7 +57,11 @@ const ConnectionStringDrawer: React.FC<ConnectionStringDrawerProps> = ({
   return (
     <DrawerForm
       title={`连接字符串 - ${tenantName || ''}`}
-      trigger={<a>连接字符串</a>}
+      trigger={
+        <Button type="link" size="small">
+          连接字符串
+        </Button>
+      }
       formRef={formRef}
       drawerProps={{ destroyOnHidden: true, size: 640 }}
       request={async () => {
@@ -98,7 +91,6 @@ const ConnectionStringDrawer: React.FC<ConnectionStringDrawerProps> = ({
           });
         } else {
           const items: { name: string; value?: string }[] = [
-            // Default 始终提交：留空或掩码由服务端解释为「保持原值」
             { name: 'Default', value: (values.defaultValue || '').trim() },
           ];
           for (const item of values.items ?? []) {

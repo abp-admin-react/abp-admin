@@ -1,6 +1,7 @@
-import { AgGridReact } from 'ag-grid-react';
+import { type ProColumns, ProTable } from '@ant-design/pro-components';
 import { App, Button, Form, Input, Modal, Space, Typography } from 'antd';
-import React, { useState } from 'react';
+import type React from 'react';
+import { useState } from 'react';
 import {
   type LinkedAccountDto,
   linkAccount,
@@ -9,24 +10,14 @@ import {
   unlinkAccount,
 } from '@/abp/accountLink';
 import { applyImpersonatedTokens } from '@/abp/oidc';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
 
-/**
- * 从 OpenId 错误信封取服务端消息（response.data.error.message），
- * 取不到或不是非空字符串时退回调用方给的 fallback。
- * 只用于 skipErrorHandler 放行进来的原始 axios 错误。
- */
 const extractErrorMessage = (error: unknown, fallback: string) => {
   const detail = (
     error as { response?: { data?: { error?: { message?: unknown } } } }
   )?.response?.data?.error?.message;
   return typeof detail === 'string' && detail ? detail : fallback;
 };
-
-/** Linked Accounts 页签：绑定同租户的其他账号（密码确认），并在账号间切换（对标 ABP Pro） */
 
 const LinkedAccountsTab: React.FC = () => {
   const { message, modal } = App.useApp();
@@ -60,13 +51,11 @@ const LinkedAccountsTab: React.FC = () => {
     modal.confirm({
       title: `切换到 ${record.userName}？`,
       content:
-        '切换后将以该账号身份操作系统（等同该账号的一次正常登录），当前页面会刷新。',
+        '切换后使用该员工的权限，页面将刷新。变更准入、管理会员或再次切换需要本人重新登录。',
       okText: '切换',
       onOk: async () => {
         setSwitchingId(record.linkId);
         try {
-          // 换发目标账号完整令牌并重建本地会话，整页刷新让全部内存态按新身份重置；
-          // 失败只提示，当前会话不受影响
           const result = await switchToLinkedAccount(record.linkId);
           await applyImpersonatedTokens(result);
           message.success(`已切换到 ${record.userName}，正在刷新…`);
@@ -94,66 +83,55 @@ const LinkedAccountsTab: React.FC = () => {
     });
   };
 
-  const grid = useSearchableRemoteGrid<LinkedAccountDto>({
-    columnDefs: toGridColumns<LinkedAccountDto>(
-      [
-        { title: '用户名', dataIndex: 'userName', width: 160 },
-        { title: '邮箱', dataIndex: 'emailAddress', width: 220 },
-        {
-          title: '操作',
-          width: 200,
-          render: (_, record) => (
-            <Space>
-              <Button
-                size="small"
-                type="primary"
-                loading={switchingId === record.linkId}
-                onClick={() => handleSwitch(record)}
-              >
-                切换到此账号
-              </Button>
-              <Button size="small" danger onClick={() => handleUnlink(record)}>
-                解除关联
-              </Button>
-            </Space>
-          ),
-        },
-      ],
-      { kinds: {} },
-    ),
-    getRowId: ({ data }) => data.linkId,
-    ariaLabel: '关联账户',
-    query: queryLinkedAccounts,
+  const columns: ProColumns<LinkedAccountDto>[] = [
+    { sorter: true, title: '用户名', dataIndex: 'userName', width: 160 },
+    { sorter: true, title: '邮箱', dataIndex: 'emailAddress', width: 220 },
+    {
+      fixed: 'right' as const,
+      title: '操作',
+      width: 200,
+      render: (_, record) => (
+        <Space>
+          <Button
+            size="small"
+            type="primary"
+            loading={switchingId === record.linkId}
+            onClick={() => handleSwitch(record)}
+          >
+            切换到此账号
+          </Button>
+          <Button size="small" danger onClick={() => handleUnlink(record)}>
+            解除关联
+          </Button>
+        </Space>
+      ),
+    },
+  ];
+  const grid = useProQuery<LinkedAccountDto>(queryLinkedAccounts, {
+    name: '关联员工账号',
+    columns,
   });
 
   return (
     <Space orientation="vertical" style={{ width: '100%' }} size="middle">
       <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-        关联你的其他账号（限同一租户），绑定需输入对方账号密码确认，绑定后可在账号间一键切换。
+        仅可切换同一租户内本人已开通后台准入的普通员工账号。切换后使用目标员工的权限。关联前台会员请到“关联本人会员”。
       </Typography.Paragraph>
       <Button type="primary" onClick={() => setLinkModalOpen(true)}>
-        关联其他账号
+        关联其他员工账号
       </Button>
 
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 8,
-          marginBottom: 8,
-        }}
-      >
-        {grid.searchBox}
-      </div>
-      <AgGridReact<LinkedAccountDto>
-        {...grid.gridProps}
-        containerStyle={{ width: '100%', height: 320 }}
+      <div className="admin-table-toolbar">{grid.searchBox}</div>
+      <ProTable<LinkedAccountDto>
+        {...listDefaults}
+        aria-label="关联员工账号"
+        rowKey={(data) => data.linkId}
+        columns={columns}
+        {...grid.queryProps}
       />
 
-      {/* destroyOnHidden：关闭即销毁表单，对方密码不残留在受控输入里 */}
       <Modal
-        title="关联其他账号"
+        title="关联其他员工账号"
         open={linkModalOpen}
         onCancel={() => setLinkModalOpen(false)}
         onOk={handleLink}

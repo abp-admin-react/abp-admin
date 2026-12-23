@@ -1,24 +1,23 @@
-import { useAccess } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
+import { type ProColumns, ProTable } from '@ant-design/pro-components';
+import { Link, useAccess } from '@umijs/max';
+import { Collapse, Drawer, Flex, Tag, Typography } from 'antd';
+import type React from 'react';
+import { useState } from 'react';
 import {
-  Drawer,
-  Button as GridButton,
-  Space as GridControls,
-  type TableColumnsType,
-  Tag,
-} from 'antd';
-import React from 'react';
-import type { GridQuery } from '@/abp/gridQuery';
-import type { IdentityRoleDto, RoleUserDto } from '@/abp/identity';
-import { queryRoleUsers } from '@/abp/identity';
+  type IdentityRoleDto,
+  type RoleHolderDto,
+  type RoleUsageDto,
+  type RoleUserDto,
+  queryRoleUsage,
+  queryRoleUsers,
+} from '@/abp/identity';
 import { userDisplayName } from '@/abp/userNickname';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+import { useEmployeeDirectoryRefresh } from '@/hooks/useEmployeeDirectoryRefresh';
+import { useMenuPaths } from '@/hooks/useMenuPaths';
 
 type RoleUsersDrawerProps = {
-  role: IdentityRoleDto | undefined;
+  role: Pick<IdentityRoleDto, 'id' | 'name'>;
   onClose: () => void;
 };
 
@@ -26,80 +25,207 @@ function isLocked(user: RoleUserDto) {
   return !!user.lockoutEnd && new Date(user.lockoutEnd).getTime() > Date.now();
 }
 
-/**
- * 角色下的用户（只读抽屉）。分派/改派去用户管理页；
- * 这里只回答「谁拥有这个角色」——排查权限问题时的反向视角。
- */
 const RoleUsersDrawer: React.FC<RoleUsersDrawerProps> = ({ role, onClose }) => {
   const access = useAccess();
-  const columns: TableColumnsType<RoleUserDto> = [
+  if (!access.canManageUsers) return null;
+  const canCheckUsage = access.canManageOrganizationUnits;
+  return (
+    <Drawer
+      title={`${canCheckUsage ? '使用情况' : '直接成员'} · ${role.name}`}
+      open
+      onClose={onClose}
+      size={720}
+    >
+      {canCheckUsage ? (
+        <RoleHolders roleId={role.id} />
+      ) : (
+        <DirectMembers roleId={role.id} />
+      )}
+    </Drawer>
+  );
+};
+
+function RoleHolders({ roleId }: { roleId: string }) {
+  const paths = useMenuPaths();
+  const [usage, setUsage] =
+    useState<
+      Pick<RoleUsageDto, 'directCount' | 'holderCount' | 'departments'>
+    >();
+  const departments = new Map(
+    usage?.departments.map((item) => [item.id, item.displayName]),
+  );
+  const department = (id: string) => {
+    const name = departments.get(id) ?? id.slice(0, 8);
+    const path = '/administration/identity/organization-units';
+    return paths.has(path) ? (
+      <Link key={id} to={`${path}?departmentId=${id}`}>
+        {name}
+      </Link>
+    ) : (
+      <span key={id}>{name}</span>
+    );
+  };
+  const employeePath = '/administration/identity/users';
+  const columns: ProColumns<RoleHolderDto>[] = [
     {
+      title: '员工',
+      dataIndex: 'displayName',
+      sorter: true,
+      render: (_, row) => {
+        const label = row.displayName || row.id.slice(0, 8);
+        return paths.has(employeePath) ? (
+          <Link to={`${employeePath}?employeeId=${row.id}`}>{label}</Link>
+        ) : (
+          label
+        );
+      },
+    },
+    {
+      title: '授予来源',
+      search: false,
+      render: (_, row) => (
+        <Flex gap={8} align="center" wrap>
+          {row.isDirect && <Tag>直接授予</Tag>}
+          {row.departmentIds.map(department)}
+        </Flex>
+      ),
+    },
+  ];
+  const grid = useProQuery<RoleHolderDto>(
+    async (input, signal) => {
+      try {
+        const result = await queryRoleUsage(roleId, input, signal);
+        const { directCount, holderCount, departments } = result;
+        if (!signal.aborted)
+          setUsage({ directCount, holderCount, departments });
+        return result;
+      } catch (error) {
+        if (!signal.aborted) setUsage(undefined);
+        throw error;
+      }
+    },
+    {
+      name: '角色持有人',
+      scope: roleId,
+      remember: true,
+      columns,
+      search: { placeholder: '搜索员工昵称或 ID' },
+    },
+  );
+  useEmployeeDirectoryRefresh(grid.refresh);
+
+  return (
+    <>
+      {usage && (
+        <>
+          <Flex wrap gap={20} align="center">
+            <strong>可见员工中有 {usage.holderCount} 人持有</strong>
+            <span>直接授予 {usage.directCount} 人</span>
+            <span>使用部门 {departments.size} 个</span>
+          </Flex>
+          <Typography.Paragraph type="secondary">
+            同一人只计一次，含未开通后台或已停用的账号。筛选仅影响下方名单。
+          </Typography.Paragraph>
+          {departments.size > 0 && (
+            <Collapse
+              size="small"
+              ghost
+              items={[
+                {
+                  key: 'departments',
+                  label: '查看全部使用部门',
+                  children: (
+                    <Flex gap={12} wrap>
+                      {[...departments.keys()].map(department)}
+                    </Flex>
+                  ),
+                },
+              ]}
+            />
+          )}
+        </>
+      )}
+      <div className="admin-table-toolbar">{grid.searchBox}</div>
+      <ProTable<RoleHolderDto>
+        {...listDefaults}
+        pagination={{ ...listDefaults.pagination, defaultPageSize: 10 }}
+        aria-label="角色持有人"
+        rowKey="id"
+        columns={columns}
+        {...grid.queryProps}
+      />
+    </>
+  );
+}
+
+function DirectMembers({ roleId }: { roleId: string }) {
+  const access = useAccess();
+  const columns: ProColumns<RoleUserDto>[] = [
+    {
+      sorter: true,
       title: '昵称',
       dataIndex: 'nickname',
       width: 180,
       render: (_, record) => userDisplayName(record),
     },
-    { title: '姓名', dataIndex: 'name', width: 120 },
-    { title: '邮箱', dataIndex: 'email', ellipsis: true },
+    { sorter: true, title: '姓名', dataIndex: 'name', width: 120 },
     {
+      sorter: Boolean(access.canViewEmployeeContact),
+      search: access.canViewEmployeeContact ? undefined : false,
+      title: '邮箱',
+      dataIndex: 'email',
+      ellipsis: true,
+    },
+    {
+      sorter: true,
       title: '状态',
       dataIndex: 'isActive',
       width: 90,
       render: (_, record) =>
         !record.isActive ? (
           <Tag>禁用</Tag>
-        ) : isLocked(record) ? (
+        ) : access.canViewEmployeeSecurity && isLocked(record) ? (
           <Tag color="orange">已锁定</Tag>
         ) : (
-          <Tag color="green">正常</Tag>
+          <Tag color="green">启用</Tag>
         ),
     },
     {
+      sorter: true,
       title: '账号创建时间',
       dataIndex: 'creationTime',
       width: 170,
-      render: (v: string) => new Date(v).toLocaleString(),
+      render: (_, row) => new Date(row.creationTime).toLocaleString(),
     },
   ];
 
-  const grid = useSearchableRemoteGrid<RoleUserDto>({
-    columnDefs: toGridColumns<RoleUserDto>(columns, {
-      pro: false,
+  const grid = useProQuery<RoleUserDto>(
+    (input, signal) => queryRoleUsers(roleId, input, signal),
+    {
+      name: '角色直接成员',
+      columns,
       kinds: {
-        email: access.canUpdateUsers ? 'text' : 'display',
         isActive: 'boolean',
         creationTime: 'date',
       },
-    }),
-    ariaLabel: '角色成员',
-    getRowId: ({ data }) => String(data.id),
-    pageSize: 10,
-    query: React.useCallback(
-      (input: GridQuery, signal: AbortSignal) =>
-        role
-          ? queryRoleUsers(role.id, input, signal)
-          : Promise.resolve({ items: [], totalCount: 0 }),
-      [role?.id],
-    ),
-  });
+    },
+  );
+  useEmployeeDirectoryRefresh(grid.refresh);
 
   return (
-    <Drawer
-      title={`角色成员 - ${role?.name ?? ''}`}
-      open={!!role}
-      onClose={onClose}
-      size={720}
-      destroyOnHidden
-    >
-      <GridControls wrap style={{ marginBottom: 8 }}>
-        {grid.searchBox}
-        {grid.hasFilters && (
-          <GridButton onClick={grid.clearFilters}>清空筛选</GridButton>
-        )}
-      </GridControls>
-      <AgGridReact<RoleUserDto> {...grid.gridProps} />
-    </Drawer>
+    <>
+      <p>当前权限只能核对直接成员，无法核实部门继承和全部持有者人数。</p>
+      <div className="admin-table-toolbar">{grid.searchBox}</div>
+      <ProTable<RoleUserDto>
+        {...listDefaults}
+        pagination={{ ...listDefaults.pagination, defaultPageSize: 10 }}
+        aria-label="角色直接成员"
+        rowKey="id"
+        columns={columns}
+        {...grid.queryProps}
+      />
+    </>
   );
-};
+}
 
 export default RoleUsersDrawer;

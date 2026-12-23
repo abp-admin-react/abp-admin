@@ -1,25 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-/**
- * saveRoleDataScope 的 404 判别契约：仅 404（未配置过数据范围）走创建，其它读失败
- * （403/500/网络）必须上抛——读失败被当成"不存在"会把用户的更新静默变成新建，
- * 再撞角色名唯一键报一个错乱的错。dataScope.ts 与 requestErrorConfig.ts 之外的
- * isNotFound 分流此前零测试。
- */
-
 vi.mock('@umijs/max', () => ({
   request: vi.fn(),
 }));
 
 import { request } from '@umijs/max';
 import {
+  DataScopePurpose,
   DataScopeType,
   saveRoleDataScope,
 } from './dataScope';
 
 const mockRequest = vi.mocked(request);
 
-/** umi request 的重载让 vi.mocked 的调用元组退化为 [url] 单元组——断言要读第二参，取值处放宽 */
 const calls = () =>
   mockRequest.mock.calls as unknown as Array<
     [string, Record<string, unknown>?]
@@ -48,8 +41,30 @@ describe('saveRoleDataScope 404 判别', () => {
     await saveRoleDataScope(payload);
 
     expect(mockRequest).toHaveBeenCalledTimes(2);
+    expect(calls()[0][1]?.params).toEqual({ RoleName: 'operator' });
     expect(calls()[1][1]).toMatchObject({ method: 'POST' });
   });
+
+  it.each([true, false])(
+    '员工范围按同一用途读写，已有记录 %s',
+    async (existing) => {
+      const employee = { ...payload, purpose: DataScopePurpose.Employee };
+      if (existing) mockRequest.mockResolvedValueOnce({ id: 'staff' });
+      else mockRequest.mockRejectedValueOnce(httpError(404));
+      mockRequest.mockResolvedValueOnce({ id: 'staff' });
+      await saveRoleDataScope(employee);
+      expect(calls()[0][1]?.params).toEqual({
+        RoleName: 'operator',
+        Purpose: 1,
+      });
+      expect(calls()[1]).toEqual([
+        existing
+          ? '/api/app/role-data-scope/staff'
+          : '/api/app/role-data-scope',
+        { method: existing ? 'PUT' : 'POST', data: { ...payload, purpose: 1 } },
+      ]);
+    },
+  );
 
   it('读到已有记录 → 走更新', async () => {
     mockRequest.mockResolvedValueOnce({ id: 'existing-1' });
@@ -69,7 +84,6 @@ describe('saveRoleDataScope 404 判别', () => {
 
       await expect(saveRoleDataScope(payload)).rejects.toThrow();
 
-      // 只发起过读取，绝不能带着误判进入创建
       expect(mockRequest).toHaveBeenCalledTimes(1);
       expect(calls()[0][1]).toMatchObject({ method: 'GET' });
     },

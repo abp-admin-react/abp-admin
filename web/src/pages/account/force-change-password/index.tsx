@@ -1,16 +1,16 @@
 import { PageContainer } from '@ant-design/pro-components';
 import { history, useModel } from '@umijs/max';
-import { Button, Card, Form, Input, message } from 'antd';
-import React, { useEffect, useRef, useState } from 'react';
+import { App, Button, Card, Form, Input } from 'antd';
+import type React from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { changeMyPassword } from '@/abp/account';
 import { getCurrentAccountStatus } from '@/abp/identity';
+import { pageBreadcrumb } from '@/components/PageHelp';
+import { isNotFound } from '@/requestErrorConfig';
+import { confirmPasswordRules } from '../passwordRules';
 
-/**
- * 强制改密页面。
- * 当用户被要求下次登录改密或密码已过期时，登录后自动重定向到此页面。
- * 改密成功后跳转回首页。
- */
 const ForceChangePasswordPage: React.FC = () => {
+  const { message } = App.useApp();
   const [form] = Form.useForm();
   const { initialState, setInitialState } = useModel('@@initialState');
   const [reason, setReason] = useState<string>();
@@ -27,14 +27,12 @@ const ForceChangePasswordPage: React.FC = () => {
       .then((status) => {
         if (controller.signal.aborted) return;
         if (!status.shouldChangePassword) {
-          // 不需要改密，直接跳回首页
           history.replace('/');
           return;
         }
         setReason(status.reason);
       })
       .catch(() => {
-        // 接口异常时也允许改密
       });
     return () => controller.abort();
   }, [form, initialState?.sessionGeneration]);
@@ -42,13 +40,7 @@ const ForceChangePasswordPage: React.FC = () => {
   const handleSubmit = async (values: {
     currentPassword: string;
     newPassword: string;
-    confirmPassword: string;
   }) => {
-    if (values.newPassword !== values.confirmPassword) {
-      message.error('两次输入的新密码不一致');
-      return;
-    }
-
     const signal = pageLifetime.current?.signal;
     if (!signal || signal.aborted) return;
     setLoading(true);
@@ -76,17 +68,23 @@ const ForceChangePasswordPage: React.FC = () => {
       message.success('密码修改成功');
       history.replace('/');
     } catch (error: any) {
-      if (signal.aborted) return;
-      const errorMessage =
-        error?.response?.data?.error?.message || '密码修改失败';
-      message.error(errorMessage);
+      if (!signal.aborted && isNotFound(error)) {
+        message.error(error.response.data?.error?.message || '密码修改失败');
+      }
     } finally {
       if (!signal.aborted) setLoading(false);
     }
   };
 
   return (
-    <PageContainer>
+    <PageContainer
+      title="修改密码"
+      breadcrumb={pageBreadcrumb(
+        '个人账户',
+        '修改密码',
+        '按要求更新登录密码，完成后可继续使用后台。',
+      )}
+    >
       <Card style={{ maxWidth: 480, margin: '0 auto' }}>
         {reason && (
           <p style={{ marginBottom: 24, color: '#faad14' }}>{reason}</p>
@@ -118,17 +116,8 @@ const ForceChangePasswordPage: React.FC = () => {
           <Form.Item
             name="confirmPassword"
             label="确认新密码"
-            rules={[
-              { required: true, message: '请再次输入新密码' },
-              ({ getFieldValue }) => ({
-                validator(_, value) {
-                  if (!value || getFieldValue('newPassword') === value) {
-                    return Promise.resolve();
-                  }
-                  return Promise.reject(new Error('两次输入的密码不一致'));
-                },
-              }),
-            ]}
+            dependencies={['newPassword']}
+            rules={confirmPasswordRules}
           >
             <Input.Password
               autoComplete="new-password"

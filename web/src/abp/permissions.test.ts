@@ -39,6 +39,22 @@ describe('权限请求的上下文', () => {
     });
   });
 
+  it('角色保存仅提交变更项和同名项预读时的授权状态', async () => {
+    const before = [{ name: 'Orders.Edit', isGranted: false }];
+    await updateRolePermissions(role, changes, { userId: 'admin' }, before);
+
+    expect(request).toHaveBeenCalledWith(rolePath, {
+      method: 'PUT',
+      expectedTenantId: null,
+      expectedUserId: 'admin',
+      data: {
+        expectedRoleName: role.name,
+        permissions: changes,
+        expectedPermissions: before,
+      },
+    });
+  });
+
   it('宿主角色请求同样捕获明确的租户头状态', async () => {
     await getRolePermissions(role, { userId: 'host-account' });
 
@@ -51,17 +67,36 @@ describe('权限请求的上下文', () => {
     );
   });
 
-  it('未传上下文的通用用户权限请求沿用原接口选项', async () => {
-    const params = { providerName: 'U', providerKey: 'target-account' };
-
-    await getPermissions('U', 'target-account');
-    await updatePermissions('U', 'target-account', changes);
-
-    expect(request).toHaveBeenNthCalledWith(1, path, { method: 'GET', params });
-    expect(request).toHaveBeenNthCalledWith(2, path, {
-      method: 'PUT',
-      params,
-      data: { permissions: changes },
-    });
-  });
+  it.each(['U', 'C'] as const)(
+    '通用授权 %s 的读取与提交均绑定打开时的会话',
+    async (providerName) => {
+      const params = { providerName, providerKey: 'target-account' };
+      const context = { userId: 'admin', tenantId: 'tenant' };
+      const session = { expectedUserId: 'admin', expectedTenantId: 'tenant' };
+      await getPermissions(providerName, params.providerKey, context);
+      await updatePermissions(
+        providerName,
+        params.providerKey,
+        changes,
+        context,
+      );
+      expect(request).toHaveBeenNthCalledWith(1, path, {
+        method: 'GET',
+        params,
+        ...session,
+      });
+      expect(request).toHaveBeenNthCalledWith(
+        2,
+        providerName === 'U'
+          ? '/api/identity/users/target-account/direct-permissions'
+          : path,
+        {
+          method: 'PUT',
+          ...(providerName === 'U' ? {} : { params }),
+          ...session,
+          data: { permissions: changes },
+        },
+      );
+    },
+  );
 });

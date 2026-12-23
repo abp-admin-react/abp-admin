@@ -1,5 +1,6 @@
 import { App, Button, Input, Space, Tag, Typography } from 'antd';
-import React, { useCallback, useEffect, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   confirmEmail,
   confirmPhoneNumber,
@@ -12,7 +13,6 @@ import {
 } from '@/abp/account';
 import { useAsyncData } from '@/hooks/useAsyncData';
 
-/** 邮箱/手机两条确认通道各自独立的状态：输入码 + 互不阻塞的两个请求位 */
 type ChannelState = {
   code: string;
   sending: boolean;
@@ -25,14 +25,6 @@ const initialChannel: ChannelState = {
   confirming: false,
 };
 
-/**
- * 联系方式确认面板：改邮箱/手机号保存后，确认状态会被后端重置为未确认
- * （Identity SetEmailAsync/SetPhoneNumberAsync 语义），面板对未确认的联系方式
- * 提供「发送验证码 → 输入 → 确认」闭环。未确认的邮箱不能使用免密登录、
- * 不能接收双因素验证码，看到徽标应尽快确认。
- *
- * refreshKey 变化（资料保存后由父组件递增）时重新拉取状态。
- */
 const ContactConfirmSection: React.FC<{ refreshKey?: number }> = ({
   refreshKey = 0,
 }) => {
@@ -53,13 +45,11 @@ const ContactConfirmSection: React.FC<{ refreshKey?: number }> = ({
     if (refreshKey > 0) {
       void refresh();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshKey]);
+  }, [refreshKey, refresh]);
 
   const profile: ProfileDto | undefined = data?.profile;
   const status: TwoFactorStatusDto | undefined = data?.status;
 
-  // 两个通道（邮箱/手机）共用一套状态机（审查轮去重）：send 阶段与 confirm 阶段各一份实现
   const runSend = useCallback(
     async (
       key: 'email' | 'phone',
@@ -75,9 +65,7 @@ const ContactConfirmSection: React.FC<{ refreshKey?: number }> = ({
       try {
         await send(value);
         message.success(okText);
-      } catch {
-        // 错误由全局 errorHandler 统一提示（限流等）
-      } finally {
+      } catch {} finally {
         setChannel((s) => ({ ...s, sending: false }));
       }
     },
@@ -102,9 +90,7 @@ const ContactConfirmSection: React.FC<{ refreshKey?: number }> = ({
         message.success(okText);
         setChannel(initialChannel);
         await refresh();
-      } catch {
-        // 错误由全局 errorHandler 统一提示（验证码无效等）
-      } finally {
+      } catch {} finally {
         setChannel((s) => ({ ...s, confirming: false }));
       }
     },
@@ -142,9 +128,6 @@ const ContactConfirmSection: React.FC<{ refreshKey?: number }> = ({
       '手机号已确认',
     );
 
-  // 操作区（发码/确认输入框）只在严格 === false 时出现：status 尚未加载（undefined）
-  // 不得把未知当未确认而诱导重复确认。徽标是另一档：confirmed 非 true（含未加载）都显示
-  // 「未确认」——保守提示，但不给操作入口
   const emailUnconfirmed = status?.emailConfirmed === false && !!profile?.email;
   const phoneUnconfirmed =
     status?.phoneNumberConfirmed === false && !!profile?.phoneNumber;

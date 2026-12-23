@@ -1,5 +1,6 @@
 import { App, Button, Input, Space, Typography } from 'antd';
-import React, { useState } from 'react';
+import type React from 'react';
+import { useState } from 'react';
 import {
   disableAuthenticator,
   enableAuthenticator,
@@ -8,7 +9,6 @@ import {
 } from '@/abp/accountSecurity';
 import { useAsyncData } from '@/hooks/useAsyncData';
 
-/** Authenticator Tab：TOTP 密钥管理与启用/关闭（自 index.tsx 拆分，见重构报告问题 4） */
 const AuthenticatorTab: React.FC = () => {
   const { message } = App.useApp();
   const {

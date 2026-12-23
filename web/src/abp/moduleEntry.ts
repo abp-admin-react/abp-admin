@@ -5,7 +5,6 @@ type Access = ReturnType<typeof useAccess>;
 type AccessKey = keyof Access;
 type Candidate = { access: AccessKey; to?: string };
 
-/** 同一路由的栏目可以有不同权限。键为模块声明的查询串，候选入口按顺序选择。 */
 export type ModulePageEntries = Record<string, AccessKey | Candidate[]>;
 
 export function resolveModuleEntry(
@@ -32,7 +31,6 @@ export function resolveModuleEntry(
     if (!page.path || page.path.endsWith('*')) return;
     if (branch.some((route) => route.access && access[route.access] !== true))
       return;
-    // 仅发布带访问条件的业务入口。登录回调、404 等公共页面没有模块入口。
     if (!page.moduleEntries)
       return branch.some((route) => route.access) ? path : undefined;
     const rule = page.moduleEntries[url.search];

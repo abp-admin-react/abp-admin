@@ -1,56 +1,52 @@
-import { AgGridReact } from 'ag-grid-react';
+import { type ProColumns, ProTable } from '@ant-design/pro-components';
 import { App, Button, Space } from 'antd';
-import React from 'react';
+import type React from 'react';
 import {
   linkExternalLogin,
   queryExternalLogins,
   removeExternalLogin,
   type UserLoginDto,
 } from '@/abp/accountSecurity';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
 
 const LINKABLE_PROVIDERS = ['GitHub', 'Microsoft', 'Weixin', 'Google'];
-
-/** 账号关联 Tab：外部登录绑定管理（自 index.tsx 拆分，见重构报告问题 4） */
 
 const ExternalLoginsTab: React.FC = () => {
   const { message } = App.useApp();
 
-  const grid = useSearchableRemoteGrid<UserLoginDto>({
-    columnDefs: toGridColumns<UserLoginDto>(
-      [
-        { title: '提供方', dataIndex: 'loginProvider', width: 140 },
-        { title: '显示名', dataIndex: 'providerDisplayName', width: 180 },
-        {
-          title: '操作',
-          render: (_, record) => (
-            <Button
-              type="link"
-              danger
-              size="small"
-              onClick={async () => {
-                await removeExternalLogin({
-                  loginProvider: record.loginProvider,
-                  providerKey: record.providerKey,
-                });
-                message.success('已解绑');
-                grid.refresh();
-              }}
-            >
-              解绑
-            </Button>
-          ),
-        },
-      ],
-      { kinds: {} },
-    ),
-    getRowId: ({ data }) =>
-      JSON.stringify([data.loginProvider, data.providerKey]),
-    ariaLabel: '外部登录',
-    query: queryExternalLogins,
+  const columns: ProColumns<UserLoginDto>[] = [
+    { sorter: true, title: '提供方', dataIndex: 'loginProvider', width: 140 },
+    {
+      sorter: true,
+      title: '显示名',
+      dataIndex: 'providerDisplayName',
+      width: 180,
+    },
+    {
+      fixed: 'right' as const,
+      title: '操作',
+      render: (_, record) => (
+        <Button
+          type="link"
+          danger
+          size="small"
+          onClick={async () => {
+            await removeExternalLogin({
+              loginProvider: record.loginProvider,
+              providerKey: record.providerKey,
+            });
+            message.success('已解绑');
+            grid.refresh();
+          }}
+        >
+          解绑
+        </Button>
+      ),
+    },
+  ];
+  const grid = useProQuery<UserLoginDto>(queryExternalLogins, {
+    name: '外部登录',
+    columns,
   });
 
   return (
@@ -63,20 +59,15 @@ const ExternalLoginsTab: React.FC = () => {
         ))}
       </Space>
 
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 8,
-          marginBottom: 8,
-        }}
-      >
-        {grid.searchBox}
-      </div>
-      <AgGridReact<UserLoginDto>
-        {...grid.gridProps}
-        containerStyle={{ width: '100%', height: 320 }}
+      <div className="admin-table-toolbar">{grid.searchBox}</div>
+      <ProTable<UserLoginDto>
+        {...listDefaults}
+        aria-label="外部登录"
+        rowKey={(data) =>
+          JSON.stringify([data.loginProvider, data.providerKey])
+        }
+        columns={columns}
+        {...grid.queryProps}
       />
     </Space>
   );

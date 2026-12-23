@@ -1,13 +1,5 @@
 .identity-user-grid {
   min-width: 0;
-  .identity-user-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px 16px;
-    margin-bottom: 12px;
-  }
   .identity-account {
     display: flex;
     align-items: center;
@@ -21,18 +13,14 @@
     flex: 0 0 26px;
     height: 26px;
     place-items: center;
-    color: var(--ag-accent-color);
-    background-color: color-mix(in srgb, var(--ag-accent-color) 10%, var(--ag-background-color));
     border-radius: 7px;
     font-size: 12px;
     font-weight: 600;
     line-height: 1;
   }
+  @media (max-width: 575px) {
+    .identity-account { flex-wrap: wrap; gap: 4px; }
+    .identity-account-initial { display: none; }
+  }
   .identity-user-actions .ant-btn-link { padding-inline: 0; }
-}
-.identity-column-list {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
 }

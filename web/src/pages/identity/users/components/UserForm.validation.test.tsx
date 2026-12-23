@@ -5,9 +5,10 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
-import { App, ConfigProvider, notification } from 'antd';
+import { App, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { innerProvider } from '@/app';
 import { errorConfig } from '@/requestErrorConfig';
 import { UserForm } from './UserForms';
 
@@ -29,7 +30,6 @@ function rejectRequest(
     const error = Object.assign(new Error('Request failed'), {
       response: { status, data: { error: body } },
     });
-    // Umi 先执行应用的错误处理器，再将同一请求拒绝给调用者。
     errorConfig.errorConfig?.errorHandler?.(error, options);
     throw error;
   });
@@ -40,12 +40,14 @@ async function openCreateForm() {
   render(
     <ConfigProvider locale={zhCN}>
       <App>
-        <UserForm
-          title="新建用户"
-          onClose={vi.fn()}
-          roles={[]}
-          onSuccess={onSuccess}
-        />
+        {innerProvider(
+          <UserForm
+            title="新建用户"
+            onClose={vi.fn()}
+            roles={[]}
+            onSuccess={onSuccess}
+          />,
+        )}
       </App>
     </ConfigProvider>,
   );
@@ -66,9 +68,59 @@ async function openCreateForm() {
 describe('新建用户字段错误', () => {
   beforeEach(() => {
     request.mockReset();
-    vi.spyOn(notification, 'error').mockImplementation(() => {});
   });
-  afterEach(() => vi.restoreAllMocks());
+
+  it('编辑时掩码只读且不会触发邮箱格式校验，无安全信息权时不显示锁定设置', async () => {
+    const onSuccess = vi.fn();
+    request.mockResolvedValueOnce({});
+    render(
+      <ConfigProvider locale={zhCN}>
+        <App>
+          {innerProvider(
+            <UserForm
+              title="编辑员工"
+              onClose={vi.fn()}
+              roles={[]}
+              record={{
+                id: 'masked',
+                userName: '',
+                email: '***',
+                phoneNumber: '138****0001',
+                lockoutEnabled: true,
+                isActive: true,
+              }}
+              onSuccess={onSuccess}
+            />,
+          )}
+        </App>
+      </ConfigProvider>,
+    );
+    const dialog = within(
+      await screen.findByRole('dialog', { name: '编辑员工' }),
+    );
+    expect(await dialog.findByDisplayValue('***')).toBeDisabled();
+    fireEvent.click(dialog.getByText('更多选项'));
+    expect(await dialog.findByDisplayValue('138****0001')).toBeDisabled();
+    expect(dialog.queryByText('允许登录失败锁定')).toBeNull();
+    fireEvent.change(dialog.getByLabelText('昵称'), {
+      target: { value: '小周' },
+    });
+    fireEvent.click(
+      dialog.getByRole('button', { name: /确\s*定|提\s*交|OK|Submit/i }),
+    );
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce());
+    expect(request).toHaveBeenCalledWith(
+      '/api/identity/users/masked',
+      expect.objectContaining({
+        method: 'PUT',
+        data: expect.objectContaining({
+          userName: 'masked',
+          email: '***',
+          extraProperties: { Nickname: '小周' },
+        }),
+      }),
+    );
+  });
 
   it.each<{ title: string; conflicts: Field[] }>([
     { title: '昵称格式错误', conflicts: ['nickname'] },
@@ -104,7 +156,7 @@ describe('新建用户字段错误', () => {
     expect(form.email).toHaveValue('newuser@example.org');
     expect(form.password).toHaveValue('Test-pass-123!');
     expect(form.onSuccess).not.toHaveBeenCalled();
-    expect(notification.error).not.toHaveBeenCalled();
+    expect(document.querySelector('.ant-notification-notice')).toBeNull();
 
     const values = {
       nickname: 'newuser@example.org',
@@ -150,11 +202,11 @@ describe('新建用户字段错误', () => {
     async ({ status, body, text }) => {
       rejectRequest(status, body);
       const form = await openCreateForm();
-      await waitFor(() => expect(notification.error).toHaveBeenCalledOnce());
-      expect(notification.error).toHaveBeenCalledWith({
-        title: `HTTP ${status}`,
-        description: text,
-      });
+      const title = await screen.findByText(`HTTP ${status}`);
+      expect(title.closest('.ant-notification-notice')).toHaveTextContent(text);
+      expect(
+        document.querySelectorAll('.ant-notification-notice'),
+      ).toHaveLength(1);
       expect(form.email).not.toHaveAttribute('aria-invalid', 'true');
       expect(form.onSuccess).not.toHaveBeenCalled();
     },

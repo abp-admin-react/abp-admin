@@ -14,6 +14,7 @@ import {
   getTwoFactorStatus,
   updateMyProfile,
 } from '@/abp/account';
+import { getLoginMethods, queryPasskeys } from '@/abp/accountSecurity';
 import type { AppInitialState } from '@/app';
 import AccountCenter from './index';
 
@@ -30,15 +31,14 @@ vi.mock('@/abp/account', () => ({
   getTwoFactorStatus: vi.fn(),
   updateMyProfile: vi.fn(),
 }));
+vi.mock('@/abp/accountSecurity', () => ({
+  getLoginMethods: vi.fn(),
+  queryPasskeys: vi.fn(),
+}));
 vi.mock('./AvatarUpload', () => ({ default: () => null }));
 vi.mock('@ant-design/pro-components', async (original) => ({
   ...(await original<typeof import('@ant-design/pro-components')>()),
   PageContainer: ({ children }: React.PropsWithChildren) => children,
-  ProCard: ({
-    tabs,
-  }: {
-    tabs: { items: { key: string; children: React.ReactNode }[] };
-  }) => tabs.items.find((item) => item.key === 'profile')?.children,
 }));
 
 const user = {
@@ -61,7 +61,7 @@ beforeEach(() => {
 
 async function renderPage() {
   const page = () => (
-    <ConfigProvider locale={zhCN}>
+    <ConfigProvider locale={zhCN} theme={{ token: { motion: false } }}>
       <App>
         <AccountCenter />
       </App>
@@ -219,3 +219,53 @@ it.each(['读取时', '提交时'])('%s发现冲突后可载入最新资料', as
     concurrencyStamp: 'changed',
   });
 });
+
+it('切换到安全页才请求状态，具体方式只在展开后读取，联系方式可以直接定位', async () => {
+  vi.mocked(getLoginMethods).mockResolvedValue({
+    hasPassword: true,
+    hasConfirmedContact: false,
+    twoFactorEnabled: false,
+    authenticatorEnabled: false,
+    externalLoginCount: 2,
+    passkeyCount: 1,
+  });
+  vi.mocked(queryPasskeys).mockResolvedValue({ items: [], totalCount: 0 });
+  await renderPage();
+  expect(getLoginMethods).not.toHaveBeenCalled();
+  expect(screen.queryByRole('tab', { name: '修改密码' })).toBeNull();
+  expect(screen.queryByRole('tab', { name: '账号关联' })).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: '登录与安全' }));
+  expect(await screen.findByText('已关联 2 个')).toBeVisible();
+  expect(screen.getByText('已添加 1 个')).toBeVisible();
+  expect(queryPasskeys).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('通行密钥'));
+  await waitFor(() => expect(queryPasskeys).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: '确认联系方式' }));
+  await waitFor(() =>
+    expect(screen.getByRole('region', { name: '确认联系方式' })).toHaveFocus(),
+  );
+  expect(screen.getByRole('tab', { name: '个人资料' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+});
+
+it.each([true, false])(
+  '本人登录时可查看会员关联，内置账号 %s 的切换入口遵守限制',
+  async (isBuiltIn) => {
+    useModel.mockReturnValue({
+      initialState: {
+        currentUser: {
+          userid: 'mine',
+          employeeSession: { direct: true, isBuiltIn },
+        },
+      },
+      setInitialState,
+    });
+    await renderPage();
+    fireEvent.click(screen.getByRole('tab', { name: '账号关联' }));
+    expect(await screen.findByText('关联本人会员')).toBeVisible();
+    expect(!!screen.queryByText('切换员工账号')).toBe(!isBuiltIn);
+    expect(screen.queryByLabelText('一次性关联码')).toBeNull();
+  },
+);

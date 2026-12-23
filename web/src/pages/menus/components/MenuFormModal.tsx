@@ -2,22 +2,35 @@ import {
   ModalForm,
   ProFormDependency,
   ProFormDigit,
-  ProFormRadio,
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
   ProFormTreeSelect,
 } from '@ant-design/pro-components';
-import { App, Button, Col, Form, Popover, Tooltip } from 'antd';
-import React, { useMemo, useState } from 'react';
+import {
+  App,
+  Button,
+  Col,
+  Form,
+  Popover,
+  Radio,
+  Row,
+  Tooltip,
+  Typography,
+} from 'antd';
+import type React from 'react';
+import { useMemo, useState } from 'react';
 import { menuIconNames, toMenuIcon } from '@/abp/menuIcons';
 import {
   createMenu,
   MENU_TYPE,
   type MenuCreateDto,
+  type MenuSession,
   updateMenu,
 } from '@/abp/menus';
+import { isNotFound } from '@/requestErrorConfig';
 import { routeRegistry } from '../routeRegistry';
+import { MenuConditions } from './MenuConditions';
 import type {
   MenuEditTarget,
   MenuFormValues,
@@ -25,21 +38,28 @@ import type {
 } from './menuTypes';
 
 type MenuFormModalProps = {
+  context: MenuSession;
   target: MenuEditTarget | undefined;
   menuTreeData: TreeSelectNode[];
   permissionTreeData: TreeSelectNode[];
+  labels: ReadonlyMap<string, string>;
+  disabledBranches: ReadonlyMap<string, string>;
+  onChooseButton?: () => void;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (action: '创建' | '更新') => void;
 };
+
+function canSelectParent(items: TreeSelectNode[], id: string): boolean {
+  return items.some((item) =>
+    item.value === id ? !item.disabled : canSelectParent(item.children, id),
+  );
+}
 
 type IconPickerProps = {
   value?: string;
   onChange?: (value: string | null) => void;
 };
 
-/** 图标选择器（借鉴 Admin.NET IconSelector）：面板网格平铺纯图标（8 列 × 32px，
- * 图标全集见 abp/menuIcons.ts，8 列排满自动换行），悬停 tooltip 显示名称，点选选中、再点同一个取消。
- * 作为受控组件接入 Form.Item（value/onChange 约定），与 ProForm 字段同数据流。 */
 function IconPicker({ value, onChange }: IconPickerProps) {
   const [open, setOpen] = useState(false);
   return (
@@ -60,6 +80,7 @@ function IconPicker({ value, onChange }: IconPickerProps) {
           {menuIconNames.map((name) => (
             <Tooltip key={name} title={name}>
               <Button
+                aria-label={name}
                 type={value === name ? 'primary' : 'text'}
                 icon={toMenuIcon(name)}
                 onClick={() => {
@@ -81,6 +102,7 @@ function IconPicker({ value, onChange }: IconPickerProps) {
       }
     >
       <Button
+        aria-label={value ? `更换图标 ${value}` : '选择图标'}
         style={{
           width: '100%',
           display: 'inline-flex',
@@ -98,25 +120,44 @@ function IconPicker({ value, onChange }: IconPickerProps) {
   );
 }
 
-/** 菜单新增/编辑弹窗，从 index.tsx 抽离。
- * 布局借鉴 Admin.NET editMenu.vue：横向标签 + 双列网格（grid + colProps），
- * 短字段两两一行、开关说明收进 label tooltip，保证 720p 视口下整窗免滚动。
- * key/destroyOnHidden 语义保持原样：不同编辑目标重挂载，避免表单残留旧值。 */
 const MenuFormModal: React.FC<MenuFormModalProps> = ({
   target,
+  context,
   menuTreeData,
   permissionTreeData,
+  labels,
+  disabledBranches,
+  onChooseButton,
   onClose,
   onSaved,
 }) => {
   const { message } = App.useApp();
+  const node = target?.mode === 'edit' ? target.node : undefined;
+  const copy = target?.mode === 'create' ? target.copyOf : undefined;
+  const any = node?.anyPermissionNames ?? [];
 
   const initialValues = useMemo<MenuFormValues | undefined>(() => {
     if (!target) return undefined;
     if (target.mode === 'create') {
+      if (target.copyOf) {
+        const source = target.copyOf;
+        return {
+          parentId:
+            source.parentId && canSelectParent(menuTreeData, source.parentId)
+              ? source.parentId
+              : null,
+          type: source.type,
+          title: '',
+          icon: source.icon ?? undefined,
+          orderNo: source.orderNo,
+          isHide: source.isHide,
+          isEnabled: false,
+        };
+      }
       return {
-        parentId: target.parent?.id ?? null,
-        type: MENU_TYPE.Menu,
+        parentId:
+          target.parent?.type === MENU_TYPE.Catalog ? target.parent.id : null,
+        type: target.type ?? MENU_TYPE.Menu,
         title: '',
         orderNo: 100,
         isHide: false,
@@ -129,7 +170,7 @@ const MenuFormModal: React.FC<MenuFormModalProps> = ({
       type: node.type,
       title: node.title,
       name: node.name ?? undefined,
-      path: node.path ?? undefined,
+      path: node.type === MENU_TYPE.Menu ? (node.path ?? undefined) : undefined,
       icon: node.icon ?? undefined,
       orderNo: node.orderNo,
       permissionName: node.permissionName ?? undefined,
@@ -137,16 +178,20 @@ const MenuFormModal: React.FC<MenuFormModalProps> = ({
       isEnabled: node.isEnabled,
       remark: node.remark ?? undefined,
     };
-  }, [target]);
+  }, [target, menuTreeData]);
 
   const submitForm = async (values: MenuFormValues) => {
     const payload: MenuCreateDto = {
       parentId: values.parentId ?? null,
       type: values.type,
-      // 目录类型归一掉残留的路由地址（表单切类型时不清空旧值）
       title: values.title,
       name: values.name ?? null,
-      path: values.type === MENU_TYPE.Menu ? values.path ?? null : null,
+      path:
+        values.type === MENU_TYPE.Menu
+          ? (values.path ?? null)
+          : node?.type === MENU_TYPE.Catalog
+            ? (node.path ?? null)
+            : null,
       icon: values.icon ?? null,
       orderNo: values.orderNo,
       permissionName: values.permissionName ?? null,
@@ -154,19 +199,26 @@ const MenuFormModal: React.FC<MenuFormModalProps> = ({
       isEnabled: values.isEnabled,
       remark: values.remark ?? null,
     };
-    if (target?.mode === 'edit') {
-      // 乐观并发：携带加载时的并发戳，服务端检测到他人修改会返回 409
-      await updateMenu(target.node.id, {
-        ...payload,
-        concurrencyStamp: target.node.concurrencyStamp ?? null,
-      });
-      message.success('菜单已更新');
-    } else {
-      await createMenu(payload);
-      message.success('菜单已创建');
+    try {
+      if (node) {
+        await updateMenu(
+          node.id,
+          {
+            ...payload,
+            concurrencyStamp: node.concurrencyStamp ?? null,
+          },
+          context,
+        );
+      } else {
+        await createMenu(payload, context);
+      }
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+      message.error('菜单或上级已不存在，请刷新后重试');
+      return false;
     }
     onClose();
-    onSaved();
+    onSaved(node ? '更新' : '创建');
     return true;
   };
 
@@ -174,31 +226,50 @@ const MenuFormModal: React.FC<MenuFormModalProps> = ({
     <ModalForm<MenuFormValues>
       title={
         target?.mode === 'edit'
-          ? `编辑菜单 - ${target.node.title}`
-          : `新增菜单${target?.parent ? `（上级：${target.parent.title}）` : ''}`
+          ? `编辑菜单 · ${target.node.title}`
+          : copy
+            ? `复制菜单 · ${copy.title}`
+            : '新增菜单'
       }
-      width={640}
+      width={704}
       open={!!target}
       initialValues={initialValues}
-      key={target?.mode === 'edit' ? `edit-${target.node.id}` : 'create'}
+      key={
+        node?.id ??
+        (copy
+          ? `copy-${copy.id}`
+          : `create-${initialValues?.type}-${initialValues?.parentId}`)
+      }
       grid
-      // 横向标签：labelCol 固定宽度对齐最宽标签「国际化 key」，行高较纵向减半，
-      // 这是 720p 免滚动的关键；双列短字段由各字段的 colProps span=12 组成
       layout="horizontal"
-      labelCol={{ flex: '0 0 108px' }}
+      labelCol={{ flex: '0 0 94px' }}
       wrapperCol={{ flex: '1' }}
       modalProps={{
         destroyOnHidden: true,
         onCancel: onClose,
         centered: true,
+        styles: {
+          body: {
+            maxHeight: 'calc(100dvh - 170px)',
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            paddingInlineEnd: 4,
+          },
+        },
+        okText: '保存菜单',
       }}
       onFinish={submitForm}
     >
-      {/* 上级菜单必须用 TreeSelect：ProFormSelect 的 request 走普通 options 协议，
-          title 不被识别（渲染成裸 id）、children 被拍平（只能选到根节点） */}
+      {copy && (
+        <Col span={24}>
+          <Typography.Paragraph type="secondary">
+            新菜单默认停用，路由和权限需重新选择。
+          </Typography.Paragraph>
+        </Col>
+      )}
       <ProFormTreeSelect
         name="parentId"
-        label="上级菜单"
+        label="上级目录"
         placeholder="顶级"
         allowClear
         colProps={{ span: 24 }}
@@ -206,95 +277,226 @@ const MenuFormModal: React.FC<MenuFormModalProps> = ({
           treeData: menuTreeData,
           treeDefaultExpandAll: true,
           treeLine: true,
+          showSearch: true,
+          treeNodeFilterProp: 'title',
         }}
       />
-      {/* Admin.NET 同款：类型用 radio 平铺，比下拉少一次点击且始终可见 */}
-      <ProFormRadio.Group
-        name="type"
-        label="类型"
-        colProps={{ span: 24 }}
-        rules={[{ required: true }]}
-        options={[
-          { value: MENU_TYPE.Catalog, label: '目录（分组）' },
-          { value: MENU_TYPE.Menu, label: '菜单（页面）' },
-        ]}
-      />
+      <Col span={24}>
+        <Form.Item
+          name="type"
+          label="菜单类型"
+          rules={[{ required: true }]}
+          getValueFromEvent={(event) => {
+            if (event.target.value === 'button') {
+              onChooseButton?.();
+              return initialValues?.type;
+            }
+            return event.target.value;
+          }}
+        >
+          <Radio.Group>
+            <Radio value={MENU_TYPE.Catalog}>目录</Radio>
+            <Radio
+              value={MENU_TYPE.Menu}
+              disabled={
+                node?.type === MENU_TYPE.Catalog && node.children.length > 0
+              }
+            >
+              菜单
+            </Radio>
+            {onChooseButton && target?.mode === 'create' && !copy && (
+              <Radio value="button">按钮</Radio>
+            )}
+          </Radio.Group>
+        </Form.Item>
+      </Col>
       <ProFormText
         name="title"
-        label="显示名"
-        placeholder="如：用户"
-        colProps={{ span: 12 }}
-        rules={[{ required: true, message: '请输入显示名' }]}
+        label="菜单名称"
+        placeholder="请输入名称"
+        colProps={{ xs: 24, sm: 12 }}
+        rules={[{ required: true, whitespace: true, message: '请输入名称' }]}
+        fieldProps={{ maxLength: 64 }}
       />
-      <ProFormText
-        name="name"
-        label="国际化 key"
-        placeholder="如 users（可选）"
-        colProps={{ span: 12 }}
-      />
-      {/* 路由地址仅菜单（页面）类型展示（Admin.NET/芋道的类型驱动字段收敛同款）——
-          目录隐藏防误填；校验口径与后端 MenuTypeMismatch 一致 */}
+      <Col xs={24} sm={12}>
+        <Form.Item name="icon" label="图标">
+          <IconPicker />
+        </Form.Item>
+      </Col>
       <ProFormDependency name={['type']}>
         {({ type }) =>
           type === MENU_TYPE.Menu ? (
             <ProFormSelect
               name="path"
               label="路由地址"
-              placeholder="从注册表选择"
-              colProps={{ span: 12 }}
-              // 字段已被 ProFormDependency 收敛到仅 type=Menu 时挂载，
-              // 「类型必须是菜单」的前提由挂载条件保证，这里只判必填
-              rules={[{ required: true, message: '菜单类型必须选择路由地址' }]}
+              placeholder="搜索页面名称或路由"
+              colProps={{ span: 24 }}
+              rules={[{ required: true, message: '请选择路由地址' }]}
               fieldProps={{ showSearch: true, optionFilterProp: 'label' }}
-              options={routeRegistry.map((x) => ({
-                value: x.path,
-                label: `${x.label} (${x.path})`,
+              options={routeRegistry.map((item) => ({
+                value: item.path,
+                label: `${[item.parent, item.title].filter(Boolean).join(' / ')}（${item.path}）`,
               }))}
             />
           ) : null
         }
       </ProFormDependency>
-      {/* 自定义图标网格面板：Form.Item 直接绑定 value/onChange，与 ProForm 字段同数据流 */}
-      <Col span={12}>
-        <Form.Item name="icon" label="图标">
-          <IconPicker />
-        </Form.Item>
-      </Col>
-      <ProFormTreeSelect
-        name="permissionName"
-        label="绑定权限"
-        placeholder="可选，绑定后需该权限授予才可见"
-        allowClear
-        colProps={{ span: 12 }}
-        fieldProps={{
-          treeData: permissionTreeData,
-          showSearch: true,
-          treeNodeFilterProp: 'title',
-          treeDefaultExpandAll: true,
-          treeLine: true,
-        }}
-      />
       <ProFormDigit
         name="orderNo"
         label="排序"
         min={0}
         max={9999}
-        colProps={{ span: 12 }}
+        colProps={{ xs: 24, sm: 12 }}
         fieldProps={{ precision: 0 }}
-      />
-      <ProFormSwitch
-        name="isHide"
-        label="隐藏"
-        tooltip="不出现在侧边菜单，但页面路由可达"
-        colProps={{ span: 12 }}
+        rules={[{ required: true, message: '请输入排序值' }]}
       />
       <ProFormSwitch
         name="isEnabled"
         label="启用"
-        tooltip="停用后整棵子树不可见"
-        colProps={{ span: 12 }}
+        colProps={{ xs: 24, sm: 12 }}
       />
-      <ProFormText name="remark" label="备注" placeholder="可选" colProps={{ span: 24 }} />
+      <ProFormDependency
+        name={[
+          'permissionName',
+          'isEnabled',
+          'isHide',
+          'type',
+          'parentId',
+          'path',
+        ]}
+      >
+        {({ permissionName, isEnabled, isHide, type, parentId, path }) => {
+          const status = !isEnabled
+            ? '此项和所有子菜单都不会显示。'
+            : disabledBranches.has(parentId)
+              ? `上级「${disabledBranches.get(parentId)}」停用，此项和子菜单均不显示。`
+              : isHide
+                ? '此项隐藏，符合条件的子菜单可上移显示。'
+                : undefined;
+          const removed = node?.permissionName && !permissionName;
+          const routeChanged =
+            node?.type === MENU_TYPE.Menu &&
+            (type !== MENU_TYPE.Menu || (path && node.path !== path));
+          if (!status && !removed && !routeChanged) return null;
+          return (
+            <Col span={24} style={{ marginBlockEnd: 12 }} aria-live="polite">
+              {status && (
+                <div>
+                  <Typography.Text type="secondary">{status}</Typography.Text>
+                </div>
+              )}
+              {removed && (
+                <div>
+                  <Typography.Text type="warning">
+                    移除必需权限可能扩大菜单的显示范围。
+                  </Typography.Text>
+                </div>
+              )}
+              {routeChanged && (
+                <div>
+                  <Typography.Text type="warning">
+                    更改页面将重置按钮配置，角色授权不变。
+                  </Typography.Text>
+                </div>
+              )}
+            </Col>
+          );
+        }}
+      </ProFormDependency>
+      <Col span={24}>
+        <details>
+          <summary style={{ cursor: 'pointer', marginBlockEnd: 12 }}>
+            更多设置
+            <ProFormDependency name={['permissionName']}>
+              {({ permissionName }) => (
+                <Typography.Text type="secondary">
+                  {permissionName || any.length ? ' · 已设置侧栏权限' : ''}
+                </Typography.Text>
+              )}
+            </ProFormDependency>
+          </summary>
+          <Row>
+            <ProFormTreeSelect
+              name="permissionName"
+              label="必需权限"
+              tooltip="仅限制侧栏显示，不修改角色授权。"
+              placeholder="可选，搜索权限名称或标识"
+              allowClear
+              colProps={{ span: 24 }}
+              fieldProps={{
+                treeData: permissionTreeData,
+                showSearch: true,
+                treeNodeFilterProp: 'title',
+                treeDefaultExpandAll: true,
+                treeLine: true,
+              }}
+            />
+            <ProFormDependency name={['type', 'permissionName', 'path']}>
+              {({ type, permissionName, path }) => (
+                <Col span={24}>
+                  <section aria-label="侧栏显示预览" aria-live="polite">
+                    {any.length > 0 && (
+                      <Form.Item label="模板条件" tooltip="模板条件只读。">
+                        <MenuConditions
+                          required={permissionName}
+                          any={any}
+                          labels={labels}
+                        />
+                      </Form.Item>
+                    )}
+                    {type === MENU_TYPE.Menu &&
+                      path &&
+                      node?.path === path &&
+                      !!node?.pagePermissionNames?.length && (
+                        <Form.Item label="页面按钮">
+                          <details>
+                            <summary style={{ cursor: 'pointer' }}>
+                              查看 {node.pagePermissionNames.length} 项
+                            </summary>
+                            <ul
+                              style={{
+                                marginBlock: 0,
+                                paddingInlineStart: '1.5em',
+                                overflowWrap: 'anywhere',
+                              }}
+                            >
+                              {node.pagePermissionNames.map((name) => (
+                                <li key={name}>
+                                  {labels.get(name)}{' '}
+                                  <Typography.Text code>{name}</Typography.Text>
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        </Form.Item>
+                      )}
+                  </section>
+                </Col>
+              )}
+            </ProFormDependency>
+            <ProFormSwitch
+              name="isHide"
+              label="隐藏此项"
+              tooltip="只隐藏当前节点，符合条件的子菜单可上移显示。"
+              colProps={{ xs: 24, sm: 12 }}
+            />
+            <ProFormText
+              name="name"
+              label="国际化键"
+              placeholder="可选"
+              fieldProps={{ maxLength: 64 }}
+              colProps={{ xs: 24, sm: 12 }}
+            />
+            <ProFormText
+              name="remark"
+              label="备注"
+              placeholder="可选"
+              fieldProps={{ maxLength: 256 }}
+              colProps={{ span: 24 }}
+            />
+          </Row>
+        </details>
+      </Col>
     </ModalForm>
   );
 };

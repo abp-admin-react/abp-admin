@@ -5,24 +5,13 @@ import {
   type ProColumns,
   ProFormSelect,
   ProFormText,
+  ProTable,
   QueryFilter,
 } from '@ant-design/pro-components';
-import { useAccess } from '@umijs/max';
-import { AgGridReact } from 'ag-grid-react';
-import {
-  App,
-  Button,
-  Button as GridButton,
-  Space as GridControls,
-  Popconfirm,
-  Space,
-  Tabs,
-  Tag,
-  theme,
-} from 'antd';
+import { useAccess, useSearchParams } from '@umijs/max';
+import { App, Button, Grid, Popconfirm, Space, Tabs, Tag } from 'antd';
 import React, { useState } from 'react';
-import type { GridQuery } from '@/abp/gridQuery';
-import { getOpenIddictApplications } from '@/abp/openIddictApplications';
+import { queryOpenIddictApplications } from '@/abp/openIddictApplications';
 import {
   type OpenIddictAuthorizationDto,
   type OpenIddictTokenDto,
@@ -33,103 +22,169 @@ import {
   revokeOpenIddictToken,
   revokeOpenIddictTokensBySubject,
 } from '@/abp/openIddictTokens';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
+import UserNameWithId from '@/components/UserNameWithId';
+import { useEmployeeDirectoryRefresh } from '@/hooks/useEmployeeDirectoryRefresh';
+import { formatForDisplay } from '@/utils/time';
 
-const STATUS_COLORS: Record<string, string> = {
-  valid: 'success',
-  active: 'success',
-  revoked: 'error',
-  rejected: 'error',
-  redeemed: 'default',
-  expired: 'warning',
-  inactive: 'warning',
+const statuses: Record<string, { text: string; color: string }> = {
+  valid: { text: '有效', color: 'success' },
+  active: { text: '生效中', color: 'success' },
+  revoked: { text: '已吊销', color: 'error' },
+  rejected: { text: '已拒绝', color: 'error' },
+  redeemed: { text: '已兑换', color: 'default' },
+  expired: { text: '已过期', color: 'warning' },
+  inactive: { text: '未激活', color: 'warning' },
+};
+
+const tokenLabel = (type?: string | null) => {
+  const short = type?.replace(
+    /^urn:(?:ietf|openiddict):params:oauth:token-type:/,
+    '',
+  );
+  const labels: Record<string, string> = {
+    access_token: '访问令牌',
+    refresh_token: '刷新令牌',
+    id_token: '身份令牌',
+    authorization_code: '授权码',
+    device_code: '设备码',
+    user_code: '用户码',
+  };
+  return short ? (labels[short] ?? short) : '—';
 };
 
 const statusTag = (status?: string | null) =>
-  status ? <Tag color={STATUS_COLORS[status] ?? 'default'}>{status}</Tag> : '-';
+  status ? (
+    <Tag title={status} color={statuses[status]?.color}>
+      {statuses[status]?.text ?? status}
+    </Tag>
+  ) : (
+    '-'
+  );
+
+const userColumn = {
+  sorter: true,
+  title: '用户名',
+  dataIndex: 'userDisplayName',
+  width: 132,
+  render: (
+    _: React.ReactNode,
+    row: OpenIddictTokenDto | OpenIddictAuthorizationDto,
+  ) => <UserNameWithId id={row.subject} name={row.userDisplayName} />,
+};
+
+const search = {
+  label: '搜索当前列表',
+  placeholder: '搜索用户名、用户 ID 或应用',
+};
 
 const TokenManagement: React.FC = () => {
+  const compact = Grid.useBreakpoint().xs;
   const { message } = App.useApp();
-  const { token } = theme.useToken();
   const access = useAccess();
-  const [revokeOpen, setRevokeOpen] = useState(false);
-  const [filter, setFilter] = useState<{
+  const [params, setParams] = useSearchParams();
+  const applicationId = params.get('applicationId');
+  const [showScope, setShowScope] = useState(false);
+  const appSearch = React.useRef<AbortController>(undefined);
+  const [criteria, setCriteria] = useState<{
     subject?: string;
-    applicationId?: string;
-    type?: string;
-    status?: string;
+    application?: { value: string; label: string };
   }>({});
-  const [applications, setApplications] = useState<
-    { value: string; label: string }[]
-  >([]);
-
+  const canChooseApp = access.canManageOpenIddictApplications && !applicationId;
+  const filter = {
+    subject: criteria.subject,
+    applicationId: canChooseApp
+      ? criteria.application?.value
+      : applicationId || undefined,
+  };
+  const scope = JSON.stringify(filter);
   React.useEffect(() => {
-    if (!access.canManageOpenIddictApplications) return;
-    getOpenIddictApplications({ current: 1, pageSize: 100 })
-      .then((res) =>
-        setApplications(
-          (res.items ?? []).map((x) => ({
-            value: x.id,
-            label: x.clientId ?? x.id,
-          })),
-        ),
-      )
-      .catch(() => undefined);
-  }, [access.canManageOpenIddictApplications]);
+    if (!canChooseApp) setCriteria(({ subject }) => ({ subject }));
+    return () => appSearch.current?.abort();
+  }, [canChooseApp]);
 
   const tokenColumns: ProColumns<OpenIddictTokenDto>[] = [
-    { title: '应用', dataIndex: 'applicationClientId', ellipsis: true },
+    userColumn,
     {
+      sorter: true,
+      title: '应用',
+      dataIndex: 'applicationClientId',
+      width: 136,
+      ellipsis: true,
+    },
+    {
+      sorter: true,
       title: '类型',
       dataIndex: 'type',
-      width: 130,
-      renderText: (v) =>
-        v === 'refresh_token' ? (
-          <Tag color="processing">refresh_token</Tag>
-        ) : (
-          (v ?? '-')
-        ),
+      width: 93,
+      ellipsis: true,
+      render: (_, r) => (
+        <span title={r.type ?? undefined}>{tokenLabel(r.type)}</span>
+      ),
     },
     {
+      sorter: true,
       title: '状态',
       dataIndex: 'status',
-      width: 100,
+      width: 85,
       render: (_, record) => statusTag(record.status),
     },
-    { title: '用户', dataIndex: 'subject', ellipsis: true, copyable: true },
     {
-      title: '签发时间',
-      dataIndex: 'creationDate',
-      width: 165,
-      renderText: (v) => (v ? new Date(v).toLocaleString() : '-'),
-    },
-    {
+      sorter: true,
       title: '过期时间',
       dataIndex: 'expirationDate',
-      width: 165,
-      renderText: (v) => (v ? new Date(v).toLocaleString() : '-'),
+      width: 162,
+      valueType: 'dateTime',
+      render: (_, r) => formatForDisplay(r.expirationDate),
     },
     {
+      sorter: true,
+      title: '签发时间',
+      dataIndex: 'creationDate',
+      width: 174,
+      valueType: 'dateTime',
+      render: (_, r) => formatForDisplay(r.creationDate),
+    },
+    {
+      fixed: 'right' as const,
       title: '操作',
       valueType: 'option',
-      width: 90,
+      width: 64,
       render: (_, record) =>
         record.status !== 'revoked' && access.canRevokeTokens
           ? [
               <Popconfirm
                 key="revoke"
-                title="确认吊销该令牌？"
-                description="刷新/引用令牌立即失效；自包含访问令牌按 OAuth2 语义到期前仍有效。"
+                title={`仅吊销这条${tokenLabel(record.type)}？`}
+                description={
+                  <div style={{ maxWidth: 320, overflowWrap: 'anywhere' }}>
+                    {record.applicationClientId || record.applicationId} ·{' '}
+                    {record.userDisplayName || record.subject}
+                    <br />
+                    令牌 ID {record.id}
+                    <br />
+                    过期时间 {formatForDisplay(record.expirationDate)}
+                    <br />
+                    已签发的自包含访问令牌可能在到期前仍有效。
+                  </div>
+                }
+                okButtonProps={{ danger: true }}
+                okText="吊销此令牌"
+                cancelText="取消"
                 onConfirm={async () => {
                   await revokeOpenIddictToken(record.id);
                   message.success('已吊销');
                   tokenGrid.refresh();
                 }}
               >
-                <a style={{ color: token.colorError }}>吊销</a>
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 0 }}
+                  danger
+                >
+                  吊销
+                </Button>
               </Popconfirm>,
             ]
           : ['-'],
@@ -137,32 +192,60 @@ const TokenManagement: React.FC = () => {
   ];
 
   const authColumns: ProColumns<OpenIddictAuthorizationDto>[] = [
-    { title: '应用', dataIndex: 'applicationClientId', ellipsis: true },
-    { title: '用户', dataIndex: 'subject', ellipsis: true, copyable: true },
+    userColumn,
     {
+      sorter: true,
+      title: '应用',
+      dataIndex: 'applicationClientId',
+      width: 136,
+      ellipsis: true,
+    },
+    {
+      sorter: true,
       title: '状态',
       dataIndex: 'status',
       width: 100,
       render: (_, record) => statusTag(record.status),
     },
-    { title: 'Scopes', dataIndex: 'scopes', ellipsis: true },
     {
-      title: '授权时间',
-      dataIndex: 'creationDate',
-      width: 165,
-      renderText: (v) => (v ? new Date(v).toLocaleString() : '-'),
+      sorter: true,
+      title: '授权范围',
+      dataIndex: 'scopes',
+      width: 180,
+      ellipsis: true,
     },
     {
+      sorter: true,
+      title: '授权时间',
+      dataIndex: 'creationDate',
+      render: (_, r) => formatForDisplay(r.creationDate),
+      width: 165,
+      valueType: 'dateTime',
+    },
+    {
+      fixed: 'right' as const,
       title: '操作',
       valueType: 'option',
-      width: 90,
+      width: 64,
       render: (_, record) =>
         record.status !== 'revoked' && access.canRevokeTokens
           ? [
               <Popconfirm
                 key="revoke"
-                title="确认吊销该授权？"
-                description="会连带吊销该授权下的全部令牌。"
+                title="吊销整条授权及名下全部令牌？"
+                description={
+                  <div style={{ maxWidth: 320, overflowWrap: 'anywhere' }}>
+                    {record.applicationClientId || record.applicationId} ·{' '}
+                    {record.userDisplayName || record.subject}
+                    <br />
+                    授权 ID {record.id}
+                    <br />
+                    授权范围 {record.scopes || '—'}
+                  </div>
+                }
+                okButtonProps={{ danger: true }}
+                okText="吊销授权及令牌"
+                cancelText="取消"
                 onConfirm={async () => {
                   await revokeOpenIddictAuthorization(record.id);
                   message.success('已吊销');
@@ -170,7 +253,14 @@ const TokenManagement: React.FC = () => {
                   tokenGrid.refresh();
                 }}
               >
-                <a style={{ color: token.colorError }}>吊销</a>
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 0 }}
+                  danger
+                >
+                  吊销
+                </Button>
               </Popconfirm>,
             ]
           : ['-'],
@@ -180,34 +270,106 @@ const TokenManagement: React.FC = () => {
   const sharedFilter = (
     <QueryFilter
       layout="inline"
+      defaultCollapsed={false}
+      collapseRender={false}
+      onInit={(_, form) => form.setFieldsValue(criteria)}
+      onReset={() => setCriteria({})}
       onFinish={async (values) => {
-        setFilter(values as typeof filter);
+        setCriteria({
+          subject: values.subject?.trim() || undefined,
+          application: values.application,
+        });
       }}
     >
-      <ProFormText name="subject" label="用户 Id" placeholder="subject" />
-      {access.canManageOpenIddictApplications && (
+      <ProFormText
+        name="subject"
+        label="用户 ID"
+        placeholder="精确匹配用户 ID"
+      />
+      {canChooseApp && (
         <ProFormSelect
-          name="applicationId"
+          name="application"
           label="应用"
           placeholder="全部"
-          options={applications}
-          fieldProps={{ showSearch: true, optionFilterProp: 'label' }}
+          preserve={false}
+          debounceTime={250}
+          request={async ({ keyWords }) => {
+            appSearch.current?.abort();
+            const controller = new AbortController();
+            appSearch.current = controller;
+            const { items } = await queryOpenIddictApplications(
+              {
+                skipCount: 0,
+                maxResultCount: 50,
+                keyword: keyWords?.trim() || undefined,
+                filters: [],
+                sort: [],
+              },
+              controller.signal,
+            );
+            if (controller.signal.aborted) return [];
+            return items.map(({ id, clientId }) => ({
+              value: id,
+              label: clientId ?? id,
+            }));
+          }}
+          fieldProps={{
+            showSearch: true,
+            filterOption: false,
+            labelInValue: true,
+          }}
         />
       )}
     </QueryFilter>
   );
 
-  /** 页头标题行已全局隐藏，页面级操作挂在 Tabs 页签栏右侧（两个 tab 共用） */
   const tabExtra = (
-    <Space>
+    <Space wrap>
+      <Button
+        aria-expanded={showScope}
+        onClick={() => setShowScope(!showScope)}
+      >
+        {showScope ? '收起范围' : '限定范围'}
+      </Button>
       {access.canRevokeTokens ? (
-        <Button
-          key="by-subject"
-          icon={<StopOutlined />}
-          onClick={() => setRevokeOpen(true)}
+        <ModalForm<{ subject: string }>
+          title="按用户吊销全部令牌"
+          width={480}
+          trigger={
+            <Button icon={<StopOutlined />}>
+              {filter.applicationId ? '按用户吊销（所有应用）' : '按用户吊销'}
+            </Button>
+          }
+          modalProps={{ destroyOnHidden: true }}
+          initialValues={{ subject: '' }}
+          submitter={{
+            searchConfig: { submitText: '确认吊销所有应用令牌' },
+            submitButtonProps: { danger: true },
+          }}
+          onFinish={async (values) => {
+            if (!access.canRevokeTokens) return false;
+            const subject = (values.subject ?? '').trim();
+            if (!subject) {
+              message.warning('请输入用户 ID');
+              return false;
+            }
+            const count = await revokeOpenIddictTokensBySubject(subject);
+            message.success(`已吊销 ${count} 个令牌`);
+            tokenGrid.refresh();
+            authGrid.refresh();
+            return true;
+          }}
         >
-          按用户吊销
-        </Button>
+          <p>
+            此操作跨越所有应用，不受当前列表筛选限制。已签发的自包含访问令牌可能在到期前仍有效。
+          </p>
+          <ProFormText
+            name="subject"
+            label="用户 ID"
+            placeholder="用户 ID"
+            rules={[{ required: true, message: '请输入用户 ID' }]}
+          />
+        </ModalForm>
       ) : null}
       {access.canPruneTokens ? (
         <Popconfirm
@@ -228,86 +390,87 @@ const TokenManagement: React.FC = () => {
     </Space>
   );
 
-  const tokenGrid = useSearchableRemoteGrid<OpenIddictTokenDto>({
-    columnDefs: toGridColumns<OpenIddictTokenDto>(tokenColumns, {
-      pro: true,
-      kinds: {},
-    }),
-    ariaLabel: '令牌',
-    getRowId: ({ data }) => String(data.id),
-    pageSize: 10,
-    query: React.useCallback(
-      (input: GridQuery, signal: AbortSignal) =>
-        queryOpenIddictTokens(filter, input, signal),
-      [filter],
-    ),
-  });
-  const authGrid = useSearchableRemoteGrid<OpenIddictAuthorizationDto>({
-    columnDefs: toGridColumns<OpenIddictAuthorizationDto>(authColumns, {
-      pro: true,
-      kinds: {},
-    }),
-    ariaLabel: '授权',
-    getRowId: ({ data }) => String(data.id),
-    pageSize: 10,
-    query: React.useCallback(
-      (input: GridQuery, signal: AbortSignal) =>
-        queryOpenIddictAuthorizations(filter, input, signal),
-      [filter],
-    ),
-  });
+  const tokenGrid = useProQuery<OpenIddictTokenDto>(
+    (input, signal) => queryOpenIddictTokens(filter, input, signal),
+    {
+      name: '令牌',
+      remember: true,
+      columns: tokenColumns,
+      search,
+      recordId: scope,
+    },
+  );
+  const authGrid = useProQuery<OpenIddictAuthorizationDto>(
+    (input, signal) => queryOpenIddictAuthorizations(filter, input, signal),
+    {
+      name: '授权',
+      remember: true,
+      columns: authColumns,
+      search,
+      recordId: scope,
+    },
+  );
+
+  useEmployeeDirectoryRefresh(
+    access.canManageUsers ? tokenGrid.refresh : undefined,
+  );
+  useEmployeeDirectoryRefresh(
+    access.canManageUsers ? authGrid.refresh : undefined,
+  );
 
   return (
     <PageContainer>
-      {/* 校验失败返回 false 保持弹窗开启，不会像 modal.confirm 那样被直接关掉 */}
-      <ModalForm<{ subject: string }>
-        title="按用户吊销全部令牌"
-        width={480}
-        open={revokeOpen}
-        onOpenChange={setRevokeOpen}
-        modalProps={{ destroyOnHidden: true }}
-        initialValues={{ subject: '' }}
-        onFinish={async (values) => {
-          const subject = (values.subject ?? '').trim();
-          if (!subject) {
-            message.warning('请输入用户 Id');
-            return false;
-          }
-          const count = await revokeOpenIddictTokensBySubject(subject);
-          message.success(`已吊销 ${count} 个令牌`);
-          tokenGrid.refresh();
-          authGrid.refresh();
-          return true;
-        }}
-      >
-        <div style={{ marginBottom: 8, color: 'rgba(0,0,0,0.45)' }}>
-          该用户在所有应用下的令牌都会被吊销（等效强制其在所有客户端重新登录）。
-        </div>
-        <ProFormText
-          name="subject"
-          label="用户 Id（subject）"
-          placeholder="用户 Id（subject）"
-          rules={[{ required: true, message: '请输入用户 Id' }]}
-        />
-      </ModalForm>
-      {sharedFilter}
+      {applicationId && (
+        <Space wrap style={{ marginBottom: 12 }}>
+          <span>仅查看应用 ID {applicationId} 的令牌和授权</span>
+          <Button type="link" onClick={() => setParams({}, { replace: true })}>
+            查看全部应用
+          </Button>
+        </Space>
+      )}
+      {(criteria.subject || (canChooseApp && criteria.application)) && (
+        <Space wrap style={{ marginBottom: 8, overflowWrap: 'anywhere' }}>
+          {criteria.subject && <span>用户 ID {criteria.subject}</span>}
+          {canChooseApp && criteria.application && (
+            <span title={criteria.application.value}>
+              应用 {criteria.application.label}
+            </span>
+          )}
+          <Button
+            type="link"
+            onClick={() => {
+              setCriteria({});
+              setShowScope(false);
+            }}
+          >
+            清除限定
+          </Button>
+        </Space>
+      )}
+      {showScope && sharedFilter}
+      {compact && tabExtra}
       <Tabs
-        tabBarExtraContent={tabExtra}
+        tabBarExtraContent={compact ? undefined : tabExtra}
         items={[
           {
             key: 'tokens',
             label: '令牌',
             children: (
               <>
-                <GridControls wrap style={{ marginBottom: 8 }}>
-                  {tokenGrid.searchBox}
-                  {tokenGrid.hasFilters && (
-                    <GridButton onClick={tokenGrid.clearFilters}>
-                      清空筛选
-                    </GridButton>
-                  )}
-                </GridControls>
-                <AgGridReact<OpenIddictTokenDto> {...tokenGrid.gridProps} />
+                <div className="admin-table-toolbar">{tokenGrid.searchBox}</div>
+                <ProTable<OpenIddictTokenDto>
+                  key={scope}
+                  {...listDefaults}
+                  aria-label="令牌"
+                  scroll={{ x: 846 }}
+                  rowKey="id"
+                  columns={tokenColumns}
+                  pagination={{
+                    ...listDefaults.pagination,
+                    defaultPageSize: 10,
+                  }}
+                  {...tokenGrid.queryProps}
+                />
               </>
             ),
           },
@@ -316,16 +479,19 @@ const TokenManagement: React.FC = () => {
             label: '授权',
             children: (
               <>
-                <GridControls wrap style={{ marginBottom: 8 }}>
-                  {authGrid.searchBox}
-                  {authGrid.hasFilters && (
-                    <GridButton onClick={authGrid.clearFilters}>
-                      清空筛选
-                    </GridButton>
-                  )}
-                </GridControls>
-                <AgGridReact<OpenIddictAuthorizationDto>
-                  {...authGrid.gridProps}
+                <div className="admin-table-toolbar">{authGrid.searchBox}</div>
+                <ProTable<OpenIddictAuthorizationDto>
+                  key={scope}
+                  {...listDefaults}
+                  aria-label="授权"
+                  scroll={{ x: 777 }}
+                  rowKey="id"
+                  columns={authColumns}
+                  pagination={{
+                    ...listDefaults.pagination,
+                    defaultPageSize: 10,
+                  }}
+                  {...authGrid.queryProps}
                 />
               </>
             ),

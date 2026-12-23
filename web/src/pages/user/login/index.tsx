@@ -1,8 +1,8 @@
-/** 登录入口：裸域名进入 Host；子域名、?tenant= 和邮件链接仍指定租户。 */
 import { Helmet, history } from '@umijs/max';
 import { Alert, App, Button, Card, Input, Space, Spin, Typography } from 'antd';
 import { createStyles } from 'antd-style';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { loginWithMagicLink } from '@/abp/account';
 import { findTenantByName } from '@/abp/config';
 import { applyTokensForNewSession, startLogin } from '@/abp/oidc';
@@ -68,7 +68,6 @@ const Login: React.FC = () => {
   const [magicWorking, setMagicWorking] = useState(!!magic);
   const [magicError, setMagicError] = useState<string | null>(null);
   const [otpCode, setOtpCode] = useState('');
-  // 邮件链接凭据只能消费一次，避免 effect 重跑导致重复提交。
   const magicStartedRef = useRef(false);
 
   useEffect(() => {
@@ -122,7 +121,6 @@ const Login: React.FC = () => {
         return;
       }
 
-      // 裸域名不询问租户。先让出一次，被清理的 effect 不能再发起登录。
       await Promise.resolve();
       if (active) {
         setMode({ kind: entry.retry ? 'host-retry' : 'host' });
@@ -145,7 +143,6 @@ const Login: React.FC = () => {
 
   const rememberMagicTenant = async (tenantName?: string) => {
     if (!tenantName) {
-      // Host 邮件没有租户。留下的旧租户会在换票之后继续附在 __tenant 上。
       setStoredTenant(null);
       return true;
     }
@@ -218,7 +215,6 @@ const Login: React.FC = () => {
       return;
     }
     magicStartedRef.current = true;
-    // 从地址栏去掉一次性凭据。租户留下，刷新后仍进这封邮件的租户，而不是 Host。
     const next = new URLSearchParams();
     if (magic.tenantName) {
       next.set('tenant', magic.tenantName);

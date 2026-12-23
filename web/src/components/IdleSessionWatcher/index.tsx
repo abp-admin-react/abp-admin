@@ -1,7 +1,9 @@
 import { useModel } from '@umijs/max';
 import { App } from 'antd';
-import React, { useEffect, useRef } from 'react';
+import type React from 'react';
+import { useEffect, useRef } from 'react';
 import { logout } from '@/abp/oidc';
+import { STORAGE_KEYS } from '@/abp/storageKeys';
 
 const ACTIVITY_EVENTS = [
   'mousemove',
@@ -11,20 +13,10 @@ const ACTIVITY_EVENTS = [
   'touchstart',
 ] as const;
 
-/** 跨标签页共享最近活动时间。`storage` 事件只在「其它标签」触发。 */
-import { STORAGE_KEYS } from '@/abp/storageKeys';
-
-/** 最后活动时间键，见 storageKeys.ts。 */
 const LAST_ACTIVITY_KEY = STORAGE_KEYS.idleLastActivity;
 
-/** 写 localStorage / 重装定时器的最小间隔，避免 mousemove 打满主线程。 */
 const THROTTLE_MS = 1000;
 
-/**
- * T4.4：SPA 空闲超时。设置项 AbpAdmin.Account.IdleSessionTimeoutMinutes，0 关闭。
- * 活动时间写入 localStorage，其它标签通过 storage 事件重置倒计时，避免「一页闲着、另一页还在用」被踢。
- * 这只覆盖本浏览器源下的标签；服务端会话撤销仍由 Identity session 中间件负责。
- */
 const IdleSessionWatcher: React.FC = () => {
   const { message } = App.useApp();
   const { initialState } = useModel('@@initialState');
@@ -37,8 +29,6 @@ const IdleSessionWatcher: React.FC = () => {
   const lastWriteRef = useRef(0);
 
   useEffect(() => {
-    // 三重闸门：未登录不启用；设置值是非法数字串→NaN 不启用；0/缺失
-    // （Number(undefined ?? 0) === 0）= 功能显式关闭
     if (
       !initialState?.currentUser?.userid ||
       !Number.isFinite(minutes) ||
@@ -57,13 +47,10 @@ const IdleSessionWatcher: React.FC = () => {
           return parsed;
         }
       } catch {
-        // 隐私模式写不了 storage 时退回本标签计时。
       }
       return Date.now();
     };
 
-    // 以 fromTs 为基准重装登出定时器；remain 夹到 0：基准时间已超期时立即触发登出，
-    // 而不是给 setTimeout 传负数（会当作 0，行为一样，但语义要写明是有意的）
     const arm = (fromTs: number) => {
       if (timerRef.current) {
         window.clearTimeout(timerRef.current);
@@ -83,9 +70,7 @@ const IdleSessionWatcher: React.FC = () => {
       lastWriteRef.current = now;
       try {
         window.localStorage.setItem(LAST_ACTIVITY_KEY, String(now));
-      } catch {
-        // 写失败不影响本标签倒计时。
-      }
+      } catch {}
       arm(now);
     };
 

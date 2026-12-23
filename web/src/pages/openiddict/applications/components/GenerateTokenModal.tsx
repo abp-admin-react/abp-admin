@@ -4,20 +4,22 @@ import {
   ProFormText,
 } from '@ant-design/pro-components';
 import { Alert, Modal, Typography } from 'antd';
-import React, { useState } from 'react';
+import type React from 'react';
+import { useState } from 'react';
 import { generateOpenIddictAccessToken } from '@/abp/openIddictApplications';
 
-export type GenerateTokenModalProps = {
+type GenerateTokenModalProps = {
   applicationId: string;
   clientId?: string | null;
   assignedScopes: string[];
+  onClose: () => void;
 };
 
-/** 生成 Access Token：secret 由调用者输入（已存的是哈希读不回来），不写入任何本地存储 */
 const GenerateTokenModal: React.FC<GenerateTokenModalProps> = ({
   applicationId,
   clientId,
   assignedScopes,
+  onClose,
 }) => {
   const [tokenResult, setTokenResult] = useState<{
     accessToken: string;
@@ -26,11 +28,14 @@ const GenerateTokenModal: React.FC<GenerateTokenModalProps> = ({
     grantedScopes: string[];
   }>();
 
-  return (
-    <>
+  if (!tokenResult)
+    return (
       <ModalForm
         title={`生成 Access Token - ${clientId ?? ''}`}
-        trigger={<a>生成 Access Token</a>}
+        open
+        onOpenChange={(open) => {
+          if (!open) onClose();
+        }}
         modalProps={{ destroyOnHidden: true }}
         onFinish={async (values) => {
           const result = await generateOpenIddictAccessToken(applicationId, {
@@ -38,7 +43,7 @@ const GenerateTokenModal: React.FC<GenerateTokenModalProps> = ({
             scopes: values.scopes,
           });
           setTokenResult(result);
-          return true;
+          return false;
         }}
       >
         <ProFormText.Password
@@ -59,38 +64,27 @@ const GenerateTokenModal: React.FC<GenerateTokenModalProps> = ({
           }))}
         />
       </ModalForm>
-      <Modal
-        title="Access Token"
-        open={!!tokenResult}
-        footer={null}
-        onCancel={() => setTokenResult(undefined)}
-      >
-        {tokenResult && (
-          <>
-            <Alert
-              type="warning"
-              showIcon
-              title="此 token 仅显示一次，请妥善保存"
-              style={{ marginBottom: 16 }}
-            />
-            <Typography.Paragraph copyable={{ text: tokenResult.accessToken }}>
-              <Typography.Text
-                code
-                ellipsis={{ tooltip: tokenResult.accessToken }}
-              >
-                {tokenResult.accessToken}
-              </Typography.Text>
-            </Typography.Paragraph>
-            <Typography.Paragraph type="secondary">
-              类型：{tokenResult.tokenType}；有效期：
-              {tokenResult.expiresInSeconds} 秒
-              {tokenResult.grantedScopes.length > 0 &&
-                `；scopes：${tokenResult.grantedScopes.join(' ')}`}
-            </Typography.Paragraph>
-          </>
-        )}
-      </Modal>
-    </>
+    );
+  return (
+    <Modal title="Access Token" open footer={null} onCancel={onClose}>
+      <Alert
+        type="warning"
+        showIcon
+        title="此 token 仅显示一次，请妥善保存"
+        style={{ marginBottom: 16 }}
+      />
+      <Typography.Paragraph copyable={{ text: tokenResult.accessToken }}>
+        <Typography.Text code ellipsis={{ tooltip: tokenResult.accessToken }}>
+          {tokenResult.accessToken}
+        </Typography.Text>
+      </Typography.Paragraph>
+      <Typography.Paragraph type="secondary">
+        类型：{tokenResult.tokenType}；有效期：
+        {tokenResult.expiresInSeconds} 秒
+        {tokenResult.grantedScopes.length > 0 &&
+          `；scopes：${tokenResult.grantedScopes.join(' ')}`}
+      </Typography.Paragraph>
+    </Modal>
   );
 };
 

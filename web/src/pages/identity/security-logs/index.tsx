@@ -1,67 +1,69 @@
-import type { ProColumns } from '@ant-design/pro-components';
-import { PageContainer } from '@ant-design/pro-components';
-import { AgGridReact } from 'ag-grid-react';
-import { Button as GridButton, Space as GridControls } from 'antd';
-import React from 'react';
-import type { SecurityLogDto } from '@/abp/identityAdmin';
-import { querySecurityLogs } from '@/abp/identityAdmin';
-import {
-  toGridColumns,
-  useSearchableRemoteGrid,
-} from '@/components/remoteGrid';
-import FrameworkConfiguration from '@/pages/settings/FrameworkConfiguration';
+import { type ProColumns, ProTable } from '@ant-design/pro-components';
+import { querySecurityLogs, type SecurityLogDto } from '@/abp/identityAdmin';
+import { listDefaults, useProQuery } from '@/components/table/useProQuery';
 
-const SecurityLogsPage: React.FC<{ configurationEntry?: React.ReactNode }> = ({
-  configurationEntry,
-}) => {
+import { scopeLoginQuery } from '../loginQuery';
+import LoginSecurityPage from '../LoginSecurityPage';
+
+export function SecurityLogList({ loginName }: { loginName?: string }) {
   const columns: ProColumns<SecurityLogDto>[] = [
     {
+      sorter: { multiple: 100 },
       title: '时间',
       dataIndex: 'creationTime',
       valueType: 'dateTime',
     },
-    { title: '操作', dataIndex: 'action' },
-    { title: '用户', dataIndex: 'userName' },
-    { title: '应用', dataIndex: 'applicationName' },
+    { sorter: { multiple: 101 }, title: '操作', dataIndex: 'action' },
     {
+      sorter: { multiple: 99 },
+      title: '用户',
+      dataIndex: 'userName',
+      search: !loginName,
+      hideInTable: !!loginName,
+    },
+    { sorter: { multiple: 98 }, title: '应用', dataIndex: 'applicationName' },
+    {
+      sorter: { multiple: 97 },
       title: '身份',
       dataIndex: 'identity',
       valueEnum: { Identity: 'Identity', OpenIddict: 'OpenIddict' },
     },
-    { title: '客户端', dataIndex: 'clientId' },
-    { title: 'IP', dataIndex: 'clientIpAddress' },
+    { sorter: { multiple: 96 }, title: '客户端', dataIndex: 'clientId' },
+    { sorter: { multiple: 95 }, title: 'IP', dataIndex: 'clientIpAddress' },
   ];
 
-  const grid = useSearchableRemoteGrid<SecurityLogDto>({
-    columnDefs: toGridColumns<SecurityLogDto>(columns, {
-      pro: true,
-      kinds: {},
-    }),
-    ariaLabel: '安全日志',
-    getRowId: ({ data }) => String(data.id),
-    pageSize: 10,
-    query: querySecurityLogs,
-  });
+  const grid = useProQuery<SecurityLogDto>(
+    (input, signal) =>
+      querySecurityLogs(scopeLoginQuery(input, 'userName', loginName), signal),
+    {
+      name: '安全日志',
+      remember: !loginName,
+      columns,
+    },
+  );
 
   return (
-    <PageContainer title="登录安全日志" extra={configurationEntry}>
-      <GridControls wrap style={{ marginBottom: 8 }}>
-        {grid.searchBox}
-        {grid.hasFilters && (
-          <GridButton onClick={grid.clearFilters}>清空筛选</GridButton>
-        )}
-      </GridControls>
-      <AgGridReact<SecurityLogDto> {...grid.gridProps} />
-    </PageContainer>
+    <>
+      {loginName && (
+        <p>仅显示登录名为「{loginName}」的记录，含失败的登录尝试。</p>
+      )}
+      <div className="admin-table-toolbar">{grid.searchBox}</div>
+      <ProTable<SecurityLogDto>
+        {...listDefaults}
+        aria-label="安全日志"
+        rowKey="id"
+        columns={columns}
+        pagination={{ ...listDefaults.pagination, defaultPageSize: 10 }}
+        {...grid.queryProps}
+      />
+    </>
   );
-};
+}
 
 export default function Page() {
   return (
-    <FrameworkConfiguration owner="login">
-      {(configurationEntry) => (
-        <SecurityLogsPage configurationEntry={configurationEntry} />
-      )}
-    </FrameworkConfiguration>
+    <LoginSecurityPage>
+      <SecurityLogList />
+    </LoginSecurityPage>
   );
 }

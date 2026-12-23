@@ -1,6 +1,11 @@
+import { QueryObserver } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppInitialState } from '@/app';
-import { refreshRolePermissionSession } from './rolePermissionSession';
+import { queryClient } from '@/queryClient';
+import {
+  applySessionPermissions,
+  refreshRolePermissionSession,
+} from './rolePermissionSession';
 import type { AbpApplicationConfiguration } from './types';
 
 const mocks = vi.hoisted(() => ({
@@ -92,6 +97,87 @@ describe('refreshRolePermissionSession', () => {
     expect(mocks.getApplicationConfiguration).not.toHaveBeenCalled();
   });
 
+  it('本人角色保存先于实时通知时清理原先范围的查询', async () => {
+    const store = session();
+    store.initialState.dataScopeVersion = 'all';
+    mocks.getApplicationConfiguration.mockResolvedValue({
+      ...configuration({ Before: true }),
+      extraProperties: { dataScopeVersion: 'self' },
+    });
+    const key = [
+      'workbench',
+      'tenant-a',
+      'user-a',
+      store.initialState.sessionGeneration,
+      'all',
+      'tasks',
+      'orders',
+    ];
+    const other = [
+      'workbench',
+      'tenant-a',
+      'user-a',
+      generation + 1,
+      'self',
+      'tasks',
+      'orders',
+    ];
+    queryClient.setQueryData(key, ['旧范围']);
+    queryClient.setQueryData(other, ['另一会话']);
+    const observer = new QueryObserver(queryClient, {
+      queryKey: key,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await refreshRolePermissionSession(
+        'Auditor',
+        store.initialState,
+        store.setInitialState,
+      );
+      expect(store.getCurrent()?.dataScopeVersion).toBe('self');
+      expect(queryClient.getQueryData(key)).toBeUndefined();
+      expect(queryClient.getQueryData(other)).toEqual(['另一会话']);
+    } finally {
+      unsubscribe();
+      queryClient.removeQueries({ queryKey: key });
+      queryClient.removeQueries({ queryKey: other });
+    }
+  });
+
+  it('复核更新当前员工会话的直接登录和内置标记，缺失时收起专属操作', () => {
+    const { initialState } = session();
+    const employeeSession = { direct: true, isBuiltIn: false };
+    const configurationWithSession = {
+      ...configuration({ Before: true }),
+      extraProperties: { employeeSession },
+    };
+    const direct = applySessionPermissions(
+      initialState,
+      initialState,
+      configurationWithSession,
+    );
+    expect(direct?.currentUser?.employeeSession).toEqual(employeeSession);
+    expect(
+      applySessionPermissions(direct, direct, configurationWithSession),
+    ).toBe(direct);
+    const indirect = applySessionPermissions(direct, direct, {
+      ...configurationWithSession,
+      extraProperties: { employeeSession: { direct: false, isBuiltIn: true } },
+    });
+    expect(indirect?.currentUser?.employeeSession).toEqual({
+      direct: false,
+      isBuiltIn: true,
+    });
+    expect(
+      applySessionPermissions(
+        indirect,
+        indirect,
+        configuration({ Before: true }),
+      )?.currentUser?.employeeSession,
+    ).toBeUndefined();
+  });
+
   it('ignores a response for a different tenant', async () => {
     const store = session();
     mocks.getApplicationConfiguration.mockResolvedValue(
@@ -105,6 +191,19 @@ describe('refreshRolePermissionSession', () => {
     );
 
     expect(store.setInitialState).not.toHaveBeenCalled();
+  });
+  it('keeps unchanged effective permissions and discards an observation from an earlier revision', () => {
+    const { initialState } = session();
+    const config = configuration({ Before: true, Absent: false });
+    expect(applySessionPermissions(initialState, initialState, config)).toBe(
+      initialState,
+    );
+    const newer = {
+      ...initialState,
+      rolePermissionRevision: 1,
+      grantedPolicies: { New: true },
+    };
+    expect(applySessionPermissions(newer, initialState, config)).toBe(newer);
   });
 
   it('does not update a replacement session for the same user and tenant', async () => {
