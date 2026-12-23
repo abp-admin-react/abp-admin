@@ -15,10 +15,7 @@ using Volo.Abp;
 
 namespace AbpAdmin.Tenants;
 
-/// <summary>
-/// 租户套餐管理（Host 专属，借鉴芋道"租户套餐"）。套餐 = 全局菜单模板的勾选子集；
-/// 应用到租户时按套餐过滤拷贝模板（见 <see cref="MenuManager.EnsureTenantMenusAsync"/>）。
-/// </summary>
+/// <summary>宿主从全局菜单模板选择菜单并管理租户套餐。</summary>
 [Authorize(AbpAdminPermissions.TenantPackages.Default)]
 public class TenantPackageAppService : AbpAdminAppService, ITenantPackageAppService
 {
@@ -36,37 +33,46 @@ public class TenantPackageAppService : AbpAdminAppService, ITenantPackageAppServ
         _dataFilter = dataFilter;
     }
 
+    private async Task<IQueryable<TenantPackageDto>> SummariesAsync()
+    {
+        var packages = await _packageRepository.GetQueryableAsync();
+        return packages.Select(x => new TenantPackageDto
+        {
+            Id = x.Id, Name = x.Name, Remark = x.Remark, MenuCount = x.Menus.Count
+        });
+    }
+
+    /// <summary>按后台列表列条件读取套餐摘要，保留菜单数量筛选和稳定顺序。</summary>
+    /// <param name="input">经过列表规则校验的筛选、排序和分页参数。</param>
+    /// <returns>当前页和符合条件的套餐总数。</returns>
     public virtual async Task<PagedResultDto<TenantPackageDto>> QueryAsync(GridQueryInput input)
     {
         EnsureHostSide();
-        var query = await _packageRepository.WithDetailsAsync(x => x.Menus);
-        var grid = new GridQueryDefinition<TenantPackage>()
+        var query = await SummariesAsync();
+        var grid = new GridQueryDefinition<TenantPackageDto>()
             .SearchableField("name", x => x.Name)
-            .Field("menuCount", x => x.Menus.Count)
+            .Field("menuCount", x => x.MenuCount)
             .SearchableField("remark", x => x.Remark);
-        var page = await grid.ReadPageAsync(query, input, AsyncExecuter, "name", false, x => x.Id, x => ToDto(x));
+        var page = await grid.ReadPageAsync(query, input, AsyncExecuter, "name", false, x => x.Id, x => x);
         return new(page.TotalCount, page.Items);
     }
 
+    /// <summary>查找可选套餐，先搜索完整目录再分页，空套餐也要返回以便标记为不可选。</summary>
+    /// <param name="input">可选名称片段和分页条件。</param>
+    /// <returns>按名称和 ID 稳定排序的套餐摘要。</returns>
     public virtual async Task<PagedResultDto<TenantPackageDto>> GetListAsync(TenantPackageListInput input)
     {
         EnsureHostSide();
 
-        // 带 Menus 子集合：MenuCount 才有值（默认查询不加载聚合子集合）
-        var query = await _packageRepository.WithDetailsAsync(x => x.Menus);
-        var filter = input.Filter?.Trim();
+        var query = await SummariesAsync();
+        var filter = input.Filter?.Trim().ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(filter))
-        {
-            query = query.Where(x => x.Name.Contains(filter));
-        }
+            query = query.Where(x => x.Name.ToLower().Contains(filter));
 
         var total = await AsyncExecuter.CountAsync(query);
         var items = await AsyncExecuter.ToListAsync(
-            query.OrderBy(x => x.Name).Skip(input.SkipCount).Take(input.MaxResultCount));
-
-        return new PagedResultDto<TenantPackageDto>(
-            total,
-            items.Select(x => ToDto(x)).ToList());
+            query.OrderBy(x => x.Name).ThenBy(x => x.Id).Skip(input.SkipCount).Take(input.MaxResultCount));
+        return new PagedResultDto<TenantPackageDto>(total, items);
     }
 
     public virtual async Task<TenantPackageDto> GetAsync(Guid id)
@@ -118,8 +124,6 @@ public class TenantPackageAppService : AbpAdminAppService, ITenantPackageAppServ
 
         var templateMenus = await GetHostTemplateMenusAsync();
 
-        // 复用 MenuTreeBuilder：与菜单管理页（MenuAppService.GetTreeAsync）同一套树构建
-        // 与排序/悬空节点上浮语义，DTO 多出的 TenantId/Remark 字段对勾选树无影响
         var roots = MenuTreeBuilder.Build(templateMenus);
 
         return new TenantPackageMenuSelectionDto
@@ -136,7 +140,6 @@ public class TenantPackageAppService : AbpAdminAppService, ITenantPackageAppServ
         EnsureHostSide();
         var package = await GetPackageAsync(id);
 
-        // 勾选的必须是 Host 模板节点
         var templateMenus = await GetHostTemplateMenusAsync();
 
         var templateIds = templateMenus.Select(x => x.Id).ToHashSet();
@@ -151,7 +154,6 @@ public class TenantPackageAppService : AbpAdminAppService, ITenantPackageAppServ
         await _packageRepository.UpdateAsync(package, autoSave: true);
     }
 
-    /// <summary>禁用多租户过滤读取 Host 模板菜单（套餐勾选的两个入口共用）。</summary>
     private async Task<List<Menu>> GetHostTemplateMenusAsync()
     {
         using (_dataFilter.Disable<IMultiTenant>())
@@ -162,8 +164,6 @@ public class TenantPackageAppService : AbpAdminAppService, ITenantPackageAppServ
 
     private async Task<TenantPackage> GetPackageAsync(Guid id)
     {
-        // 显式 Include 子集合：默认 FindAsync 不保证加载 Menus，
-        // 未加载的集合改动了 EF 也检测不到（Backing field 快照缺失）
         var query = await _packageRepository.WithDetailsAsync(x => x.Menus);
         var package = await AsyncExecuter.FirstOrDefaultAsync(query.Where(x => x.Id == id));
         if (package == null)

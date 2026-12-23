@@ -5,9 +5,6 @@ using Volo.Abp.EntityFrameworkCore.Modeling;
 
 namespace AbpAdmin.EntityFrameworkCore.Configs;
 
-/// <summary>
-/// 版本（Edition）实体映射（自 AbpAdminDbContext.OnModelCreating 拆出，模型零差异搬移）。
-/// </summary>
 public class EditionConfig : IEntityTypeConfiguration<Edition>
 {
     public void Configure(EntityTypeBuilder<Edition> b)

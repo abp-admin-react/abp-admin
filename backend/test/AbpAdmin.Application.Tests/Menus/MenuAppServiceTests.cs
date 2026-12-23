@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using NSubstitute;
 using Shouldly;
 using Volo.Abp;
-using Volo.Abp.Application.Dtos;
 using Volo.Abp.Authorization.Permissions;
 using Volo.Abp.Data;
 using Volo.Abp.DependencyInjection;
@@ -15,17 +14,11 @@ using Volo.Abp.Modularity;
 using Volo.Abp.MultiTenancy;
 using Volo.Abp.Uow;
 using AbpAdmin.Tenants;
+using MenuKeys = AbpAdmin.Permissions.AbpAdminPermissions.Menus;
 using Xunit;
 
 namespace AbpAdmin.Menus;
 
-/* 菜单管理（动态菜单）测试。
- * 覆盖：播种幂等、CRUD 校验（含 path 外链拒绝、Host-only 权限绑定拒绝、父级成环拒绝、
- * 删除后同 path 重建）、my-menu ABP 权限判定
- * （默认测试基建 AddAlwaysAllowAuthorization；拒绝场景仅替换权限检查边界）、
- * 停用子树剔除、隐藏节点子级上浮、空目录折叠、
- * 租户懒拷贝隔离。
- */
 public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -46,6 +39,14 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
         _dataFilter = GetRequiredService<IDataFilter>();
         _currentTenant = GetRequiredService<ICurrentTenant>();
         _menuManager = GetRequiredService<MenuManager>();
+    }
+
+    private async Task<Guid> CreateMenuTenantAsync()
+    {
+        var tenant = await GetRequiredService<Volo.Abp.TenantManagement.ITenantManager>()
+            .CreateAsync($"menu-{Guid.NewGuid():N}"[..30]);
+        await WithUnitOfWorkAsync(() => GetRequiredService<Volo.Abp.TenantManagement.ITenantRepository>().InsertAsync(tenant));
+        return tenant.Id;
     }
 
     private async Task CleanMenusAsync()
@@ -147,24 +148,34 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
         type, title, name, path, orderNo: order, permissionName: permission);
 
     [Fact]
-    public async Task Fresh_Template_Should_Have_Five_Task_Roots_And_Embedded_Finance_Configuration()
+    public async Task Fresh_Template_Groups_Operations_Employees_And_Tenants_Without_Duplicating_Pages()
     {
         await CleanMenusAsync();
         await WithUnitOfWorkAsync(() => _menuManager.SeedHostTemplateAsync());
         var visible = await WithUnitOfWorkAsync(() => _myMenuAppService.GetAsync());
-        visible.Items.Select(x => x.Title).ShouldBe(["工作台", "业务中心", "资金与财务", "平台管理", "系统运维"]);
+        visible.Items.Select(x => x.Title).ShouldBe(["工作台", "员工与权限", "租户管理", "平台管理", "业务中心", "资金与财务", "系统运维"]);
         var paths = Flatten(visible.Items).Select(x => x.Path).ToList();
+        paths.Distinct().Count().ShouldBe(paths.Count);
         paths.ShouldNotContain("/order-payments");
+        paths.ShouldNotContain("/system/data-dictionary");
         paths.ShouldNotContain("/administration/settings");
         paths.ShouldNotContain("/finance/settings");
         paths.ShouldNotContain("/finance/accounts");
         paths.ShouldNotContain("/finance/rules");
         paths.ShouldNotContain("/finance/period");
-        visible.Items.Single(x => x.Path == "/business").Children.Select(x => x.Path).ShouldBe(["/collection/orders"]);
+        visible.Items.Single(x => x.Path == "/business").Children.Select(x => x.Path)
+            .ShouldBe(["/administration/members", "/collection/orders", "/operations/payments"]);
+        visible.Items.Single(x => x.Path == "/administration/identity").Children.Select(x => x.Title)
+            .ShouldBe(["员工账号", "部门", "角色", "后台菜单管理", "登录与安全", "用户身份属性"]);
+        visible.Items.Single(x => x.Path == "/administration/saas").Children.Select(x => x.Title)
+            .ShouldBe(["租户", "租户功能版本", "租户菜单套餐"]);
+        visible.Items.Single(x => x.Path == "/administration").Children.Select(x => x.Title)
+            .ShouldBe(["模块管理", "平台功能与额度", "应用接入", "语言与区域", "通知与模板", "文件管理"]);
+        Flatten(visible.Items).Single(x => x.Path == "/system/background-jobs").Title.ShouldBe("后台队列");
         visible.Items.Single(x => x.Path == "/financial-management").Children.Select(x => x.Path)
-            .ShouldBe(["/operations/payments", "/user-funds", "/web3/operations", "/finance"]);
+            .ShouldBe(["/user-funds", "/web3/operations", "/finance"]);
         visible.Items.Single(x => x.Path == "/financial-management").Children.Select(x => x.Title)
-            .ShouldBe(["收款管理", "用户资金", "钱包与链网", "会计与对账"]);
+            .ShouldBe(["用户资金", "钱包与链网", "会计与对账"]);
         Flatten(visible.Items).Single(x => x.Path == "/user-funds").Children.Select(x => x.Path)
             .ShouldBe(["/collection/member-funds", "/collection/withdrawals", "/finance/balance-adjustments"]);
         Flatten(visible.Items).Single(x => x.Path == "/collection/member-funds").Title.ShouldBe("用户余额");
@@ -223,7 +234,11 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
     [InlineData(2)]
     [InlineData(3)]
     [InlineData(4)]
-    public async Task Published_Layouts_Upgrade_To_V5_Without_Replacing_Ids_Paths_Or_Package_References(int version)
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    public async Task Published_Layouts_Upgrade_Without_Replacing_Ids_Paths_Or_Package_References(int version)
     {
         await CleanMenusAsync();
         var original = await InsertPublishedLayoutAsync(version);
@@ -242,10 +257,22 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             {
                 current[key].Id.ShouldBe(old.Id);
                 current[key].Path.ShouldBe(old.Path);
-                current[key].GetTemplateVersion().ShouldBe(5);
+                current[key].GetTemplateVersion().ShouldBe(9);
             }
+            current["identity"].Title.ShouldBe("员工与权限");
+            current["identity-users"].Title.ShouldBe("员工账号");
+            current["members"].PermissionName.ShouldBe("AbpAdmin.Members");
+            current["identity"].ParentId.ShouldBeNull();
+            current["saas"].ParentId.ShouldBeNull();
+            current["features"].ParentId.ShouldBe(current["administration"].Id);
+            current["features"].IsHostOnlyTemplate().ShouldBeTrue();
+            current["features"].Title.ShouldBe("平台功能与额度");
+            current["data-dictionary"].IsHide.ShouldBeTrue();
+            current["menus"].ParentId.ShouldBe(current["identity"].Id);
+            current["openiddict"].ParentId.ShouldBe(current["identity"].Id);
+            current["members"].ParentId.ShouldBe(current["business"].Id);
             current["collection-orders"].ParentId.ShouldBe(current["business"].Id);
-            current["operations-payments"].ParentId.ShouldBe(current["financial-management"].Id);
+            current["operations-payments"].ParentId.ShouldBe(current["business"].Id);
             current["web3-operations"].ParentId.ShouldBe(current["financial-management"].Id);
             current["collection-withdrawals"].ParentId.ShouldBe(current["user-funds"].Id);
             current["collection-withdrawals"].IsHide.ShouldBeFalse();
@@ -258,7 +285,7 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             current["order-payments"].ParentId.ShouldBe(current["business"].Id);
             current["order-payments"].IsHide.ShouldBeTrue();
             current["financial-management"].Title.ShouldBe("资金与财务");
-            current["administration"].OrderNo.ShouldBe(300);
+            current["administration"].OrderNo.ShouldBe(40);
             current["system"].OrderNo.ShouldBe(400);
             current["finance-overview"].PermissionName.ShouldBeNull();
             current["finance-overview"].GetAnyPermissionNames().ShouldContain("Finance.Rule.View");
@@ -433,6 +460,29 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
     }
 
     [Fact]
+    public async Task V6_Tenant_With_Only_Members_Gains_The_Business_Folder_And_No_Employee_Access()
+    {
+        await CleanMenusAsync();
+        using (_currentTenant.Change(Guid.NewGuid()))
+        {
+            var original = await InsertPublishedLayoutAsync(6, ["administration", "members"]);
+            await WithUnitOfWorkAsync(() => _menuManager.UpgradeTenantTemplateAsync(_currentTenant.Id!.Value));
+            await WithUnitOfWorkAsync(() => _menuManager.UpgradeTenantTemplateAsync(_currentTenant.Id!.Value));
+            await WithUnitOfWorkAsync(async () =>
+            {
+                var menus = await _menuRepository.GetListAsync();
+                var member = menus.Single(x => x.Type == MenuTypeEnum.Menu);
+                member.Id.ShouldBe(original["members"].Id);
+                member.ParentId.ShouldBe(menus.Single(x => x.GetTemplateKey() == "business").Id);
+                member.PermissionName.ShouldBe("AbpAdmin.Members");
+                menus.ShouldNotContain(x => x.GetTemplateKey() == "identity");
+            });
+            var visible = await WithUnitOfWorkAsync(() => _myMenuAppService.GetAsync());
+            Flatten(visible.Items).Select(x => x.Path).ShouldBe(["/business", "/administration/members"]);
+        }
+    }
+
+    [Fact]
     public async Task V3_Tenant_Upgrade_Does_Not_Add_Host_Leaves_Or_Expand_Selected_Permissions()
     {
         await CleanMenusAsync();
@@ -443,7 +493,10 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             await WithUnitOfWorkAsync(async () =>
             {
                 var stored = await _menuRepository.GetListAsync();
-                stored.Select(x => x.Id).OrderBy(x => x).ShouldBe(original.Values.Select(x => x.Id).OrderBy(x => x));
+                stored.Where(x => x.GetTemplateKey() != "business").Select(x => x.Id).OrderBy(x => x)
+                    .ShouldBe(original.Values.Select(x => x.Id).OrderBy(x => x));
+                stored.Single(x => x.GetTemplateKey() == "operations-payments").ParentId
+                    .ShouldBe(stored.Single(x => x.GetTemplateKey() == "business").Id);
                 stored.Single(x => x.GetTemplateKey() == "operations-payments").GetAnyPermissionNames()
                     .ShouldBe(["AbpAdmin.Collection.Payments.View", "SettingUi.ShowSettingPage"]);
             });
@@ -461,6 +514,10 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
                 2 => MenuTemplateDefinition.Version2Layout,
                 3 => MenuTemplateDefinition.Version3Layout,
                 4 => MenuTemplateDefinition.Version4Layout,
+                5 => MenuTemplateDefinition.Version5Layout,
+                6 => MenuTemplateDefinition.Version6Layout,
+                7 => MenuTemplateDefinition.Version7Layout,
+                8 => MenuTemplateDefinition.Version8Layout,
                 _ => throw new ArgumentOutOfRangeException(nameof(version))
             })
             .Where(x => x.Key != "biz-template-data-scope" && (selectedKeys == null || selectedKeys.Contains(x.Key))).ToArray();
@@ -475,6 +532,35 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
         });
         await WithUnitOfWorkAsync(() => _menuRepository.InsertManyAsync(menus.Values));
         return menus;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task V8_Hides_Default_Dictionary_But_Preserves_The_Entry_And_Subsequent_Visibility_Choice(bool tenant)
+    {
+        await CleanMenusAsync();
+        using var scope = _currentTenant.Change(tenant ? Guid.NewGuid() : null);
+        var original = await InsertPublishedLayoutAsync(7, ["administration", "files", "data-dictionary"]);
+        var dictionary = original["data-dictionary"];
+        dictionary.IsHide.ShouldBeFalse();
+        Task UpgradeAsync() => tenant
+            ? _menuManager.UpgradeTenantTemplateAsync(_currentTenant.Id!.Value)
+            : _menuManager.SeedHostTemplateAsync();
+        await WithUnitOfWorkAsync(UpgradeAsync);
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var entry = await _menuRepository.GetAsync(dictionary.Id);
+            entry.Path.ShouldBe("/system/data-dictionary");
+            entry.PermissionName.ShouldBe(dictionary.PermissionName);
+            entry.IsHide.ShouldBeTrue();
+            (await _menuRepository.GetAsync(original["files"].Id)).IsHide.ShouldBeFalse();
+            entry.SetVisible(true);
+            await _menuRepository.UpdateAsync(entry);
+        });
+        await WithUnitOfWorkAsync(UpgradeAsync);
+        await WithUnitOfWorkAsync(async () =>
+            (await _menuRepository.GetAsync(dictionary.Id)).IsHide.ShouldBeFalse());
     }
 
     [Fact]
@@ -498,13 +584,13 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
                     current[key].Id.ShouldBe(original[key].Id);
                     current[key].PermissionName.ShouldBeNull();
                     current[key].GetAnyPermissionNames().ShouldBe(expected.AnyPermissionNames!);
-                    current[key].GetTemplateVersion().ShouldBe(5);
+                    current[key].GetTemplateVersion().ShouldBe(9);
                 }
             });
             var service = MenuServiceWithPermissions(new HashSet<string> { "Finance.Adjust.Approve", "AbpAdmin.Webhooks.SendRecords" });
             var visible = await WithUnitOfWorkAsync(() => service.GetAsync());
             Flatten(visible.Items).Where(x => x.Children.Count == 0).Select(x => x.Path)
-                .ShouldBe(["/finance/vouchers", "/administration/webhooks"]);
+                .ShouldBe(["/administration/webhooks", "/finance/vouchers"]);
         }
     }
 
@@ -542,7 +628,7 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
                     var baseline = MenuTemplateDefinition.Version2Layout.Single(x => x.Key == key);
                     menu.PermissionName.ShouldBe(customAnyPermissions ? baseline.PermissionName : "Project.RestrictedWorkspace");
                     menu.GetAnyPermissionNames().ShouldBe(customAnyPermissions ? ["Project.RestrictedWorkspace"] : []);
-                    menu.GetTemplateVersion().ShouldBe(5);
+                    menu.GetTemplateVersion().ShouldBe(9);
                 }
             });
         }
@@ -639,7 +725,7 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
         using (_currentTenant.Change(Guid.NewGuid()))
         {
             var original = await InsertPublishedLayoutAsync(2, ["financial-management", "finance", key]);
-            await WithUnitOfWorkAsync(() => _menuAppService.UpdateAsync(original[key].Id, new MenuUpdateDto
+            await WithUnitOfWorkAsync(new AbpUnitOfWorkOptions { IsTransactional = true }, () => _menuAppService.UpdateAsync(original[key].Id, new MenuUpdateDto
             {
                 Type = MenuTypeEnum.Menu,
                 Title = "我的配置入口",
@@ -663,7 +749,7 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
     {
         await CleanMenusAsync();
         await WithUnitOfWorkAsync(() => _menuManager.SeedHostTemplateAsync());
-        using (_currentTenant.Change(Guid.NewGuid()))
+        using (_currentTenant.Change(await CreateMenuTenantAsync()))
         {
             var visible = await WithUnitOfWorkAsync(() => MenuServiceWithPermissions(new HashSet<string> { permission }).GetAsync());
             Flatten(visible.Items).Select(x => x.Path).ShouldBe(["/welcome"]);
@@ -675,7 +761,7 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
     {
         await CleanMenusAsync();
         await WithUnitOfWorkAsync(() => _menuManager.SeedHostTemplateAsync());
-        using (_currentTenant.Change(Guid.NewGuid()))
+        using (_currentTenant.Change(await CreateMenuTenantAsync()))
         {
             var visible = await WithUnitOfWorkAsync(() => MenuServiceWithPermissions(
                 new HashSet<string> { "SettingUi.ShowSettingPage" }).GetAsync());
@@ -721,6 +807,170 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
     }
 
     [Fact]
+    public async Task Buttons_Should_Persist_Order_Respect_Version_And_Restore_Module_Defaults()
+    {
+        await CleanMenusAsync();
+        var page = await CreateMenuAsync("菜单", "/administration/menus?tab=1");
+        async Task<MenuTreeDto> Read() => (await _menuAppService.GetTreeAsync()).Items.Single();
+        Task Write(MenuTreeDto current, string[]? names) =>
+            _menuAppService.UpdateButtonsAsync(page.Id, new MenuButtonsUpdateDto
+            {
+                PermissionNames = names,
+                ConcurrencyStamp = current.ConcurrencyStamp!
+            });
+
+        var initial = await Read();
+        var defaults = initial.AvailableButtonNames.ShouldNotBeNull();
+        defaults.ShouldContain(MenuKeys.Delete);
+        initial.PagePermissionNames.ShouldBe(defaults);
+        await Write(initial, [MenuKeys.Update, MenuKeys.Create]);
+        await Should.ThrowAsync<AbpDbConcurrencyException>(() => Write(initial, null));
+        var changed = await Read();
+        changed.ConcurrencyStamp.ShouldNotBe(initial.ConcurrencyStamp);
+        changed.PagePermissionNames.ShouldBe([MenuKeys.Update, MenuKeys.Create]);
+        changed.AvailableButtonNames.ShouldBe(defaults);
+        (await _myMenuAppService.GetAsync()).Items.Single().Path.ShouldBe(page.Path);
+
+        await Write(changed, []);
+        (await Read()).PagePermissionNames.ShouldBeEmpty();
+        await Write(await Read(), null);
+        (await Read()).PagePermissionNames.ShouldBe(defaults);
+
+        await Write(await Read(), [MenuKeys.Update]);
+        await Write(await Read(), defaults);
+        (await WithUnitOfWorkAsync(() => _menuRepository.GetAsync(page.Id))).GetButtonNames().ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Explicit_Empty_Buttons_Survive_A_Page_With_No_Current_Definitions()
+    {
+        await CleanMenusAsync();
+        var page = await CreateMenuAsync("自定义页面", "/custom/page");
+        await _menuAppService.UpdateButtonsAsync(page.Id, new MenuButtonsUpdateDto
+        {
+            PermissionNames = [], ConcurrencyStamp = page.ConcurrencyStamp
+        });
+        var saved = await WithUnitOfWorkAsync(() => _menuRepository.GetAsync(page.Id));
+        saved.GetButtonNames().ShouldNotBeNull().ShouldBeEmpty();
+        PagePermissionCatalog.OrderedButtons(saved, ["NewAction"]).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Buttons_Should_Reject_Invalid_Cross_Page_And_Duplicate_Keys_Without_Changing_Menu()
+    {
+        await CleanMenusAsync();
+        var page = await CreateMenuAsync("菜单", "/administration/menus");
+        var catalog = await CreateMenuAsync("目录");
+        var tree = (await _menuAppService.GetTreeAsync()).Items;
+        tree.Single(item => item.Id == catalog.Id).AvailableButtonNames.ShouldBeNull();
+        async Task Reject(Menu target, string[] names)
+        {
+            var ex = await Should.ThrowAsync<BusinessException>(() => _menuAppService.UpdateButtonsAsync(
+                target.Id, new MenuButtonsUpdateDto { PermissionNames = names, ConcurrencyStamp = target.ConcurrencyStamp }));
+            ex.Code.ShouldBe(AbpAdminDomainErrorCodes.Menus.MenuInvalidButtons);
+        }
+
+        await Reject(catalog, []);
+        await Reject(page, [MenuKeys.Create, MenuKeys.Create]);
+        await Reject(page, [MenuKeys.Create, "AbpIdentity.Users"]);
+        await Reject(page, ["Unknown.Action"]);
+        await Reject(page, [MenuKeys.Create.ToLowerInvariant()]);
+        await Reject(page, [null!]);
+        (await _menuAppService.GetAsync(page.Id)).ConcurrencyStamp.ShouldBe(page.ConcurrencyStamp);
+    }
+
+    [Fact]
+    public async Task Tenant_Button_Configuration_Is_Copied_Once_And_Kept_Separate()
+    {
+        await CleanMenusAsync();
+        var page = await CreateMenuAsync("菜单", "/administration/menus");
+        await _menuAppService.UpdateButtonsAsync(page.Id, new MenuButtonsUpdateDto
+        {
+            PermissionNames = [MenuKeys.Create], ConcurrencyStamp = page.ConcurrencyStamp
+        });
+        var host = (await _menuAppService.GetTreeAsync()).Items.Single();
+        using (_currentTenant.Change(await CreateMenuTenantAsync()))
+        {
+            await _myMenuAppService.GetAsync();
+            var tenant = (await _menuAppService.GetTreeAsync()).Items.Single();
+            tenant.PagePermissionNames.ShouldBe([MenuKeys.Create]);
+            tenant.Id.ShouldNotBe(host.Id);
+            var input = new MenuButtonsUpdateDto { PermissionNames = [], ConcurrencyStamp = host.ConcurrencyStamp! };
+            var ex = await Should.ThrowAsync<BusinessException>(() => _menuAppService.UpdateButtonsAsync(host.Id, input));
+            ex.Code.ShouldBe(AbpAdminDomainErrorCodes.Menus.MenuNotFound);
+            input.ConcurrencyStamp = tenant.ConcurrencyStamp!;
+            await _menuAppService.UpdateButtonsAsync(tenant.Id, input);
+            (await _menuAppService.GetTreeAsync()).Items.Single().PagePermissionNames.ShouldBeEmpty();
+        }
+        (await _menuAppService.GetTreeAsync()).Items.Single().PagePermissionNames.ShouldBe([MenuKeys.Create]);
+    }
+
+    [Fact]
+    public async Task Template_upgrade_does_not_recreate_children_beneath_a_repurposed_directory()
+    {
+        await CleanMenusAsync();
+        var directory = await CreateMenuAsync("自定义页面", "/standalone-page");
+        await WithUnitOfWorkAsync(async () =>
+        {
+            var current = await _menuRepository.GetAsync(directory.Id);
+            current.SetTemplate("administration", 2, false);
+            await _menuRepository.UpdateAsync(current);
+        });
+        await WithUnitOfWorkAsync(() => _menuManager.SeedHostTemplateAsync());
+        await WithUnitOfWorkAsync(async () =>
+        {
+            (await _menuRepository.AnyAsync(menu => menu.ParentId == directory.Id)).ShouldBeFalse();
+            (await _menuRepository.GetAsync(directory.Id)).Path.ShouldBe("/standalone-page");
+        });
+    }
+
+    [Fact]
+    public async Task Cannot_move_a_subtree_below_the_depth_limit_or_form_a_deep_cycle()
+    {
+        await CleanMenusAsync();
+        var root = await CreateMenuAsync("根");
+        var last = root;
+        await WithUnitOfWorkAsync(async () =>
+        {
+            for (var level = 2; level <= MenuConsts.MaxTreeDepth; level++)
+            {
+                last = new Menu(Guid.NewGuid(), null, last.Id, MenuTypeEnum.Catalog, $"目录{level}");
+                await _menuRepository.InsertAsync(last);
+            }
+        });
+        var input = new MenuCreateDto { ParentId = last.Id, Type = MenuTypeEnum.Catalog, Title = "超深" };
+        await Should.ThrowAsync<BusinessException>(() => _menuAppService.CreateAsync(input));
+        await Should.ThrowAsync<BusinessException>(() => _menuAppService.UpdateAsync(root.Id,
+            new MenuUpdateDto { ParentId = last.Id, Type = MenuTypeEnum.Catalog, Title = "环" }));
+        (await _menuAppService.GetAsync(root.Id)).ParentId.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task New_Children_Need_A_Directory_And_Preexisting_Page_Parents_Allow_Ordinary_Edits()
+    {
+        await CleanMenusAsync();
+        var page = await CreateMenuAsync("页面", "/old-page");
+        var directory = await CreateMenuAsync("目录");
+        await Should.ThrowAsync<BusinessException>(() => _menuAppService.CreateAsync(new MenuCreateDto
+        {
+            Type = (MenuTypeEnum)3, Title = "按钮", Path = "/button"
+        }));
+        await Should.ThrowAsync<BusinessException>(() => _menuAppService.CreateAsync(new MenuCreateDto
+        {
+            Type = MenuTypeEnum.Menu, Title = "子页面", ParentId = page.Id, Path = "/child"
+        }));
+        var child = new Menu(_guidGenerator.Create(), null, page.Id, MenuTypeEnum.Menu, "原有子页面", path: "/child");
+        await WithUnitOfWorkAsync(() => _menuRepository.InsertAsync(child));
+        var edit = new MenuUpdateDto { Type = child.Type, Title = "改名", Path = child.Path, ParentId = page.Id };
+        (await _menuAppService.UpdateAsync(child.Id, edit)).Title.ShouldBe("改名");
+        edit.ParentId = directory.Id;
+        await _menuAppService.UpdateAsync(child.Id, edit);
+        var error = await Should.ThrowAsync<BusinessException>(() => _menuAppService.UpdateAsync(directory.Id,
+            new MenuUpdateDto { Type = MenuTypeEnum.Menu, Title = "改为菜单", Path = "/converted" }));
+        error.Code.ShouldBe(AbpAdminDomainErrorCodes.Menus.MenuHasChildren);
+    }
+
+    [Fact]
     public async Task Update_Should_Reject_Stale_ConcurrencyStamp()
     {
         await CleanMenusAsync();
@@ -731,7 +981,6 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             Path = "/x/concurrent"
         });
 
-        // 第二个编辑者先拿到旧快照
         var staleStamp = menu.ConcurrencyStamp;
         await _menuAppService.UpdateAsync(menu.Id, new MenuUpdateDto
         {
@@ -741,7 +990,6 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             ConcurrencyStamp = staleStamp
         });
 
-        // 第一个编辑者带着同一份旧戳保存 → 409（AbpDbConcurrencyException），不再静默覆盖
         await Should.ThrowAsync<AbpDbConcurrencyException>(async () =>
         {
             await _menuAppService.UpdateAsync(menu.Id, new MenuUpdateDto
@@ -753,13 +1001,11 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             });
         });
 
-        // 拒绝必须等于「数据未动」：被拒编辑者的内容一个字都不能落库
         (await _menuAppService.GetAsync(menu.Id)).Title.ShouldBe("先保存的人");
 
-        // 带当前最新戳更新成功；旧客户端无戳兼容用例见本测试末尾
         var latest = await _menuAppService.GetAsync(menu.Id);
         latest.ConcurrencyStamp.ShouldNotBeNull();
-        latest.ConcurrencyStamp.ShouldNotBe(staleStamp); // 保存时 ABP 已轮转戳值
+        latest.ConcurrencyStamp.ShouldNotBe(staleStamp);
         await _menuAppService.UpdateAsync(menu.Id, new MenuUpdateDto
         {
             Type = MenuTypeEnum.Menu,
@@ -769,7 +1015,6 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
         });
         (await _menuAppService.GetAsync(menu.Id)).Title.ShouldBe("带新戳的更新");
 
-        // 旧客户端兼容：不传戳时即使内容基于旧快照也放行（EF 并发令牌在 SaveChanges 仍是最终防线）
         await _menuAppService.UpdateAsync(menu.Id, new MenuUpdateDto
         {
             Type = MenuTypeEnum.Menu,
@@ -779,29 +1024,22 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
         (await _menuAppService.GetAsync(menu.Id)).Title.ShouldBe("旧客户端无戳更新");
     }
 
-    /// <summary>
-    /// 拷贝必须在锁内提交（ABP StaticPermissionSaver 范式的核心保证）：懒拷贝用独立事务
-    /// 在锁内完成提交，不随调用方环境事务的成败而存亡。若回归为"拷贝参与环境事务"，
-    /// 本测试因外层事务故意不提交而回滚，将看到空表。
-    /// </summary>
     [Fact]
     public async Task EnsureTenantMenusAsync_Should_Commit_Copy_Inside_Lock()
     {
         await CleanMenusAsync();
         await WithUnitOfWorkAsync(() => _menuManager.SeedHostTemplateAsync());
 
-        var tenantId = Guid.NewGuid();
+        var tenantId = await CreateMenuTenantAsync();
         using (_currentTenant.Change(tenantId))
         {
             await WithUnitOfWorkAsync(async () =>
             {
-                // 独立外层事务：故意不 CompleteAsync，模拟调用方事务稍后回滚
                 using var callerUow = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true);
                 await _menuManager.EnsureTenantMenusAsync(tenantId);
             });
         }
 
-        // 独立作用域可见 = 拷贝已在锁内先行提交
         (await WithUnitOfWorkAsync(() => _menuRepository.GetCountAsync())).ShouldBeGreaterThan(0);
     }
 
@@ -830,7 +1068,6 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
     public async Task External_Link_Path_Rejected()
     {
         await CleanMenusAsync();
-        // 防"存储型链接注入"：path 渲染为全租户可见的导航项，服务端必须拒绝外链形态
         foreach (var badPath in new[] { "//evil.com/phish", "https://evil.com", "javascript:alert(1)", "relative/path" })
         {
             await Should.ThrowAsync<BusinessException>(async () =>
@@ -851,7 +1088,6 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
         await CleanMenusAsync();
         using (_currentTenant.Change(Guid.NewGuid()))
         {
-            // 租户上下文绑定 Host-only 权限会让菜单对整个租户永久不可见（配置自毁），必须拒绝
             await Should.ThrowAsync<BusinessException>(async () =>
             {
                 await _menuAppService.CreateAsync(new MenuCreateDto
@@ -883,7 +1119,6 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             Path = "/cycle/child"
         });
 
-        // 自身为父 → 拒绝
         await Should.ThrowAsync<BusinessException>(async () =>
         {
             await _menuAppService.UpdateAsync(catalog.Id, new MenuUpdateDto
@@ -895,7 +1130,6 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             });
         });
 
-        // 把父目录挂到自己的子孙 → 拒绝（深层环）
         await Should.ThrowAsync<BusinessException>(async () =>
         {
             await _menuAppService.UpdateAsync(catalog.Id, new MenuUpdateDto
@@ -907,7 +1141,6 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             });
         });
 
-        // 删除子页后同 path 重建成功（回归：软删除行占用唯一索引会撞约束，删除走硬删除）
         await _menuAppService.DeleteAsync(child.Id);
         var recreated = await _menuAppService.CreateAsync(new MenuCreateDto
         {
@@ -934,8 +1167,6 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
         var myMenu = await _myMenuAppService.GetAsync();
         var paths = Flatten(myMenu.Items).Select(x => x.Path).ToList();
 
-        // 测试基建是 AlwaysAllowPermissionChecker（恒真）：权限绑定节点可见。
-        // 权限拒绝路径由 MyMenu_Permission_Bound_Node_Hidden_When_Abp_Permission_Denied 覆盖。
         paths.ShouldContain(permissionMenu.Path);
     }
 
@@ -975,7 +1206,6 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             PermissionName = "AbpAdmin.Menus"
         });
         var publicMenu = await CreateMenuAsync("登录可见菜单", "/public-menu");
-        // 仅替换权限检查边界：仍使用真实仓储、菜单管理器与用户菜单计算路径。
         var checker = Substitute.For<IPermissionChecker>();
         checker.IsGrantedAsync(Arg.Any<string[]>()).Returns(call =>
         {
@@ -1000,26 +1230,30 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
     [Theory]
     [InlineData("AbpAdmin.Collection.Collections", new[]
     {
-        "/welcome", "/financial-management", "/operations/payments", "/user-funds", "/collection/member-funds", "/web3/operations"
+        "/welcome", "/business", "/operations/payments", "/financial-management", "/user-funds", "/collection/member-funds", "/web3/operations"
     })]
     [InlineData("AbpAdmin.Collection.Payments.View", new[]
     {
-        "/welcome", "/financial-management", "/operations/payments"
+        "/welcome", "/business", "/operations/payments"
     })]
+    [InlineData("AbpAdmin.Members", new[] { "/welcome", "/business", "/administration/members" })]
+    [InlineData("AbpIdentity.Users", new[] { "/welcome", "/administration/identity", "/administration/identity/users" })]
+    [InlineData("AbpAdmin.Menus", new[] { "/welcome", "/administration/identity", "/administration/menus" })]
+    [InlineData("AbpTenantManagement.Tenants", new[] { "/welcome", "/administration/saas", "/administration/saas/tenants" })]
     [InlineData("AbpAdmin.Ordering.Orders", new[] { "/welcome", "/business", "/collection/orders" })]
     [InlineData("AbpAdmin.Ordering.Orders.ViewAll", new[] { "/welcome", "/business", "/collection/orders" })]
     [InlineData("SettingUi.ShowSettingPage", new[]
     {
-        "/welcome", "/business", "/collection/orders", "/financial-management", "/operations/payments",
-        "/user-funds", "/collection/withdrawals", "/web3/operations",
-        "/finance", "/finance/overview", "/administration", "/administration/openiddict",
+        "/welcome", "/administration/identity", "/administration/openiddict",
         "/administration/identity/security-logs", "/administration/saas", "/administration/saas/tenants",
-        "/administration/notifications", "/system/notifications",
+        "/administration", "/administration/notifications", "/system/notifications",
+        "/business", "/collection/orders", "/operations/payments", "/financial-management",
+        "/user-funds", "/collection/withdrawals", "/web3/operations", "/finance", "/finance/overview",
         "/system", "/system/audit", "/administration/audit-logs"
     })]
     [InlineData("AbpAdmin.Collection.Network.Admin", new[]
     {
-        "/welcome", "/financial-management", "/operations/payments", "/user-funds", "/collection/withdrawals", "/web3/operations"
+        "/welcome", "/business", "/operations/payments", "/financial-management", "/user-funds", "/collection/withdrawals", "/web3/operations"
     })]
     [InlineData("AbpAdmin.Collection.WithdrawAdmin", new[]
     {
@@ -1120,8 +1354,7 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
         paths.ShouldNotContain("/disabled");
         paths.ShouldNotContain("/disabled/child");
         paths.ShouldNotContain("/hidden");
-        paths.ShouldContain(child.Path); // 隐藏目录的子页上浮到顶级
-        // 上浮后的子页应位于根级别
+        paths.ShouldContain(child.Path);
         myMenu.Items.Any(x => x.Path == child.Path).ShouldBeTrue();
     }
 
@@ -1146,11 +1379,10 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
         await CleanMenusAsync();
         await WithUnitOfWorkAsync(() => _menuManager.SeedHostTemplateAsync());
 
-        var tenantId = Guid.NewGuid();
+        var tenantId = await CreateMenuTenantAsync();
         using (_currentTenant.Change(tenantId))
         {
             var myMenu = await _myMenuAppService.GetAsync();
-            // 懒拷贝包含现行模板节点，不包含已退役调试页。
             var paths = Flatten(myMenu.Items).Select(x => x.Path).ToList();
             paths.ShouldContain("/system/server-monitor");
             paths.ShouldNotContain("/collection/orders");
@@ -1170,7 +1402,6 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
             paths.ShouldNotContain("/stripe/settings");
             paths.ShouldNotContain("/current-session");
 
-            // 租户内删除一个节点不影响 Host 模板
             await WithUnitOfWorkAsync(async () =>
             {
                 var serverMonitor = (await _menuRepository.GetListAsync(x => x.Path == "/system/server-monitor")).First();
@@ -1188,11 +1419,22 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
         }
     }
 
-    /// <summary>
-    /// SeededCheckCache 租户删除清理（bug 修复）：租户删除事件必须清掉
-    /// 「已播种」短缓存条目——否则同 Id 租户重建（数据恢复/迁移场景）后首访会被残留条目
-    /// 短路跳过懒拷贝，菜单空树且无报错。事件分发直接调处理器（不经本地事件总线），保持确定性。
-    /// </summary>
+    [Fact]
+    public async Task A_missing_tenant_cannot_receive_the_full_host_template()
+    {
+        await CleanMenusAsync();
+        await WithUnitOfWorkAsync(() => _menuManager.SeedHostTemplateAsync());
+        var missing = Guid.NewGuid();
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            WithUnitOfWorkAsync(() => _menuManager.EnsureTenantMenusAsync(missing)));
+        using (_currentTenant.Change(missing))
+        {
+            await Should.ThrowAsync<Volo.Abp.Domain.Entities.EntityNotFoundException>(() =>
+                WithUnitOfWorkAsync(() => _menuManager.EnsureTenantMenusAsync(missing)));
+            (await WithUnitOfWorkAsync(() => _menuRepository.GetCountAsync())).ShouldBe(0);
+        }
+    }
+
     [Fact]
     public async Task Tenant_Deleted_Should_Clear_SeededCheckCache_And_Allow_Recopy()
     {
@@ -1201,26 +1443,23 @@ public abstract class MenuAppServiceTests<TStartupModule> : AbpAdminApplicationT
 
         var tenant = await GetRequiredService<Volo.Abp.TenantManagement.ITenantManager>()
             .CreateAsync($"menu-cache-{Guid.NewGuid():N}"[..30]);
+        await WithUnitOfWorkAsync(() => GetRequiredService<Volo.Abp.TenantManagement.ITenantRepository>().InsertAsync(tenant));
 
         using (_currentTenant.Change(tenant.Id))
         {
-            // 首访：懒拷贝并标记「已播种」短缓存（1 分钟窗口）
             await WithUnitOfWorkAsync(() => _menuManager.EnsureTenantMenusAsync(tenant.Id));
             var seededCount = await WithUnitOfWorkAsync(() => _menuRepository.GetCountAsync());
             seededCount.ShouldBeGreaterThan(0);
         }
 
-        // 模拟租户删除发布的 EntityDeletedEventData<Tenant>（处理器风格同 EditionChangedTenantCacheInvalidator）
         await GetRequiredService<TenantDeletedMenuSeededCacheInvalidator>()
             .HandleEventAsync(
                 new Volo.Abp.Domain.Entities.Events.EntityDeletedEventData<Volo.Abp.TenantManagement.Tenant>(tenant));
 
         using (_currentTenant.Change(tenant.Id))
         {
-            // 删光该租户菜单：必须硬删——软删行仍占用 (TenantId, Path) 唯一索引，重拷同路径会撞约束
             await WithUnitOfWorkAsync(() => _menuRepository.HardDeleteAsync(x => true));
 
-            // 缓存条目已清理：本次访问必须重新懒拷贝；若条目残留会被 1 分钟短缓存短路成空树
             await WithUnitOfWorkAsync(() => _menuManager.EnsureTenantMenusAsync(tenant.Id));
             var recopiedCount = await WithUnitOfWorkAsync(() => _menuRepository.GetCountAsync());
             recopiedCount.ShouldBeGreaterThan(0);

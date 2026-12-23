@@ -5,19 +5,19 @@ using Volo.Abp;
 
 namespace AbpAdmin.Menus;
 
-/// <summary>
-/// 全局菜单模板。目录按工作场景组织，页面沿用各模块的 ABP 权限。
-/// </summary>
 public static class MenuTemplateDefinition
 {
-    /// <summary>已知的宿主专属菜单路径，供租户已有菜单过滤。</summary>
-    public static bool IsHostOnlyPath(string? path)
+    public static bool IsHostOnlyPath(string? path) => HostOnlyPaths.Contains(MenuRoute(path));
+
+    public static string MenuRoute(string? path)
     {
-        if (path == null) return false;
+        if (string.IsNullOrEmpty(path)) return string.Empty;
         var suffix = path.IndexOfAny(['?', '#']);
-        var route = suffix >= 0 ? path[..suffix] : path;
-        return HostOnlyPaths.Contains(route.TrimEnd('/'));
+        return (suffix < 0 ? path : path[..suffix]).TrimEnd('/');
     }
+
+    internal static bool SamePage(string? expected, string? actual) =>
+        string.Equals(MenuRoute(expected), MenuRoute(actual), StringComparison.OrdinalIgnoreCase);
 
     private static readonly HashSet<string> HostOnlyPaths = BuildHostOnlyPaths();
     private static readonly Dictionary<string, MenuDefinition> DefaultsByKey = All.ToDictionary(item => item.Key);
@@ -44,14 +44,41 @@ public static class MenuTemplateDefinition
         return paths;
     }
 
-    /// <summary>
-    /// 当前默认布局。已发布节点保留 Key 和路径；旧叶节点继续为旧地址和套餐提供兼容入口。
-    /// </summary>
     public static List<MenuDefinition> All => Build([]);
+
+    internal static List<MenuDefinition> Version8Layout =>
+        Version7Layout.Select(item => item.Key == "data-dictionary" ? item with { IsHide = true } : item).ToList();
+
+    internal static List<MenuDefinition> Version7Layout =>
+        Version6Layout.Select(item => item.Key switch
+        {
+            "members" => item with { ParentKey = "business", OrderNo = 105 },
+            "operations-payments" => item with { ParentKey = "business", OrderNo = 120 },
+
+            "identity" => item with { ParentKey = null, OrderNo = 20 },
+            "identity-organization-units" => item with { OrderNo = 112 },
+            "identity-roles" => item with { OrderNo = 113 },
+            "menus" => item with { ParentKey = "identity", OrderNo = 114 },
+            "openiddict" => item with { ParentKey = "identity" },
+            "identity-claim-types" => item with { OrderNo = 116 },
+            "saas" => item with { ParentKey = null, OrderNo = 30 },
+            "administration" => item with { OrderNo = 40 },
+
+            "deployment-modules" => item with { OrderNo = 110 },
+            "configuration-integrations" => item with { OrderNo = 120 },
+            "openiddict-tokens" => item with { OrderNo = 1063 },
+            "webhooks" => item with { OrderNo = 1064 },
+            _ => item
+        }).ToList();
 
     internal static List<MenuDefinition> Build(IEnumerable<MenuDefinition> contributedMenus)
     {
-        var adjusted = Version4Layout.Select(PlaceInVersion5Workspace).ToList();
+        var adjusted = Version8Layout.Select(item => item.Key switch
+        {
+            "features" => item with { ParentKey = "administration", Title = "平台功能与额度", OrderNo = 111 },
+            "background-jobs" => item with { Title = "后台队列" },
+            _ => item
+        }).ToList();
         adjusted.AddRange(contributedMenus);
         var duplicate = adjusted.GroupBy(item => item.Key).FirstOrDefault(group => group.Count() > 1);
         if (duplicate != null)
@@ -89,7 +116,18 @@ public static class MenuTemplateDefinition
     internal static bool IsEmbeddedConfigurationMenu(string? key) => key is
         "settings" or "finance-accounts" or "finance-rules" or "finance-period" or "finance-settings";
 
-    /// <summary>Version 3: existing workspaces expose each independently authorized subview.</summary>
+    internal static List<MenuDefinition> Version6Layout =>
+    [
+        .. Version5Layout.Select(item => item.Key switch
+        {
+            "identity" => item with { Title = "员工与权限" },
+            "identity-users" => item with { Title = "员工账号" },
+            _ => item
+        }),
+        new("members", "administration", MenuTypeEnum.Menu, "会员管理", "members",
+            "/administration/members", "contacts", 119, "AbpAdmin.Members")
+    ];
+
     private static MenuDefinition AlignWorkspacePermissions(MenuDefinition item) => item.Key switch
     {
         "finance-vouchers" => item with
@@ -106,20 +144,14 @@ public static class MenuTemplateDefinition
         _ => item
     };
 
-    // Only these already-selected leaves may receive the v3 permission correction in a tenant snapshot.
-    // This changes menu reachability, never ABP grants or the package's selected leaf set.
     internal static bool HasVersion3PermissionCorrection(string key) => key is "finance-vouchers" or "webhooks";
 
-    /// <summary>Frozen published version 3, including the voucher/webhook permission corrections.</summary>
     internal static List<MenuDefinition> Version3Layout => Version2Layout.Select(AlignWorkspacePermissions).ToList();
 
-    /// <summary>Frozen published version 4. Do not edit; version 5 migrates from this baseline.</summary>
     internal static List<MenuDefinition> Version4Layout => Version3Layout.Select(PlaceInVersion4Workspace).ToList();
 
-    /// <summary>
-    /// Version 5: the user-funds leaf is the balance-account list. Withdrawal review sits ahead of adjustment approval.
-    /// Per-user activity stays on the same path with ?userId=.
-    /// </summary>
+    internal static List<MenuDefinition> Version5Layout => Version4Layout.Select(PlaceInVersion5Workspace).ToList();
+
     private static MenuDefinition PlaceInVersion5Workspace(MenuDefinition item) => item.Key switch
     {
         "collection-member-funds" => item with { Title = "用户余额" },
@@ -138,8 +170,6 @@ public static class MenuTemplateDefinition
         },
         "user-funds" => item with { OrderNo = 220 },
         "web3-operations" => item with { Title = "钱包与链网", OrderNo = 230 },
-        // Keep the existing leaf ID/path; configuration-only users can open its permitted settings pane.
-        // The new parent is not Host-only, so the leaf carries the restriction explicitly.
         "collection-withdrawals" => item with
         {
             ParentKey = "user-funds", IsHide = false, OrderNo = 613, HostOnly = true,
@@ -149,16 +179,13 @@ public static class MenuTemplateDefinition
         _ => item
     };
 
-    /// <summary>Frozen published version 2; retained as the migration baseline for installed deployments.</summary>
     internal static List<MenuDefinition> Version2Layout => Version1Layout.Select(PlaceInVersion2Workspace).ToList();
 
-    /// <summary>Version 2: task-oriented roots. Paths and keys remain compatible with existing packages and links.</summary>
     private static MenuDefinition PlaceInVersion2Workspace(MenuDefinition item) => item.Key switch
     {
         "welcome" => item with { OrderNo = 10 },
         "business" => item with { IsHide = false, OrderNo = 100 },
         "collection-orders" => item with { ParentKey = "business", OrderNo = 110 },
-        // Keep custom descendants inside Business instead of lifting them to an extra root.
         "order-payments" => item with { ParentKey = "business", IsHide = true, OrderNo = 190 },
         "configuration" => item with { ParentKey = "administration", IsHide = true },
         "financial-management" => item with { Title = "资金与财务", OrderNo = 200 },
@@ -179,10 +206,6 @@ public static class MenuTemplateDefinition
         _ => item
     };
 
-    /// <summary>
-    /// Frozen published version 1. Migration compares each stored version with its actual baseline;
-    /// changing this layout would mistake version-1 defaults for administrator customizations.
-    /// </summary>
     internal static List<MenuDefinition> Version1Layout =>
     [
         .. PreviousLayout.Where(item => item.Key != "biz-template-data-scope").Select(PlaceInVersion1Workspace),
@@ -249,7 +272,6 @@ public static class MenuTemplateDefinition
         _ => item
     };
 
-    /// <summary>发布前的模板，用于辨别旧默认字段和管理员定制。升级后也要保留这份基线。</summary>
     internal static List<MenuDefinition> PreviousLayout => new()
     {
         new("welcome", null, MenuTypeEnum.Menu, "工作台", "welcome", "/welcome", "smile", 10),
@@ -313,7 +335,6 @@ public static class MenuTemplateDefinition
         new("virtual-file-explorer", "demos", MenuTypeEnum.Menu, "虚拟文件浏览", "virtual-file-explorer", "/system/virtual-file-explorer", "folderOpen", 251, "AbpAdmin.VirtualFileExplorer"),
         new("biz-template-data-scope", "demos", MenuTypeEnum.Menu, "数据权限示例", "biz-template-data-scope", "/biz-template/data-scope", "apartment", 252, "BizTemplate.DataScopeDemo", IsHide: true),
 
-        // 隐藏旧目录时保留路径和 ID，已有套餐引用及自定义子项仍可解析。
         new("business", null, MenuTypeEnum.Catalog, "业务中心", "business", "/business", "fund", 700, IsHide: true),
         new("order-payments", null, MenuTypeEnum.Catalog, "交易运营", "order-payments", "/order-payments", "shoppingCart", 100),
         new("collection-orders", "order-payments", MenuTypeEnum.Menu, "订单管理", "collection-orders", "/collection/orders", "shoppingCart", 101,
@@ -331,7 +352,6 @@ public static class MenuTemplateDefinition
             "AbpAdmin.Collection.Payments.View", IsHide: true, HostOnly: true),
 
         new("web3", "order-payments", MenuTypeEnum.Catalog, "Web3 充值提现", "web3", "/web3", "wallet", 200, IsHide: true, HostOnly: true),
-        // 历史页面路径与菜单 ID 继续保留，正式侧栏从交易运营、设置中心进入。
         new("collection-deposits", "web3", MenuTypeEnum.Menu, "充值记录", "collection-deposits", "/collection/deposits", null, 211, "AbpAdmin.Collection.Collections", IsHide: true),
         new("collection-withdrawals", "web3", MenuTypeEnum.Menu, "提现审核与打款", "collection-withdrawals", "/collection/withdrawals", null, 212, "AbpAdmin.Collection.WithdrawAdmin", IsHide: true),
         new("collection-sweeps", "web3", MenuTypeEnum.Menu, "充值归集任务", "collection-sweeps", "/collection/sweeps", null, 213, "AbpAdmin.Collection.Collections", IsHide: true),

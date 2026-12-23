@@ -29,8 +29,5 @@ public static class AbpAdminFeatures
 {
     public const string GroupName = "AbpAdmin";
 
-    /// <summary>
-    /// 每租户文件存储配额（字节）。0 表示不限制。
-    /// </summary>
     public const string FileManagementStorageQuotaBytes = GroupName + ".FileManagement.StorageQuotaBytes";
 }

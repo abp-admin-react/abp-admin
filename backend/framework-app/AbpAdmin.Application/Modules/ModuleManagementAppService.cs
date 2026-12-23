@@ -46,7 +46,6 @@ public class ModuleManagementAppService(
         var result = await manager.UpdateAsync(input.ModuleId, input.IsEnabled, input.ExpectedVersion);
         if (result.Plan.Changes.Count > 0)
         {
-            // Manager committed its independent transaction; the existing writer has its own UoW and is fail-open.
             await operationLogWriter.WriteAsync(new OperationLogEntry
             {
                 Type = "模块管理", SubType = "模块启停", BizId = input.ModuleId,

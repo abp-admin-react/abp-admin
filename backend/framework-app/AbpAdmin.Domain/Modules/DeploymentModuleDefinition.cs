@@ -35,7 +35,6 @@ public interface IDeploymentModuleDefinitionProvider
     IReadOnlyList<DeploymentModuleDefinition> GetDefinitions();
 }
 
-/// <summary>Only installed modules contribute definitions. No assembly or module loading occurs here.</summary>
 public sealed class DeploymentModuleRegistry : ISingletonDependency
 {
     public IReadOnlyDictionary<string, DeploymentModuleDefinition> Definitions { get; }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 using Volo.Abp.Application.Dtos;
 
 namespace AbpAdmin.Tenants;
@@ -47,9 +48,25 @@ public class UpdateTenantPackageMenusDto
     public List<Guid> MenuIds { get; set; } = new();
 }
 
-/// <summary>把套餐应用到租户：租户菜单树重置为"套餐过滤后的模板拷贝"（破坏性）。</summary>
-public class ApplyTenantPackageDto
+/// <summary>必须主动选择来源。显式 null 表示全量，缺少字段时拒绝重置。</summary>
+public class PreviewTenantPackageDto
 {
-    /// <summary>null = 全量重置（不限套餐）。</summary>
+    [JsonRequired]
     public Guid? PackageId { get; set; }
+}
+
+/// <summary>重置只能使用与预览一致的来源和菜单版本。</summary>
+public sealed class ApplyTenantPackageDto : PreviewTenantPackageDto
+{
+    [Required]
+    public string PreviewStamp { get; set; } = string.Empty;
+}
+
+public class TenantPackagePreviewDto
+{
+    public string PreviewStamp { get; set; } = string.Empty;
+
+    public List<string> Added { get; set; } = new();
+
+    public List<string> Removed { get; set; } = new();
 }

@@ -35,7 +35,6 @@ public class DeploymentModuleManager(
         using var uow = unitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var snapshot = await reader.ReadCurrentUnitOfWorkAsync(cancellationToken);
         var plan = DeploymentModuleChanges.Plan(registry, snapshot, moduleId, enabled);
-        // A replay is harmless only if the complete target (including enable dependencies) already holds.
         if (plan.CanApply && plan.Changes.Count == 0)
         {
             await uow.CompleteAsync(cancellationToken);
@@ -59,7 +58,6 @@ public class DeploymentModuleManager(
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         AssertHost();
-        // Keep New in provisioning configuration until a successful initialization. Absence is legacy Upgrade.
         var requestedMode = configuration["Modules:InitializationMode"] ?? "Upgrade";
         if (requestedMode is not ("New" or "Upgrade"))
             throw new AbpException("Modules:InitializationMode must be New or Upgrade.");
@@ -75,7 +73,6 @@ public class DeploymentModuleManager(
         {
             var name = DeploymentModuleSettings.Enabled(definition.Id);
             if (existingNames.Contains(name)) continue;
-            // New modules in an initialized deployment never inherit the original legacy Upgrade intent.
             var enabled = !snapshot.Initialized && requestedMode == "Upgrade" && definition.EnabledOnUpgrade;
             states[definition.Id] = enabled;
             await WriteAsync(name, enabled ? "true" : "false");

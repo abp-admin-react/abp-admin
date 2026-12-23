@@ -8,13 +8,7 @@ using Volo.Abp.Authorization.Permissions;
 
 namespace AbpAdmin.Menus;
 
-/// <summary>
-/// 当前登录用户的动态菜单（GET /api/app/my-menu）。仅需登录。
-/// 可见性算法收敛在 <see cref="MenuVisibilityCalculator"/>（纯函数，可单测）：
-///   IsEnabled 且非 IsHide，且（未绑定权限 或 ABP 权限已授予）。
-/// 停用节点整棵子树剔除；隐藏（IsHide）节点自身不出现，子节点上浮到最近的可见祖先；
-/// 目录节点子级全灭则整组折叠。
-/// </summary>
+/// <summary>获取当前登录用户可见的菜单。</summary>
 [Authorize]
 public class MyMenuAppService : AbpAdminAppService, IMyMenuAppService
 {
@@ -31,7 +25,6 @@ public class MyMenuAppService : AbpAdminAppService, IMyMenuAppService
 
     public virtual async Task<ListResultDto<MyMenuItemDto>> GetAsync()
     {
-        // 侧栏首次读取租户菜单时，按套餐初始化导航。
         if (CurrentTenant.Id is { } tenantId)
         {
             await _menuManager.EnsureTenantMenusAsync(tenantId);
@@ -44,38 +37,23 @@ public class MyMenuAppService : AbpAdminAppService, IMyMenuAppService
         }
 
         var grantedPermissions = await GetGrantedPermissionsAsync(menus);
-        // 内置工作区的范围限制与页面/API 保持一致；自定义节点仍按自己的权限定义计算。
-        menus.RemoveAll(menu => menu.GetTemplateKey() switch
-        {
-            "finance-reconcile" when IsTemplateRoute(menu, "finance-reconcile", "/finance/reconcile") => grantedPermissions.Contains("Finance.Scope.Agent")
-                && !grantedPermissions.Contains("Finance.Scope.All"),
-            "finance-overview" when IsTemplateRoute(menu, "finance-overview", "/finance/overview") => CurrentTenant.Id != null
-                && !menu.GetAnyPermissionNames().Append(menu.PermissionName).Any(permission =>
-                    permission != null &&
-                    permission != "SettingUi.ShowSettingPage" && grantedPermissions.Contains(permission)),
-            _ => false
-        });
+        menus.RemoveAll(menu =>
+            MenuVisibilityCalculator.IsFinanceReconciliation(menu)
+                ? grantedPermissions.Contains("Finance.Scope.Agent") && !grantedPermissions.Contains("Finance.Scope.All")
+                : CurrentTenant.Id != null && MenuVisibilityCalculator.IsFinanceOverview(menu) &&
+                  !menu.GetAnyPermissionNames().Append(menu.PermissionName).Any(permission =>
+                      permission != null && permission != "SettingUi.ShowSettingPage" && grantedPermissions.Contains(permission)));
         var roots = MenuVisibilityCalculator.Build(menus, grantedPermissions);
         return new ListResultDto<MyMenuItemDto>(roots);
     }
 
-    // A template node may be repurposed through the menu editor. Apply function-specific
-    // constraints only while it still targets that function, including its deep links.
-    private static bool IsTemplateRoute(Menu menu, string key, string route)
-    {
-        return menu.GetTemplateKey() == key &&
-               string.Equals(MenuVisibilityCalculator.MenuRoute(menu.Path), route, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>去重后批量检查菜单绑定的 ABP 权限，减少逐项调用权限提供器。</summary>
     private async Task<HashSet<string>> GetGrantedPermissionsAsync(IReadOnlyCollection<Menu> menus)
     {
         var permissionNames = menus
             .SelectMany(menu => menu.PermissionName == null
                 ? menu.GetAnyPermissionNames()
                 : menu.GetAnyPermissionNames().Append(menu.PermissionName))
-            // 代理范围不能运行全量对账；Scope.All 可覆盖管理员同时拥有的 Scope.Agent。
-            .Concat(menus.Any(menu => IsTemplateRoute(menu, "finance-reconcile", "/finance/reconcile"))
+            .Concat(menus.Any(MenuVisibilityCalculator.IsFinanceReconciliation)
                 ? new[] { "Finance.Scope.Agent", "Finance.Scope.All" }
                 : Array.Empty<string>())
             .Distinct()

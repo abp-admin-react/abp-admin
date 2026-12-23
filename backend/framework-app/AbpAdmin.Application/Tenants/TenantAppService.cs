@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Data.Common;
 using System.Linq;
 using System.Threading.Tasks;
+using AbpAdmin.ClientErrors;
 using AbpAdmin.Data;
+using AbpAdmin.Editions;
 using AbpAdmin.Grids;
 using AbpAdmin.Localization;
 using AbpAdmin.Menus;
@@ -11,38 +13,27 @@ using AbpAdmin.OperationLogs;
 using AbpAdmin.Permissions;
 using AbpAdmin.Settings;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Volo.Abp.Application.Dtos;
 using Volo.Abp.Auditing;
+using Volo.Abp.Uow;
 using Volo.Abp.Data;
 using Volo.Abp.DependencyInjection;
-using Volo.Abp.Domain.Repositories;
 using Volo.Abp.EventBus.Distributed;
 using Volo.Abp.EventBus.Local;
-using Volo.Abp.EventBus;
 using Volo.Abp.MultiTenancy;
 using Volo.Abp.ObjectExtending;
 using Volo.Abp.Settings;
 using Volo.Abp.TenantManagement;
+using Volo.Abp.Validation;
 using Volo.Abp;
 
 namespace AbpAdmin.Tenants;
 
-/// <summary>
-/// 替换开源 TenantManagement 的 <see cref="Volo.Abp.TenantManagement.TenantAppService"/>。
-/// 走 ABP 的服务替换机制，不改 ABP 源码：
-/// - 开源 HttpApi 层的显式 TenantController（/api/multi-tenancy/tenants）注入 ITenantAppService，
-///   会解析到本类，因此原有路由的行为一并变为加密存储/掩码返回；
-/// - 本类同时经约定控制器暴露在 /api/app/tenant，承载新增的连接串管理端点。
-///
-/// 「创建租户时忽略传入的连接串」说明：开源 TenantCreateDto 契约不含任何连接串字段
-/// （连接串不是扩展属性，MapExtraPropertiesTo 不会映射它），创建路径没有连接串通道，
-/// 该行为天然成立，无需在 CreateAsync 里做剥离。
-/// </summary>
+/// <summary>管理租户及其连接串。原生租户接口和扩展接口均不返回连接串明文。</summary>
 [Authorize(TenantManagementPermissions.Tenants.Default)]
 [Dependency(ReplaceServices = true)]
 [ExposeServices(typeof(ITenantAppService), typeof(Volo.Abp.TenantManagement.TenantAppService), IncludeSelf = true)]
@@ -52,8 +43,6 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
     private readonly AbpDbConnectionOptions _dbConnectionOptions;
     private readonly TenantPackageManager _tenantPackageManager;
     private readonly MenuManager _menuManager;
-    // 本类继承 ABP TenantManagementAppServiceBase，L 走 AbpTenantManagementResource；
-    // 自研文案键注册在 AbpAdminResource，须经专用 localizer 取（否则客户端拿到裸 key）
     private readonly IStringLocalizer<AbpAdminResource> _abpAdminLocalizer;
 
     public TenantAppService(
@@ -79,16 +68,20 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
     public virtual async Task<PagedResultDto<TenantDto>> QueryAsync(GridQueryInput input)
     {
         var canReadEditions = await AuthorizationService.IsGrantedAsync(AbpAdminPermissions.Editions.Default);
-        var rows = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>().TenantsAsync(canReadEditions);
+        var canReadPackages = await AuthorizationService.IsGrantedAsync(AbpAdminPermissions.TenantPackages.Default);
+        var rows = await LazyServiceProvider.LazyGetRequiredService<IAdminGridProjections>()
+            .TenantsAsync(canReadEditions, canReadPackages);
         var grid = new GridQueryDefinition<TenantGridRecord>()
             .SearchableField("name", x => x.Tenant.Name)
             .SearchableField("id", x => x.Tenant.Id)
             .SearchableField("edition", x => x.Edition)
             .Field("activationState", x => x.ActivationState)
             .Field("editionEnd", x => x.EditionEnd);
+        if (canReadPackages) grid.SearchableField("package", x => x.Package);
         var page = await grid.ReadPageAsync(rows, input, AsyncExecuter, "name", false, x => x.Tenant.Id, x =>
         {
             var dto = ObjectMapper.Map<Tenant, TenantDto>(x.Tenant);
+            if (canReadPackages) dto.ExtraProperties["PackageName"] = x.Package;
             dto.ExtraProperties[AbpAdminTenantConsts.ActivationStatePropertyName] = x.ActivationState;
             dto.ExtraProperties[AbpAdminTenantConsts.EditionEndDateUtcPropertyName] = x.EditionEnd;
             return dto;
@@ -96,32 +89,62 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
         return new(page.TotalCount, page.Items);
     }
 
-    /// <summary>
-    /// 与基类逻辑逐步一致，唯一差别：租户数据种子按贡献者分离 UoW、随做随提交。
-    /// 基类在同一请求 UoW 里跑全部 IDataSeedContributor：框架 PermissionDataSeedContributor
-    /// 把当前定义的全部权限授给 admin 角色（插入但本 UoW 内未提交），而 T1 自研的
-    /// SettingUi/FileManagement/DataScope/NotificationService 权限种子走 IPermissionDataSeeder
-    /// 「先查后插」——查的是数据库，看不到同 UoW 里未提交的行，去重失效 → 双方对同一
-    /// (TenantId, Name, ProviderName, ProviderKey) 各插一条，请求末尾 AbpUowActionFilter
-    /// SaveChanges 撞 AbpPermissionGrants 唯一索引 → 500。
-    /// 分离 UoW 后每个贡献者立即提交，后面的贡献者查得到前面已提交的行，幂等去重生效。
-    /// RequiresNew 必须为 true：否则子 UoW 并入环境 UoW，仍然攒到最后一次提交。
-    /// </summary>
-    [Authorize(TenantManagementPermissions.Tenants.Create)]
-    public override async Task<TenantDto> CreateAsync(TenantCreateDto input)
+    /// <summary>普通编辑仅维护租户资料与激活设置，不能走扩展字段修改版本和菜单来源。</summary>
+    /// <param name="id">目标租户。</param>
+    /// <param name="input">名称、激活设置和原并发戳。</param>
+    /// <returns>更新后的租户资料。</returns>
+    /// <exception cref="AbpValidationException">请求夹带需要独立检查的订阅或套餐字段。</exception>
+    [Authorize(TenantManagementPermissions.Tenants.Update)]
+    public override Task<TenantDto> UpdateAsync(Guid id, TenantUpdateDto input)
     {
+        CheckTenantProperties(input.ExtraProperties);
+        return base.UpdateAsync(id, input);
+    }
+
+    private static void CheckTenantProperties(ExtraPropertyDictionary properties)
+    {
+        if (properties.ContainsKey(EditionConsts.TenantEditionPropertyName) ||
+            properties.ContainsKey(AbpAdminTenantConsts.EditionEndDateUtcPropertyName) ||
+            properties.ContainsKey(AbpAdminTenantConsts.PackageIdPropertyName))
+            throw new AbpValidationException("请通过版本与续期或菜单套餐操作修改订阅配置。");
+    }
+
+    [Authorize(TenantManagementPermissions.Tenants.Create)]
+    [UnitOfWork(isTransactional: true)]
+    public override Task<TenantDto> CreateAsync(TenantCreateDto input) => CreateTenantAsync(input, null, null);
+
+    [Authorize(TenantManagementPermissions.Tenants.Create)]
+    [Microsoft.AspNetCore.Mvc.HttpPost("/api/app/tenant/with-options")]
+    [UnitOfWork(isTransactional: true)]
+    public virtual Task<TenantDto> CreateWithOptionsAsync(CreateTenantWithOptionsDto input) =>
+        CreateTenantAsync(input, input.EditionId, input.PackageId);
+
+    private async Task<TenantDto> CreateTenantAsync(TenantCreateDto input, Guid? editionId, Guid? packageId)
+    {
+        CheckTenantProperties(input.ExtraProperties);
+        if (packageId.HasValue)
+        {
+            await AuthorizationService.CheckAsync(TenantManagementPermissions.Tenants.Update);
+            await AuthorizationService.CheckAsync(AbpAdminPermissions.TenantPackages.Default);
+        }
+
+        using var transaction = CurrentUnitOfWork?.Options.IsTransactional == true
+            ? null : UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
         var tenant = await TenantManager.CreateAsync(input.Name);
-        // 多机房归属标记（docs/dr-runbook.md §6）：新建租户默认主库机房。放在 MapExtraPropertiesTo
-        // 之前——未来若 DTO 放行 Region 扩展属性，显式传入可覆盖默认值。
         tenant.SetRegion(AbpAdminTenantConsts.DefaultRegion);
         input.MapExtraPropertiesTo(tenant);
+        var allowedMenus = await _tenantPackageManager.GetPackageMenuIdsAsync(packageId);
+        TenantPackageManager.SetSource(tenant, packageId);
         await TenantRepository.InsertAsync(tenant);
 
-        // 与基类一致：种子前先落库（触发 EntityCreatedEto&lt;TenantEto&gt; 字典种子处理器等）
         if (CurrentUnitOfWork != null)
         {
             await CurrentUnitOfWork.SaveChangesAsync();
         }
+
+        if (editionId.HasValue)
+            await LazyServiceProvider.LazyGetRequiredService<IEditionAppService>()
+                .SetTenantEditionAsync(tenant.Id, editionId);
 
         await DistributedEventBus.PublishAsync(new TenantCreatedEto
         {
@@ -140,36 +163,101 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
                 new DataSeedContext(tenant.Id)
                     .WithProperty("AdminEmail", input.AdminEmailAddress)
                     .WithProperty("AdminPassword", input.AdminPassword)
-                    .WithProperty(DataSeederExtensions.SeedInSeparateUow, true)
-                    .WithProperty(DataSeederExtensions.SeedInSeparateUowRequiresNew, true)
             );
+            if (allowedMenus != null)
+                await _menuManager.InitializeTenantMenusAsync(tenant.Id, allowedMenus);
         }
 
+        if (transaction != null) await transaction.CompleteAsync();
         return ObjectMapper.Map<Tenant, TenantDto>(tenant);
     }
 
-    /// <summary>
-    /// 应用套餐到租户：把租户菜单树重置为"套餐过滤后的全局模板拷贝"。
-    /// 破坏性操作——会清掉该租户现有菜单与菜单角色勾选，调用方前端需二次确认。
-    /// 套餐以 PackageId（强标识）持久化在租户 extra property 上（见 AbpAdminTenantConsts.PackageIdPropertyName），
-    /// 懒拷贝据此过滤；套餐解析/守卫规则收敛在 <see cref="TenantPackageManager"/>。
-    /// POST /api/app/tenant/{id}/apply-package
-    /// </summary>
-    [Authorize(TenantManagementPermissions.Tenants.Update)]
-    [OperationLog("租户管理", "应用套餐", BizNo = "{{id}}", Success = "为租户 {{tenant(id)}} 应用了套餐「{{tenantPackage(input.packageId)}}」")]
-    public virtual async Task ApplyPackageAsync(Guid id, ApplyTenantPackageDto input)
+    [Microsoft.AspNetCore.Mvc.HttpPut("/api/app/tenant/{id}/subscription")]
+    [UnitOfWork(isTransactional: true)]
+    [OperationLog("租户管理", "版本与续期", BizNo = "{{id}}",
+        Success = "已更新租户 {{tenant(id)}} 的版本或期限")]
+    public virtual async Task UpdateSubscriptionAsync(Guid id, UpdateTenantSubscriptionDto input)
     {
+        if (CurrentTenant.IsAvailable)
+            throw new BusinessException(AbpAdminDomainErrorCodes.HostSideOnly);
+        if (input.ChangeExpiry)
+            await AuthorizationService.CheckAsync(TenantManagementPermissions.Tenants.Update);
+
         var tenant = await TenantRepository.GetAsync(id);
+        if (string.IsNullOrWhiteSpace(input.ConcurrencyStamp) || tenant.ConcurrencyStamp != input.ConcurrencyStamp)
+            throw new BusinessException(ClientErrorCodes.Conflict);
 
-        var allowedTemplateMenuIds = await _tenantPackageManager.ApplyAsync(tenant, input.PackageId);
+        try
+        {
+            if (input.ChangeEdition)
+                await LazyServiceProvider.LazyGetRequiredService<IEditionAppService>()
+                    .SetTenantEditionAsync(id, input.EditionId);
 
-        await TenantRepository.UpdateAsync(tenant);
+            if (input.ChangeExpiry)
+            {
+                tenant.SetProperty(AbpAdminTenantConsts.EditionEndDateUtcPropertyName, input.EditionEndDateUtc?.UtcDateTime);
+                await TenantRepository.UpdateAsync(tenant);
+            }
+            if (CurrentUnitOfWork != null)
+                await CurrentUnitOfWork.SaveChangesAsync();
+        }
+        catch (AbpDbConcurrencyException ex)
+        {
+            throw new BusinessException(ClientErrorCodes.Conflict, innerException: ex);
+        }
+    }
 
+    /// <summary>读取当前菜单与目标模板的差异，不写入空树或套餐关联。</summary>
+    /// <param name="id">目标租户。</param>
+    /// <param name="input">显式选择的套餐或全量模板。</param>
+    /// <returns>页面变更清单及对应的版本标识，供本次确认提交。</returns>
+    /// <exception cref="BusinessException">租户上下文不符、模板或套餐不可用。</exception>
+    [Authorize(TenantManagementPermissions.Tenants.Update)]
+    [Authorize(AbpAdminPermissions.TenantPackages.Default)]
+    [Microsoft.AspNetCore.Mvc.HttpPost("/api/app/tenant/{id}/package-preview")]
+    public virtual async Task<TenantPackagePreviewDto> PreviewPackageAsync(Guid id, PreviewTenantPackageDto input)
+    {
+        if (CurrentTenant.IsAvailable)
+            throw new BusinessException(AbpAdminDomainErrorCodes.HostSideOnly);
+        var tenant = await TenantRepository.GetAsync(id);
         using (CurrentTenant.Change(tenant.Id, tenant.Name))
         {
-            // 菜单仓储在该租户上下文里只看到租户自己的菜单
-            await _menuManager.ResetTenantMenusAsync(tenant.Id, allowedTemplateMenuIds);
+            var (added, removed, stamp) = await _menuManager.PreviewResetAsync(tenant, input.PackageId);
+            return new TenantPackagePreviewDto { Added = added, Removed = removed, PreviewStamp = stamp };
         }
+    }
+
+    /// <summary>菜单重置与套餐关联共用事务。预览过期或保存冲突时保留原有配置。</summary>
+    /// <param name="id">目标租户。</param>
+    /// <param name="input">预览时选定的套餐和版本标识。</param>
+    /// <returns>更新菜单和套餐来源，保留原角色授权。</returns>
+    /// <exception cref="BusinessException">租户上下文不符、套餐不可用或预览已过期。</exception>
+    [Authorize(TenantManagementPermissions.Tenants.Update)]
+    [Authorize(AbpAdminPermissions.TenantPackages.Default)]
+    [UnitOfWork(isTransactional: true)]
+    [OperationLog("租户管理", "应用套餐", BizNo = "{{id}}",
+        Success = "已重置租户 {{tenant(id)}} 的菜单，来源为{{menuSource}}{{tenantPackage(input.packageId)}}")]
+    public virtual async Task ApplyPackageAsync(Guid id, ApplyTenantPackageDto input)
+    {
+        if (CurrentTenant.IsAvailable)
+            throw new BusinessException(AbpAdminDomainErrorCodes.HostSideOnly);
+        using var transaction = CurrentUnitOfWork?.Options.IsTransactional == true
+            ? null : UnitOfWorkManager.Begin(requiresNew: true, isTransactional: true);
+        var tenant = await TenantRepository.GetAsync(id);
+        try
+        {
+            using (CurrentTenant.Change(tenant.Id, tenant.Name))
+                await _menuManager.ResetTenantMenusAsync(tenant, input.PackageId, input.PreviewStamp);
+
+            TenantPackageManager.SetSource(tenant, input.PackageId);
+            await TenantRepository.UpdateAsync(tenant, autoSave: true);
+            if (transaction != null) await transaction.CompleteAsync();
+        }
+        catch (AbpDbConcurrencyException ex)
+        {
+            throw new BusinessException(ClientErrorCodes.Conflict, innerException: ex);
+        }
+        OperationLogScope.Set("menuSource", input.PackageId.HasValue ? "套餐 " : "全量模板");
     }
 
     /// <summary>
@@ -182,15 +270,7 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
         return string.IsNullOrEmpty(value) ? value : TenantConnectionStringProtector.Mask;
     }
 
-    /// <summary>
-    /// 更新默认连接串：加密存储；掩码/空值表示保持原值；含掩码字面量的值拒绝（业务异常）。
-    /// 提交了明文 Default 后发布 <see cref="TenantDatabaseMigrationNeededEto"/>（UoW 提交后投递）
-    /// 触发独立租户库的运行期建库+schema 迁移——幂等，重复保存可作迁移失败的重试手段。
-    /// 设置项禁用该功能时返回业务异常（不是静默忽略）。
-    /// </summary>
-    // 明文连接串是方法参数，ABP 审计拦截器会把它序列化进 AbpAuditLogActions.Parameters
-    // （实体列已加密但参数副本不受保护）。对齐 CollectionWithdrawAdminAppService.SetWithdrawVaultAsync
-    // 的 [DisableAuditing] 模式：机密参数方法整体退出审计参数通道，而非逐字段打码。
+    /// <summary>加密保存默认连接串。空值和完整掩码保留原值，重复提交明文可重试数据库迁移。</summary>
     [DisableAuditing]
     [Authorize(TenantManagementPermissions.Tenants.ManageConnectionStrings)]
     public override async Task UpdateDefaultConnectionStringAsync(Guid id, string defaultConnectionString)
@@ -200,18 +280,12 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
         var tenant = await TenantRepository.GetAsync(id);
         if (TenantConnectionStringProtector.IsMaskOrEmpty(defaultConnectionString))
         {
-            // 保持原值：原本有值则不动（掩码回传场景）；原本没有值则等价于不设
             return;
         }
 
-        // 防御：管理 API 的值占位符是 "********"（原值回显为纯掩码）。
-        // 若提交值只是"包含"掩码（如在掩码后追加输入的误操作），必须拒绝而不是当真值加密存储——
-        // 这种值存进去后解密出来是掩码+连接串，任何数据库驱动都解析不了。
         EnsureNoMaskLiteral(defaultConnectionString);
 
         var encrypted = _connectionStringProtector.Encrypt(defaultConnectionString);
-        // 比较明文（解密旧值）而非比较密文：与加密算法是否确定性解耦——
-        // 换成带随机 IV 的实现后，同值也会密文不等 → 每次保存都多发一次缓存失效事件
         var stored = tenant.FindDefaultConnectionString();
         var changed = stored == null || _connectionStringProtector.DecryptOrPlain(stored) != defaultConnectionString;
         if (changed)
@@ -222,18 +296,10 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
         tenant.SetDefaultConnectionString(encrypted);
         await TenantRepository.UpdateAsync(tenant);
 
-        // 配独立连接串后运行期建库+迁 schema（否则租户请求直接失败，
-        // 只能离线重跑 DbMigrator）。分布式事件缓冲到 UoW 提交后投递，
-        // 处理器（TenantDatabaseMigrationNeededHandler）读到的是已提交的新连接串。
-        // 语义：提交了明文 Default（非掩码/空）即发布——不与 changed 挂钩，
-        // 保证「迁移失败后重新保存同一连接串」能重试（幂等：库/schema 已就绪时无副作用）。
         await DistributedEventBus.PublishAsync(new TenantDatabaseMigrationNeededEto { TenantId = tenant.Id });
     }
 
-    /// <summary>
-    /// 连接字符串管理视图：当前记录（掩码）+ 功能开关 + 是否使用共享数据库。
-    /// GET /api/app/tenant/{id}/connection-strings
-    /// </summary>
+    /// <summary>查询掩码连接串、功能开关和共享数据库状态。</summary>
     [Authorize(TenantManagementPermissions.Tenants.ManageConnectionStrings)]
     public virtual async Task<TenantConnectionStringManagementDto> GetConnectionStringsAsync(Guid id)
     {
@@ -252,29 +318,16 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
         };
     }
 
-    /// <summary>
-    /// 可分配连接串的数据库清单：只列 IsUsedByTenants = true 的数据库。
-    /// GET /api/app/tenant/available-databases
-    /// </summary>
+    /// <summary>列出允许租户单独配置连接串的数据库。</summary>
     [Authorize(TenantManagementPermissions.Tenants.ManageConnectionStrings)]
     public virtual async Task<List<string>> GetAvailableDatabasesAsync()
     {
-        // 与读/写/测连接串的兄弟端点一致：功能开关关闭时不暴露数据库清单
         await EnsureConnectionStringManagementEnabledAsync();
 
         return GetAvailableDatabaseNames().Where(name => name != "Default").ToList();
     }
 
-    /// <summary>
-    /// 全量同步租户连接串。设置项禁用时返回业务异常（不是静默忽略）。
-    /// Items 语义：掩码/空 = 保持原值；含掩码字面量 = 拒绝；从提交里消失的既有记录 = 删除。
-    /// 提交了明文 Default（非 UseSharedDatabase）后发布 <see cref="TenantDatabaseMigrationNeededEto"/>
-    /// （UoW 提交后投递）触发运行期建库+迁移——与 UpdateDefaultConnectionStringAsync 同语义、幂等；
-    /// 前端连接串抽屉把 Default 作为 Items 一项走本端点，这里是生产主路径。
-    /// PUT /api/app/tenant/{id}/connection-strings
-    /// </summary>
-    // 同上：Items[].Value 是明文连接串，不入审计参数通道。[DisableAuditing] 只关审计，
-    // OperationLog（操作留痕）不受影响，业务日志仍记「值不入日志」占位。
+    /// <summary>全量同步租户连接串。省略已有记录会删除，空值或完整掩码保留原值，包含掩码的其他值会被拒绝。</summary>
     [DisableAuditing]
     [Authorize(TenantManagementPermissions.Tenants.ManageConnectionStrings)]
     [OperationLog("租户管理", "更新连接串", BizNo = "{{id}}", Success = "更新了租户 {{tenant(id)}} 的数据库连接串（值不入日志）")]
@@ -287,7 +340,6 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
 
         if (input.UseSharedDatabase)
         {
-            // 移除该租户的所有连接串记录，回退到 host 的连接串
             foreach (var name in tenant.ConnectionStrings.Select(x => x.Name).ToList())
             {
                 tenant.RemoveConnectionString(name);
@@ -307,14 +359,12 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
 
                 if (TenantConnectionStringProtector.IsMaskOrEmpty(item.Value))
                 {
-                    // 留空或回传掩码表示保持原值
                     continue;
                 }
 
                 EnsureNoMaskLiteral(item.Value);
 
                 var encrypted = _connectionStringProtector.Encrypt(item.Value!);
-                // 同 UpdateDefaultConnectionStringAsync：比较明文，与加密算法确定性解耦
                 var storedItem = tenant.FindConnectionString(item.Name);
                 if (storedItem == null || _connectionStringProtector.DecryptOrPlain(storedItem) != item.Value)
                 {
@@ -323,7 +373,6 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
                 }
             }
 
-            // 全量同步：已存在但不在提交列表里的记录删除
             var submittedNames = input.Items.Select(x => x.Name).ToList();
             foreach (var existingName in tenant.ConnectionStrings.Select(x => x.Name).ToList())
             {
@@ -337,16 +386,10 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
 
         if (changed)
         {
-            // 与开源实现一致：连接串变化发布 TenantChangedEvent 使 TenantConfiguration 缓存失效
             await LocalEventBus.PublishAsync(new TenantChangedEvent(tenant.Id, tenant.NormalizedName));
             await TenantRepository.UpdateAsync(tenant);
         }
 
-        // Default 连接串的另一个通道：前端连接串抽屉把 Default 作为 Items 一项经本端点提交
-        // （OSS 路由的 UpdateDefaultConnectionStringAsync 是独立端点）。语义与那个端点一致：
-        // 提交了非掩码/空的明文 Default 即发布迁移事件——不与 changed 挂钩，
-        // 「迁移失败后重新保存同一连接串」可重试（幂等：库/schema 已就绪时无副作用）。
-        // 注意不校验 Default 值是否与库存相同：ensure 语义 + 幂等，重复执行的代价可接受。
         if (!input.UseSharedDatabase && input.Items.Any(x =>
                 x.Name == "Default" && !TenantConnectionStringProtector.IsMaskOrEmpty(x.Value)))
         {
@@ -355,11 +398,7 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
         }
     }
 
-    /// <summary>
-    /// 校验连接串：尝试建立一次数据库连接并立即关闭。纯校验，不写库。
-    /// POST /api/app/tenant/{id}/check-connection-string
-    /// </summary>
-    // 同上：待校验连接串是明文入参，退出审计参数通道。
+    /// <summary>测试租户数据库连接，不保存连接串。</summary>
     [DisableAuditing]
     [Authorize(TenantManagementPermissions.Tenants.ManageConnectionStrings)]
     public virtual async Task<CheckTenantConnectionStringResultDto> CheckConnectionStringAsync(
@@ -368,8 +407,6 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
     {
         await EnsureConnectionStringManagementEnabledAsync();
 
-        // 与兄弟端点语义对齐：路径上的租户必须存在（EntityNotFoundException → 404）。
-        // 不校验时本端点事实上是"以任意租户为前缀的服务端任意连接串探测"
         await TenantRepository.GetAsync(id);
 
         try
@@ -381,9 +418,6 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
         }
         catch (Exception ex)
         {
-            // 底层驱动异常原文（Npgsql 报错常含主机名、端口、账号甚至连接串片段）
-            // 不得回传客户端；原文记入日志供排障（入参连接串本身不作为日志参数），
-            // 客户端只拿本地化后的通用失败原因
             Logger.LogWarning(ex, "Tenant connection string check failed. TenantId:{TenantId}", id);
             return new CheckTenantConnectionStringResultDto
             {
@@ -393,17 +427,11 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
         }
     }
 
-    /// <summary>
-    /// 建租户库连接（租户库与 host 同 DBMS：PostgreSQL）。
-    /// </summary>
     protected virtual DbConnection CreateConnection(string connectionString)
     {
         return new NpgsqlConnection(connectionString);
     }
 
-    /// <summary>
-    /// Default + AbpDbConnectionOptions.Databases 中 IsUsedByTenants = true 的数据库。
-    /// </summary>
     protected virtual List<string> GetAvailableDatabaseNames()
     {
         var names = new List<string> { "Default" };
@@ -426,10 +454,6 @@ public class TenantAppService : Volo.Abp.TenantManagement.TenantAppService
         }
     }
 
-    /// <summary>
-    /// 提交值里出现掩码字面量（非纯掩码回传）一律拒绝：掩码只是管理 API 的"原值"占位符，
-    /// 当真值入库会导致解密结果无法被任何数据库驱动解析（见 InvalidTenantConnectionStringValue）。
-    /// </summary>
     protected static void EnsureNoMaskLiteral(string? value)
     {
         if (!TenantConnectionStringProtector.IsMaskOrEmpty(value) &&

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.Permissions;
 using Microsoft.AspNetCore.Authorization;
@@ -11,26 +12,27 @@ using Volo.Abp.Data;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Localization;
 using Volo.Abp.MultiTenancy;
+using Volo.Abp.Uow;
 using AbpAdmin.OperationLogs;
 
 namespace AbpAdmin.Menus;
 
-/// <summary>
-/// 菜单管理（动态菜单）。Host 上下文维护全局模板；租户上下文维护本租户的树（数据过滤器自动隔离）。
-/// 用户菜单按绑定的 ABP 权限过滤，角色权限统一由 ABP 权限管理维护。
-/// </summary>
+/// <summary>宿主管理全局菜单模板，租户管理自己的菜单树。</summary>
 [Authorize(AbpAdminPermissions.Menus.Default)]
 public class MenuAppService : AbpAdminAppService, IMenuAppService
 {
+    private readonly IMenuTreeWriteLock _treeLock;
     private readonly IRepository<Menu, Guid> _menuRepository;
     private readonly IPermissionDefinitionManager _permissionDefinitionManager;
     private readonly IStringLocalizerFactory _stringLocalizerFactory;
 
     public MenuAppService(
+        IMenuTreeWriteLock treeLock,
         IRepository<Menu, Guid> menuRepository,
         IPermissionDefinitionManager permissionDefinitionManager,
         IStringLocalizerFactory stringLocalizerFactory)
     {
+        _treeLock = treeLock;
         _menuRepository = menuRepository;
         _permissionDefinitionManager = permissionDefinitionManager;
         _stringLocalizerFactory = stringLocalizerFactory;
@@ -39,7 +41,20 @@ public class MenuAppService : AbpAdminAppService, IMenuAppService
     public virtual async Task<ListResultDto<MenuTreeDto>> GetTreeAsync()
     {
         var menus = await _menuRepository.GetListAsync();
-        return new ListResultDto<MenuTreeDto>(MenuTreeBuilder.Build(menus));
+        if (menus.Count == 0) return new ListResultDto<MenuTreeDto>([]);
+        return new ListResultDto<MenuTreeDto>(MenuTreeBuilder.Build(menus, await GetPagePermissionsAsync()));
+    }
+
+    private async Task<ILookup<string, string>> GetPagePermissionsAsync()
+    {
+        var contributors = LazyServiceProvider.LazyGetRequiredService<IEnumerable<IRolePermissionUsageContributor>>();
+        var usages = contributors.SelectMany(c => c.GetUsages()).ToArray();
+        var side = CurrentTenant.Id.HasValue ? MultiTenancySides.Tenant : MultiTenancySides.Host;
+        var available = PagePermissionCatalog.RoleDefinitions(
+            await _permissionDefinitionManager.GetPermissionsAsync(), side);
+        return PagePermissionCatalog.Build(available,
+            LazyServiceProvider.LazyGetRequiredService<MenuManager>().GetPageDefinitions(),
+            PagePermissionCatalog.Bindings(contributors, usages), usages.Select(u => u.Name).ToHashSet(StringComparer.Ordinal)).Buttons;
     }
 
     public virtual async Task<MenuDto> GetAsync(Guid id)
@@ -49,10 +64,12 @@ public class MenuAppService : AbpAdminAppService, IMenuAppService
     }
 
     [Authorize(AbpAdminPermissions.Menus.Create)]
+    [UnitOfWork(isTransactional: true)]
     [OperationLog("菜单管理", "创建菜单", BizNo = "{{_ret.id}}", Success = "创建了菜单「{{input.title}}」")]
     public virtual async Task<MenuDto> CreateAsync(MenuCreateDto input)
     {
-        await ValidateInputAsync(input.ParentId, input.Type, input.Path, input.PermissionName, excludeId: null);
+        await _treeLock.AcquireAsync();
+        await ValidateInputAsync(input);
 
         var menu = new Menu(
             GuidGenerator.Create(),
@@ -76,14 +93,13 @@ public class MenuAppService : AbpAdminAppService, IMenuAppService
     }
 
     [Authorize(AbpAdminPermissions.Menus.Update)]
+    [UnitOfWork(isTransactional: true)]
     [OperationLog("菜单管理", "更新菜单", BizNo = "{{id}}", Success = "更新了菜单「{{input.title}}」")]
     public virtual async Task<MenuDto> UpdateAsync(Guid id, MenuUpdateDto input)
     {
+        await _treeLock.AcquireAsync();
         var menu = await GetMenuAsync(id);
 
-        // 乐观并发：客户端回传的并发戳与库内当前值不一致 = 别人已改过，拒绝整表覆盖式更新。
-        // ABP 的 SaveChanges 会在保存时轮转 IHasConcurrencyStamp 实体的戳值，本比较因此可靠。
-        // 不传戳视为旧客户端，跳过校验（兼容存量调用）。
         if (!string.IsNullOrEmpty(input.ConcurrencyStamp)
             && menu.ConcurrencyStamp != input.ConcurrencyStamp)
         {
@@ -95,8 +111,7 @@ public class MenuAppService : AbpAdminAppService, IMenuAppService
             throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuParentCycle);
         }
 
-        await ValidateInputAsync(input.ParentId, input.Type, input.Path, input.PermissionName, excludeId: id);
-        await EnsureNoParentCycleAsync(id, input.ParentId);
+        await ValidateInputAsync(input, menu);
 
         menu.SetParent(input.ParentId);
         menu.SetType(input.Type);
@@ -114,10 +129,38 @@ public class MenuAppService : AbpAdminAppService, IMenuAppService
         return ObjectMapper.Map<Menu, MenuDto>(menu);
     }
 
+    [Authorize(AbpAdminPermissions.Menus.Update)]
+    [UnitOfWork(isTransactional: true)]
+    [OperationLog("菜单管理", "配置按钮", BizNo = "{{id}}", Success = "更新了菜单「{{menu(id)}}」的按钮")]
+    public virtual async Task UpdateButtonsAsync(Guid id, MenuButtonsUpdateDto input)
+    {
+        var menu = await GetMenuAsync(id);
+        if (string.IsNullOrWhiteSpace(input.ConcurrencyStamp) || input.ConcurrencyStamp != menu.ConcurrencyStamp)
+            throw new AbpDbConcurrencyException($"Menu '{id}' was modified by another user.");
+        if (menu.Type != MenuTypeEnum.Menu || string.IsNullOrWhiteSpace(menu.Path))
+            throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuInvalidButtons);
+
+        var ordered = input.PermissionNames;
+        if (ordered != null)
+        {
+            var catalog = await GetPagePermissionsAsync();
+            var defaults = catalog[MenuTemplateDefinition.MenuRoute(menu.Path)];
+            var allowed = defaults.ToHashSet(StringComparer.Ordinal);
+            if (ordered.Any(name => !allowed.Remove(name)))
+                throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuInvalidButtons);
+            if (ordered.Length > 0 && ordered.SequenceEqual(defaults, StringComparer.Ordinal)) ordered = null;
+        }
+
+        menu.SetButtonNames(ordered);
+        await _menuRepository.UpdateAsync(menu, autoSave: true);
+    }
+
     [Authorize(AbpAdminPermissions.Menus.Delete)]
+    [UnitOfWork(isTransactional: true)]
     [OperationLog("菜单管理", "删除菜单", BizNo = "{{id}}", Success = "删除了菜单「{{menu(id)}}」")]
     public virtual async Task DeleteAsync(Guid id)
     {
+        await _treeLock.AcquireAsync();
         var menu = await GetMenuAsync(id);
 
         var childCount = await _menuRepository.CountAsync(x => x.ParentId == id);
@@ -126,7 +169,6 @@ public class MenuAppService : AbpAdminAppService, IMenuAppService
             throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuHasChildren);
         }
 
-        // 硬删除：软删除行仍占用 (TenantId, Path) 唯一索引，重建同路径会撞唯一约束
         await _menuRepository.HardDeleteAsync(menu);
     }
 
@@ -137,7 +179,6 @@ public class MenuAppService : AbpAdminAppService, IMenuAppService
         var options = new List<PermissionOptionDto>();
         foreach (var definition in definitions)
         {
-            // 租户上下文不展示 Host-only 权限，避免绑定了租户永远拿不到的权限
             if (CurrentTenant.Id != null && definition.MultiTenancySide == MultiTenancySides.Host)
             {
                 continue;
@@ -183,23 +224,22 @@ public class MenuAppService : AbpAdminAppService, IMenuAppService
         return menu;
     }
 
-    private async Task ValidateInputAsync(
-        Guid? parentId,
-        MenuTypeEnum type,
-        string? path,
-        string? permissionName,
-        Guid? excludeId)
+    private async Task ValidateInputAsync(MenuCreateDto input, Menu? original = null)
     {
-        if (type == MenuTypeEnum.Menu && string.IsNullOrWhiteSpace(path))
+        var (parentId, type, path, permissionName) = (input.ParentId, input.Type, input.Path, input.PermissionName);
+        var excludeId = original?.Id;
+        if (type is not (MenuTypeEnum.Catalog or MenuTypeEnum.Menu) ||
+            (type == MenuTypeEnum.Menu && string.IsNullOrWhiteSpace(path)))
         {
             throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuTypeMismatch);
         }
 
+        if (type == MenuTypeEnum.Menu && original?.Type == MenuTypeEnum.Catalog &&
+            await _menuRepository.AnyAsync(x => x.ParentId == original.Id))
+            throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuHasChildren);
+
         if (!string.IsNullOrWhiteSpace(path))
         {
-            // 防"存储型链接注入"：path 会渲染为全租户用户可点击的站内导航项，
-            // 必须是站内路由形态——以 / 开头、拒绝协议相对(//evil.com)与绝对地址(https://evil.com)。
-            // 前端路由白名单仅是下拉提示，不是控制；服务端格式校验是唯一防线。
             if (!path.StartsWith("/", StringComparison.Ordinal)
                 || path.StartsWith("//", StringComparison.Ordinal)
                 || path.Contains("://", StringComparison.Ordinal))
@@ -216,19 +256,11 @@ public class MenuAppService : AbpAdminAppService, IMenuAppService
             }
         }
 
-        if (parentId != null)
-        {
-            var parent = await _menuRepository.FindAsync(parentId.Value);
-            if (parent == null)
-            {
-                throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuNotFound).WithData("Id", parentId.Value);
-            }
-        }
+        if (parentId != original?.ParentId && parentId.HasValue)
+            await CheckPlacementAsync(original?.Id, parentId.Value);
 
         if (!string.IsNullOrWhiteSpace(permissionName))
         {
-            // 租户侧排除 Host-only 权限：绑定后 my-menu 的权限检查对租户用户恒 false，
-            // 该菜单会对整个租户永久不可见（配置自毁）；与 GetPermissionOptions 的过滤口径一致
             var definition = await _permissionDefinitionManager.GetOrNullAsync(permissionName);
             if (definition == null
                 || (CurrentTenant.Id != null && definition.MultiTenancySide == MultiTenancySides.Host))
@@ -239,22 +271,38 @@ public class MenuAppService : AbpAdminAppService, IMenuAppService
         }
     }
 
-    /// <summary>校验把节点挂到新父级不会形成环：沿父链向上不能经过自身。
-    /// 深度上限统一引用 <see cref="MenuConsts.MaxTreeDepth"/>（与 MenuTreeWalker 同一出处）。</summary>
-    private async Task EnsureNoParentCycleAsync(Guid id, Guid? newParentId)
+    private async Task CheckPlacementAsync(Guid? id, Guid parentId)
     {
-        var cursor = newParentId;
-        var guard = 0;
-        while (cursor != null && guard++ < MenuConsts.MaxTreeDepth)
-        {
-            if (cursor == id)
-            {
-                throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuParentCycle);
-            }
+        var query = await _menuRepository.GetQueryableAsync();
+        var rows = await AsyncExecuter.ToListAsync(query.Select(x => new { x.Id, x.ParentId, x.Type }));
+        var nodes = rows.ToDictionary(x => x.Id);
+        if (!nodes.TryGetValue(parentId, out var parent))
+            throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuNotFound).WithData("Id", parentId);
+        if (parent.Type != MenuTypeEnum.Catalog)
+            throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuInvalidParent);
 
-            var node = await _menuRepository.FindAsync(cursor.Value);
-            cursor = node?.ParentId;
+        var ancestors = new HashSet<Guid>();
+        for (Guid? cursor = parentId; cursor is Guid key;)
+        {
+            if (key == id || !ancestors.Add(key))
+                throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuParentCycle);
+            if (!nodes.TryGetValue(key, out var node) || ancestors.Count >= MenuConsts.MaxTreeDepth)
+                throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuInvalidParent);
+            cursor = node.ParentId;
+        }
+        if (!id.HasValue) return;
+
+        var children = rows.ToLookup(x => x.ParentId);
+        var pending = new Queue<(Guid Id, int Depth)>();
+        pending.Enqueue((id.Value, ancestors.Count + 1));
+        while (pending.TryDequeue(out var current))
+        {
+            foreach (var child in children[current.Id])
+            {
+                if (current.Depth >= MenuConsts.MaxTreeDepth)
+                    throw new BusinessException(AbpAdminDomainErrorCodes.Menus.MenuInvalidParent);
+                pending.Enqueue((child.Id, current.Depth + 1));
+            }
         }
     }
-
 }

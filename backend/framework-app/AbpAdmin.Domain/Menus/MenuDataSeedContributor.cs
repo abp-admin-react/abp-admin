@@ -5,9 +5,6 @@ using Volo.Abp.Uow;
 
 namespace AbpAdmin.Menus;
 
-/// <summary>
-/// 播种宿主模板并升级已有租户快照。首次创建租户菜单仍由套餐复制流程处理。
-/// </summary>
 public class MenuDataSeedContributor : IDataSeedContributor, ITransientDependency
 {
     private readonly MenuManager _menuManager;

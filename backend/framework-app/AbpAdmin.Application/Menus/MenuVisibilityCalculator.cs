@@ -5,17 +5,10 @@ using AbpAdmin.Identity;
 
 namespace AbpAdmin.Menus;
 
-/// <summary>
-/// 组装用户侧栏和角色授权的导航树。两者复用排序、隐藏上浮、停用剔除及空目录折叠规则。
-/// </summary>
 public static class MenuVisibilityCalculator
 {
-    /// <summary>根级挂载键（避免可空 Guid 的字典键）。</summary>
     private static readonly Guid RootKey = Guid.Empty;
 
-    /// <summary>
-    /// 计算并组装当前用户可见的菜单树。
-    /// </summary>
     public static List<MyMenuItemDto> Build(
         IReadOnlyCollection<Menu> menus,
         ISet<string> grantedPermissions)
@@ -39,116 +32,69 @@ public static class MenuVisibilityCalculator
         });
     }
 
-    /// <summary>仅投影 ABP 本次返回的权限。模块声明优先，普通子操作可沿 ABP 父链复用菜单入口。</summary>
     public static List<RolePermissionMenuItemDto> BuildRolePermissionTree(
         IReadOnlyCollection<Menu> menus, IReadOnlyDictionary<string, string?> availablePermissions,
         IReadOnlyCollection<MenuDefinition> pageDefinitions, IEnumerable<RolePermissionPageBinding>? pageBindings = null,
         IReadOnlySet<string>? describedPermissions = null)
     {
-        var pageNames = (pageBindings ?? []).SelectMany(binding => binding.PagePaths
-            .Select(path => (Path: MenuRoute(path), binding.PermissionName)))
-            .ToLookup(item => item.Path, item => item.PermissionName, StringComparer.OrdinalIgnoreCase);
-        var defaultGuards = pageDefinitions.Where(page => page.Type == MenuTypeEnum.Menu && page.Path != null)
-            .SelectMany(page => (page.AnyPermissionNames ?? []).Prepend(page.PermissionName).OfType<string>()
-                .Select(name => (Path: MenuRoute(page.Path), Name: name)))
-            .ToLookup(item => item.Path, item => item.Name, StringComparer.OrdinalIgnoreCase);
-        var direct = new Dictionary<string, List<Guid>>(StringComparer.Ordinal);
-        var entries = new Dictionary<string, List<Guid>>(StringComparer.Ordinal);
-        var assigned = new Dictionary<Guid, List<string>>();
-        var catalogIds = new HashSet<Guid>();
-
-        static void Bind(Dictionary<string, List<Guid>> index, string name, Guid menuId)
-        {
-            if (!index.TryGetValue(name, out var ids)) index[name] = ids = [];
-            ids.Add(menuId);
-        }
-
+        var permissions = PagePermissionCatalog.Build(availablePermissions, pageDefinitions, pageBindings, describedPermissions);
+        var pages = new List<RolePermissionMenuItemDto>();
         var tree = BuildTree<RolePermissionMenuItemDto>(menus, static _ => true, (menu, children) =>
         {
-            var guards = menu.GetAnyPermissionNames().Prepend(menu.PermissionName).OfType<string>()
-                .Where(name => describedPermissions?.Contains(name) != true).Distinct(StringComparer.Ordinal).ToArray();
-            var pagePath = MenuRoute(menu.Path);
-            // 编辑过的导航条件仍控制入口。子操作只跟随实际页面，不能被旧模板 Key 或自定义门槛带走。
-            var pageGuards = defaultGuards[pagePath]
-                .Where(name => describedPermissions?.Contains(name) != true).Distinct(StringComparer.Ordinal).ToArray();
-            foreach (var name in pageGuards)
-                Bind(entries, name, menu.Id);
-            foreach (var name in guards.Concat(pageGuards).Concat(pageNames[pagePath]).Distinct(StringComparer.Ordinal))
-                Bind(direct, name, menu.Id);
-            if (menu.Type == MenuTypeEnum.Catalog) catalogIds.Add(menu.Id);
-            return new RolePermissionMenuItemDto
+            var anyPermissions = menu.GetAnyPermissionNames();
+            var node = new RolePermissionMenuItemDto
             {
-                Id = menu.Id, Title = menu.Title, IsCustomTitle = MenuTemplateDefinition.UsesCustomTitle(menu),
-                TemplateKey = menu.GetTemplateKey(), Name = menu.Name, Path = menu.Path, Icon = menu.Icon,
+                Id = menu.Id,
+                Title = menu.Title,
+                IsCustomTitle = MenuTemplateDefinition.UsesCustomTitle(menu),
+                TemplateKey = menu.GetTemplateKey(),
+                Name = menu.Name,
+                Path = menu.Path,
+                Icon = menu.Icon,
+                PermissionNames = menu.Type == MenuTypeEnum.Menu
+                    ? PagePermissionCatalog.OrderedButtons(menu, permissions.Buttons[MenuTemplateDefinition.MenuRoute(menu.Path)].ToArray())
+                    : [],
+                Visibility = DescribeVisibility(menu, anyPermissions, availablePermissions),
                 Children = children
             };
+            if (node.PermissionNames.Length > 0) pages.Add(node);
+            else if (children.Count == 0 && node.Visibility.RequiredPermissionName == null &&
+                     node.Visibility.AnyPermissionNames.Length == 0) return null;
+            return node;
         });
-
-        foreach (var (name, parentName) in availablePermissions)
-        {
-            IEnumerable<Guid>? locations = null;
-            if (direct.TryGetValue(name, out var exact))
-            {
-                locations = exact;
-            }
-            else if (describedPermissions?.Contains(name) != true)
-            {
-                // 仅继承菜单入口；另一操作的展示位置不能证明其子权限也在同一页面生效。
-                var seen = new HashSet<string>(StringComparer.Ordinal) { name };
-                var parent = parentName;
-                while (parent != null && seen.Add(parent) && describedPermissions?.Contains(parent) != true)
-                {
-                    if (entries.TryGetValue(parent, out var inherited))
-                    {
-                        locations = availablePermissions.ContainsKey(parent) ? inherited : inherited.Take(1);
-                        break;
-                    }
-                    availablePermissions.TryGetValue(parent, out parent);
-                }
-            }
-
-            if (locations == null) continue;
-            foreach (var id in locations)
-            {
-                if (!assigned.TryGetValue(id, out var names)) assigned[id] = names = [];
-                names.Add(name);
-            }
-        }
-
-        bool Prune(RolePermissionMenuItemDto node)
-        {
-            node.Children.RemoveAll(Prune);
-            node.PermissionNames = assigned.TryGetValue(node.Id, out var names) ? names.ToArray() : [];
-            return node.Children.Count == 0 && (node.PermissionNames.Length == 0 || catalogIds.Contains(node.Id));
-        }
-        tree.RemoveAll(Prune);
+        permissions.AssignPrimaryButtons(pages);
         return tree;
     }
 
-    internal static string MenuRoute(string? path)
+    private static RoleMenuVisibilityDto DescribeVisibility(Menu menu, string[] anyPermissions,
+        IReadOnlyDictionary<string, string?> available)
     {
-        if (string.IsNullOrEmpty(path)) return string.Empty;
-        var suffix = path.IndexOfAny(['?', '#']);
-        return (suffix < 0 ? path : path[..suffix]).TrimEnd('/');
+        var required = menu.PermissionName is { } name && available.ContainsKey(name) ? name : null;
+        var any = anyPermissions.Where(available.ContainsKey).ToArray();
+        return new RoleMenuVisibilityDto
+        {
+            RequiredPermissionName = required,
+            AnyPermissionNames = any.Distinct(StringComparer.Ordinal).ToArray(),
+            HasOtherConditions = required != menu.PermissionName || any.Length != anyPermissions.Length ||
+                IsFinanceReconciliation(menu) || (menu.TenantId != null && IsFinanceOverview(menu))
+        };
     }
+
+    internal static bool IsFinanceReconciliation(Menu menu) => menu.GetTemplateKey() == "finance-reconcile" &&
+        string.Equals(MenuTemplateDefinition.MenuRoute(menu.Path), "/finance/reconcile", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsFinanceOverview(Menu menu) => menu.GetTemplateKey() == "finance-overview" &&
+        string.Equals(MenuTemplateDefinition.MenuRoute(menu.Path), "/finance/overview", StringComparison.OrdinalIgnoreCase);
 
     private static List<T> BuildTree<T>(
         IReadOnlyCollection<Menu> menus, Func<Menu, bool> include, Func<Menu, List<T>, T?> project) where T : class
     {
-        return Assemble(RootKey, GetChildrenByParent(menus, include), project);
-    }
-
-    private static Dictionary<Guid, List<Menu>> GetChildrenByParent(IReadOnlyCollection<Menu> menus, Func<Menu, bool> include)
-    {
         var byId = menus.ToDictionary(x => x.Id);
         var visibleIds = ComputeVisibleIds(menus, byId, include);
-        return BuildChildrenMap(menus, byId, visibleIds);
+        var children = BuildChildrenMap(menus, byId, visibleIds);
+        return Assemble(RootKey, children, project);
     }
 
-    /// <summary>
-    /// 可见节点 Id 集：自身启用 + 祖先链完整且全部启用 + ABP 权限约束通过。
-    /// 祖先链断链（ParentId 指向不存在的节点）时该节点不可见。
-    /// </summary>
     internal static HashSet<Guid> ComputeVisibleIds(
         IReadOnlyCollection<Menu> menus,
         IReadOnlyDictionary<Guid, Menu> byId,
@@ -167,10 +113,6 @@ public static class MenuVisibilityCalculator
         return visibleIds;
     }
 
-    /// <summary>
-    /// 按挂载父分组：每个「可见且未隐藏」的节点挂到最近的可见且未隐藏的祖先下，
-    /// 中间的隐藏/被过滤祖先视作透明（子节点上浮），找不到则挂根级。
-    /// </summary>
     internal static Dictionary<Guid, List<Menu>> BuildChildrenMap(
         IReadOnlyCollection<Menu> menus,
         IReadOnlyDictionary<Guid, Menu> byId,
@@ -196,7 +138,6 @@ public static class MenuVisibilityCalculator
         return childrenByParentId;
     }
 
-    /// <summary>组装 DTO 树：OrderNo 升序 + Title 序数；目录节点的子级全灭则整组折叠。</summary>
     private static List<T> Assemble<T>(Guid parentId, IReadOnlyDictionary<Guid, List<Menu>> childrenByParentId,
         Func<Menu, List<T>, T?> project) where T : class
     {
@@ -222,7 +163,6 @@ public static class MenuVisibilityCalculator
         return result;
     }
 
-    /// <summary>沿祖先链向上找最近的「可见且未隐藏」祖先作为挂载父；断链或找不到返回 null（挂根级）。</summary>
     private static Guid? ResolveAttachParent(
         IReadOnlyDictionary<Guid, Menu> byId,
         IReadOnlyCollection<Guid> visibleIds,

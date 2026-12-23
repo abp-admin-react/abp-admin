@@ -11,7 +11,6 @@ using Volo.Abp.DistributedLocking;
 
 namespace AbpAdmin.Modules;
 
-/// <summary>Host and DbMigrator must coordinate through the same configured lock provider.</summary>
 public static class DeploymentLockingConfiguration
 {
     public static SharedRedisConnection? Configure(IServiceCollection services, IConfiguration configuration)
@@ -30,8 +29,6 @@ public static class DeploymentLockingConfiguration
         var existing = services.FirstOrDefault(d => d.ServiceType == typeof(SharedRedisConnectionRegistration))?.ImplementationInstance;
         if (existing is SharedRedisConnectionRegistration registration) return registration.Connection;
         var connection = new SharedRedisConnection(connectionString);
-        // The non-disposable registration makes repeated configuration idempotent. The connection
-        // itself is factory-registered so the container owns disposal (unlike AddSingleton(instance)).
         services.AddSingleton(new SharedRedisConnectionRegistration(connection));
         services.AddSingleton<SharedRedisConnection>(_ => connection);
         services.AddSingleton<IDistributedLockProvider>(sp => new RedisDistributedSynchronizationProvider(sp.GetRequiredService<SharedRedisConnection>().GetDatabase()));
@@ -42,7 +39,6 @@ public static class DeploymentLockingConfiguration
 
 internal sealed record SharedRedisConnectionRegistration(SharedRedisConnection Connection);
 
-/// <summary>Lazy Redis connection shared by locking and Host DataProtection; creating the service graph never dials Redis.</summary>
 public sealed class SharedRedisConnection(string configuration) : IDisposable
 {
     private static readonly TimeSpan FailureCooldown = TimeSpan.FromSeconds(30);

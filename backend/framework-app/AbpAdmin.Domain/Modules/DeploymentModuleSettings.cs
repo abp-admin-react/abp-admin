@@ -24,7 +24,6 @@ public sealed class DeploymentModuleSettingDefinitionProvider(DeploymentModuleRe
     private static SettingDefinition Define(string name, string value) =>
         new(name, value, isVisibleToClients: false)
         {
-            // No Group1/WithUi: generic SettingUi save/reset must never alter deployment state.
             Providers = { GlobalSettingValueProvider.ProviderName, DefaultValueSettingValueProvider.ProviderName }
         };
 }

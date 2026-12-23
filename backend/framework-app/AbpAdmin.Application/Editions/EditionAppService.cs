@@ -79,7 +79,6 @@ public class EditionAppService : AbpAdminAppService, IEditionAppService
     public virtual async Task DeleteAsync(Guid id, DeleteEditionInput input)
     {
         EnsureHostSide();
-        // 删除版本时迁移租户
         if (input.MoveTenantsToEditionId == id)
         {
             throw new BusinessException(AbpAdminDomainErrorCodes.Editions.CannotMoveTenantsToSameEdition);
@@ -87,7 +86,6 @@ public class EditionAppService : AbpAdminAppService, IEditionAppService
 
         if (input.MoveTenantsToEditionId.HasValue)
         {
-            // 目标版本必须存在（不存在时抛 EntityNotFoundException）
             await _editionRepository.GetAsync(input.MoveTenantsToEditionId.Value);
         }
 
@@ -101,13 +99,9 @@ public class EditionAppService : AbpAdminAppService, IEditionAppService
             }
             else
             {
-                // 没传替代版本 → 清空这些租户的版本分配
                 tenant.ExtraProperties.Remove(EditionConsts.TenantEditionPropertyName);
             }
 
-            // 租户更新会触发 EntityUpdatedEventData<Tenant>，
-            // 由开源 TenantConfigurationCacheItemInvalidator 使该租户的版本缓存失效；
-            // 版本删除本身触发 EditionChangedTenantCacheInvalidator 兜底（两者同一批租户，幂等）。
             await _tenantRepository.UpdateAsync(tenant);
         }
 

@@ -10,10 +10,6 @@ using Xunit;
 
 namespace AbpAdmin.Saas;
 
-/// <summary>
-/// 租户激活状态校验（TenantActivationChecker）。
-/// 覆盖三态与到期判定；异常错误码决定登录拒绝时的提示文案。
-/// </summary>
 public abstract class TenantActivationTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -38,7 +34,6 @@ public abstract class TenantActivationTests<TStartupModule> : AbpAdminApplicatio
             return tenant.Id;
         });
 
-        // 重新从库读取，走 EF 影子属性 → ExtraProperties 的真实填充路径
         return await WithUnitOfWorkAsync(() => _tenantRepository.GetAsync(tenantId));
     }
 

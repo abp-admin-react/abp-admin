@@ -28,7 +28,6 @@ public sealed class DeploymentModuleStateReader(
         }
     }
 
-    // Writers call this inside their own fresh transaction and deployment-wide lock.
     public async Task<DeploymentModuleSnapshot> ReadCurrentUnitOfWorkAsync(CancellationToken cancellationToken = default)
     {
         var names = registry.Definitions.Keys.Select(DeploymentModuleSettings.Enabled)

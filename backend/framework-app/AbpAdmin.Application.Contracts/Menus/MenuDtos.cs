@@ -18,6 +18,9 @@ public interface IMenuAppService : IApplicationService
 
     Task<MenuDto> UpdateAsync(Guid id, MenuUpdateDto input);
 
+    /// <summary>配置角色授权树中本菜单下的按钮及顺序，不写入用户或角色授权。</summary>
+    Task UpdateButtonsAsync(Guid id, MenuButtonsUpdateDto input);
+
     Task DeleteAsync(Guid id);
 
     /// <summary>可绑定的 ABP 权限树（平铺 name/displayName/parentName，前端组树）。</summary>
@@ -61,16 +64,29 @@ public class MenuDto : EntityDto<Guid>
 
     public string? Remark { get; set; }
 
-    /// <summary>
-    /// 并发戳（乐观并发）：编辑表单携带加载时的值回传，服务端与库内当前值不一致即 409。
-    /// 实体上有该列（FullAuditedAggregateRoot），不下发则编辑冲突被静默覆盖。
-    /// </summary>
+    /// <summary>编辑时回传加载时的并发戳。版本已变化时返回 409。</summary>
     public string? ConcurrencyStamp { get; set; }
 }
 
 public class MenuTreeDto : MenuDto
 {
+    /// <summary>管理端本页可选的全部操作。目录及套餐树不提供此字段。</summary>
+    public string[]? AvailableButtonNames { get; set; }
+
+    /// <summary>按配置顺序列在本页下的权限。独立于侧栏显示条件和实际授权。</summary>
+    public string[] PagePermissionNames { get; set; } = [];
+
     public List<MenuTreeDto> Children { get; set; } = new();
+}
+
+public class MenuButtonsUpdateDto
+{
+    /// <summary>null 恢复模块默认值，空数组移出全部按钮。须显式发送该字段。</summary>
+    [System.Text.Json.Serialization.JsonRequired]
+    public string[]? PermissionNames { get; set; }
+
+    [Required]
+    public string ConcurrencyStamp { get; set; } = default!;
 }
 
 public class MenuCreateDto
@@ -109,7 +125,7 @@ public class MenuCreateDto
 
 public class MenuUpdateDto : MenuCreateDto
 {
-    /// <summary>并发戳：传了就校验（与库内当前值不一致抛 AbpDbConcurrencyException→409），不传跳过（兼容旧调用方）。</summary>
+    /// <summary>并发戳。传入的版本过期时返回 409，旧客户端可省略。</summary>
     public string? ConcurrencyStamp { get; set; }
 }
 
@@ -122,7 +138,7 @@ public class PermissionOptionDto
     public string? ParentName { get; set; }
 }
 
-/// <summary>my-menu 返回项：title 兜底文案、name 国际化尾段、icon 图标名，前端转 ProLayout MenuDataItem。</summary>
+/// <summary>当前用户的导航项，包含默认标题、本地化键和图标。</summary>
 public class MyMenuItemDto
 {
     public string Title { get; set; } = default!;

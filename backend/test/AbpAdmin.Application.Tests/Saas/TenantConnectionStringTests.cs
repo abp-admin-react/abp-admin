@@ -4,7 +4,6 @@ using System.Threading.Tasks;
 using AbpAdmin.Settings;
 using AbpAdmin.Tenants;
 using Shouldly;
-using Microsoft.Extensions.Configuration;
 using Volo.Abp;
 using Volo.Abp.Auditing;
 using Volo.Abp.Data;
@@ -16,11 +15,6 @@ using Xunit;
 
 namespace AbpAdmin.Saas;
 
-/// <summary>
-/// 租户连接字符串管理。
-/// 断言要点：库里落密文（不是明文）、管理 API 返回掩码、留空保持原值、
-/// 「使用共享数据库」删除记录、校验端点不写库、设置项禁用后更新被拒（业务异常）。
-/// </summary>
 public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -37,7 +31,6 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
 
     protected TenantConnectionStringTests()
     {
-        // ExposeServices 未 IncludeSelf：经基类解析，运行时实例就是我们的替换实现
         _tenantAppService = (AbpAdmin.Tenants.TenantAppService)GetRequiredService<Volo.Abp.TenantManagement.TenantAppService>();
         _tenantRepository = GetRequiredService<ITenantRepository>();
         _tenantManager = GetRequiredService<TenantManager>();
@@ -61,9 +54,6 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
     [Fact]
     public void Should_Resolve_Our_TenantAppService()
     {
-        // 验证 ABP 服务替换机制生效（基类 TenantAppService → 我们的实现）。
-        // 注意 ITenantAppService 解析到的是 Castle 拦截代理，不能做类型断言；
-        // 类类型解析返回的是继承本类的类代理，is 判断可以穿透。
         GetRequiredService<Volo.Abp.TenantManagement.TenantAppService>()
             .ShouldBeAssignableTo<AbpAdmin.Tenants.TenantAppService>();
     }
@@ -81,14 +71,12 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
             }
         });
 
-        // 直接查库看到的是密文，且能解密回原文
         var tenant = await WithUnitOfWorkAsync(() => _tenantRepository.GetAsync(tenantId));
         var stored = tenant.FindDefaultConnectionString();
         stored.ShouldNotBeNull();
         stored.ShouldNotBe(PlainConnectionString);
         _protector.DecryptOrPlain(stored).ShouldBe(PlainConnectionString);
 
-        // 管理 API 返回掩码，永不返回明文
         var management = await _tenantAppService.GetConnectionStringsAsync(tenantId);
         management.IsManagementEnabled.ShouldBeTrue();
         management.UseSharedDatabase.ShouldBeFalse();
@@ -109,7 +97,6 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
             Items = { new TenantConnectionStringItemInput { Name = "Default", Value = PlainConnectionString } }
         });
 
-        // 回传掩码：保持原值
         await _tenantAppService.UpdateConnectionStringsAsync(tenantId, new UpdateTenantConnectionStringsInput
         {
             Items = { new TenantConnectionStringItemInput { Name = "Default", Value = TenantConnectionStringProtector.Mask } }
@@ -131,7 +118,6 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
             Items = { new TenantConnectionStringItemInput { Name = "Default", Value = PlainConnectionString } }
         });
 
-        // 连接使用路径（MultiTenantConnectionStringResolver → TenantStore）拿到的是解密后的明文
         using (_currentTenant.Change(tenantId))
         {
             var resolved = await _connectionStringResolver.ResolveAsync();
@@ -164,7 +150,6 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
         management.UseSharedDatabase.ShouldBeTrue();
         management.Items.Count.ShouldBe(0);
 
-        // 回退到 host 的连接串
         using (_currentTenant.Change(tenantId))
         {
             var resolved = await _connectionStringResolver.ResolveAsync();
@@ -190,7 +175,6 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
     {
         var databases = await _tenantAppService.GetAvailableDatabasesAsync();
 
-        // 项目只注册了 EasyAbpFileManagement 为 IsUsedByTenants；Default 由专门字段承载，不在列表里
         databases.ShouldContain("EasyAbpFileManagement");
         databases.ShouldNotContain("Default");
     }
@@ -200,8 +184,6 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
     {
         var tenantId = await CreateTenantAsync();
 
-        // A-block 重构后建库/校验是 PostgreSQL-only（CreateConnection 用 Npgsql）。
-        // 合法串 = 宿主连接串真实覆盖层（环境变量 → secrets；tracked 基座占位串不算配置）里的可连接 PG 串
         var ok = await _tenantAppService.CheckConnectionStringAsync(tenantId, new CheckTenantConnectionStringInput
         {
             ConnectionString = ResolveHostPgConnectionString()
@@ -209,7 +191,6 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
         ok.IsValid.ShouldBeTrue();
         ok.ErrorMessage.ShouldBeNull();
 
-        // 不可达地址：打开失败（1s 超时快速失败）并返回本地化原因（驱动原文只进日志）
         var bad = await _tenantAppService.CheckConnectionStringAsync(tenantId, new CheckTenantConnectionStringInput
         {
             ConnectionString = "Host=10.255.255.1;Port=5432;Database=none;Timeout=1"
@@ -217,18 +198,10 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
         bad.IsValid.ShouldBeFalse();
         bad.ErrorMessage.ShouldNotBeNullOrWhiteSpace();
 
-        // 纯校验，不写库：两次调用后租户仍无连接串记录
         var tenant = await WithUnitOfWorkAsync(() => _tenantRepository.GetAsync(tenantId));
         tenant.ConnectionStrings.Count.ShouldBe(0);
     }
 
-    /// <summary>
-    /// 宿主连接串的真实覆盖：环境变量 ConnectionStrings__Default 优先，其后 HttpApi.Host 的
-    /// appsettings.secrets.json——统一走 <see cref="AbpAdmin.RequiresHostDatabaseFactAttribute.TryResolveOverride"/>
-    /// （tracked 基座 appsettings.json 的 PG 占位串设计为运行期 fail-fast，不算配置）。
-    /// 连接串校验需要一台可连的 PG；本用例已由 <see cref="AbpAdmin.RequiresHostDatabaseFactAttribute"/>
-    /// 门控，无覆盖时到不了这里，本抛出仅为直调兜底。
-    /// </summary>
     private static string ResolveHostPgConnectionString()
     {
         var conn = AbpAdmin.RequiresHostDatabaseFactAttribute.TryResolveOverride();
@@ -261,11 +234,6 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
     [Fact]
     public async Task UpdateConnectionStrings_Plaintext_Should_Not_Enter_Audit_Action_Parameters()
     {
-        // 回归锁：Items[].Value 是明文连接串，实体列走 protector 加密，但方法参数副本
-        // 会被审计拦截器序列化进 AbpAuditLogActions.Parameters（90 天保留 = 凭据明文随审计
-        // 裸奔）。修复与 SetWithdrawVaultAsync 同款：方法级 [DisableAuditing] 整体退出审计
-        // 参数通道；操作留痕走 OperationLog 不受影响。断言审计作用域内任何动作参数都不含明文
-        // （方法级关闭下该动作根本不落，未来若改成参数级打码此断言仍成立）。
         const string secret = "Host=db;Password=Audit!Leak#42";
         var tenantId = await CreateTenantAsync();
 
@@ -285,7 +253,6 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
                 .ShouldBeFalse("[DisableAuditing] 应挡住明文连接串进审计动作参数");
         }
 
-        // 加密存储语义不受影响（既有 Should_Store_Encrypted_And_Return_Mask 的最小复核）
         var tenant = await WithUnitOfWorkAsync(() => _tenantRepository.GetAsync(tenantId));
         _protector.DecryptOrPlain(tenant.FindDefaultConnectionString()!).ShouldBe(secret);
     }
@@ -293,8 +260,6 @@ public abstract class TenantConnectionStringTests<TStartupModule> : AbpAdminAppl
     [Fact]
     public async Task CheckConnectionString_Plaintext_Should_Not_Enter_Audit_Action_Parameters()
     {
-        // 回归锁（校验端点）：探测目标串同样是明文入参，失败探测（不可达地址）也要留痕，
-        // 但探测串本身不得进审计动作参数。
         const string secret = "Host=10.255.255.1;Port=5432;Password=Audit!Probe#42;Timeout=1";
         var tenantId = await CreateTenantAsync();
 

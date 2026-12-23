@@ -12,13 +12,6 @@ using Xunit;
 
 namespace AbpAdmin.Saas;
 
-/// <summary>
-/// 版本过期与版本缓存失效。
-/// 链路（已核实 10.6 源码）：IFeatureChecker 的 EditionFeatureValueProvider
-/// → ITenantStore.FindAsync(tenantId).EditionId → EditionAwareTenantStore.ApplyEdition（过期判定内联在此）。
-/// 所以本测试在 TenantStore 层断言：过期后 TenantConfiguration.EditionId 为 null，
-/// feature 解析自然回落；但 AbpTenants 上存的版本关联仍在。
-/// </summary>
 public abstract class EditionExpirationTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -83,7 +76,6 @@ public abstract class EditionExpirationTests<TStartupModule> : AbpAdminApplicati
 
         var tenantId = await CreateTenantWithEditionAsync(edition.Id, DateTime.UtcNow.AddDays(30));
 
-        // 未过期：有效版本 = 分配的版本（连续读两次，第二次是缓存命中）
         var config = await _tenantStore.FindAsync(tenantId);
         config.ShouldNotBeNull();
         config.EditionId.ShouldBe(edition.Id);
@@ -91,10 +83,8 @@ public abstract class EditionExpirationTests<TStartupModule> : AbpAdminApplicati
         cachedConfig.ShouldNotBeNull();
         cachedConfig.EditionId.ShouldBe(edition.Id);
 
-        // 把 EditionEndDateUtc 设为昨天并清缓存
         await SetEditionEndDateUtcAsync(tenantId, DateTime.UtcNow.AddDays(-1));
 
-        // 过期后：有效版本为 null（feature 解析回落），第二次缓存命中同样为 null
         var expiredConfig = await _tenantStore.FindAsync(tenantId);
         expiredConfig.ShouldNotBeNull();
         expiredConfig.EditionId.ShouldBeNull();
@@ -102,7 +92,6 @@ public abstract class EditionExpirationTests<TStartupModule> : AbpAdminApplicati
         expiredCachedConfig.ShouldNotBeNull();
         expiredCachedConfig.EditionId.ShouldBeNull();
 
-        // 但 AbpTenants 上存的版本关联仍保留原值（便于续费时恢复）
         var tenant = await WithUnitOfWorkAsync(() => _tenantRepository.GetAsync(tenantId));
         tenant.ExtraProperties.TryGetValue(EditionConsts.TenantEditionPropertyName, out var value).ShouldBeTrue();
         value?.ToString().ShouldBe(edition.Id.ToString());
@@ -115,12 +104,10 @@ public abstract class EditionExpirationTests<TStartupModule> : AbpAdminApplicati
             await _editionRepository.InsertAsync(new Edition(Guid.NewGuid(), "专业版-" + Guid.NewGuid().ToString("N")[..6])));
         var tenantId = await CreateTenantWithEditionAsync(edition.Id, null);
 
-        // 预热缓存
         (await _tenantStore.FindAsync(tenantId)).ShouldNotBeNull();
         var cacheKey = TenantConfigurationCacheItem.CalculateCacheKey(tenantId, null);
         (await _cache.GetAsync(cacheKey)).ShouldNotBeNull();
 
-        // 修改版本 → 关联租户缓存应立即失效（UoW 完成时应用删除）
         await WithUnitOfWorkAsync(async () =>
         {
             var tracked = await _editionRepository.GetAsync(edition.Id);
@@ -155,7 +142,6 @@ public abstract class EditionExpirationTests<TStartupModule> : AbpAdminApplicati
             tenant.ExtraProperties.TryGetValue(EditionConsts.TenantEditionPropertyName, out var value).ShouldBeTrue();
             value?.ToString().ShouldBe(targetId.ToString());
 
-            // 受影响租户的缓存已失效，重新解析后有效版本为迁移目标
             var config = await _tenantStore.FindAsync(tenantId);
             config.ShouldNotBeNull();
             config.EditionId.ShouldBe(targetId);

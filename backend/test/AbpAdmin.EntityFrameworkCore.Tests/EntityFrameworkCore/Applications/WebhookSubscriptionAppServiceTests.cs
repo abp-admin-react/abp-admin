@@ -1,18 +1,16 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
-using AbpAdmin;
 using AbpAdmin.Webhooks;
 using Shouldly;
 using Volo.Abp;
+using Volo.Abp.Auditing;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Modularity;
 using Xunit;
 
 namespace AbpAdmin.EntityFrameworkCore.Applications;
 
-/* Webhook 订阅管理集成测试（WebhooksTestsModule 提供同库双上下文：Testcontainers PG）。
- * 断言点：CRUD 语义、密钥不回传、事件集整体替换、级联删除、订阅筛选（发布路径）。 */
 public abstract class WebhookSubscriptionAppServiceTests<TStartupModule> : AbpAdminApplicationTestBase<TStartupModule>
     where TStartupModule : IAbpModule
 {
@@ -53,9 +51,34 @@ public abstract class WebhookSubscriptionAppServiceTests<TStartupModule> : AbpAd
     }
 
     [Fact]
+    public async Task Grid_Tracks_One_Subscription_Even_After_Deletion()
+    {
+        var service = GetRequiredService<IWebhookSendRecordAppService>();
+        var records = GetRequiredService<IRepository<WebhookSendRecord, Guid>>();
+        var source = await _subscriptionAppService.CreateAsync(new CreateWebhookSubscriptionInput
+        {
+            WebhookUri = "https://example.com/source",
+            Secret = "test-secret-0123456789",
+            Events = ["source.changed"]
+        });
+        foreach (var id in new[] { source.Id, Guid.NewGuid() })
+        {
+            await records.InsertAsync(new WebhookSendRecord(Guid.NewGuid(), id, "source.changed", "{}", DateTime.UtcNow), true);
+        }
+        AbpAdmin.Grids.GridQueryInput ById(string field) => new()
+        {
+            MaxResultCount = 10,
+            Filters = [new() { Field = field, Conditions = [new() { Op = "eq", Value = source.Id.ToString() }] }]
+        };
+        (await _subscriptionAppService.QueryAsync(ById("id"))).Items.Single().Id.ShouldBe(source.Id);
+        await _subscriptionAppService.DeleteAsync(source.Id);
+        (await _subscriptionAppService.QueryAsync(ById("id"))).TotalCount.ShouldBe(0);
+        (await service.QueryAsync(ById("subscriptionId"))).Items.Single().SubscriptionId.ShouldBe(source.Id);
+    }
+
+    [Fact]
     public async Task Create_Get_Update_Delete_Full_Lifecycle()
     {
-        // Create：密钥不回传（HasSecret=true），事件集落库
         var created = await _subscriptionAppService.CreateAsync(new CreateWebhookSubscriptionInput
         {
             WebhookUri = "https://example.com/hook",
@@ -72,11 +95,10 @@ public abstract class WebhookSubscriptionAppServiceTests<TStartupModule> : AbpAd
         got.WebhookUri.ShouldBe("https://example.com/hook");
         got.Events.ShouldContain("identity.user.created");
 
-        // Update：不传密钥（保持原值）+ 事件集整体替换
         var updated = await _subscriptionAppService.UpdateAsync(created.Id, new UpdateWebhookSubscriptionInput
         {
             WebhookUri = "https://example.com/hook-v2",
-            Secret = null, // 留空 = 保持原密钥
+            Secret = null,
             Description = "E2E 订阅 v2",
             IsActive = false,
             Events = new() { "identity.user.deleted" },
@@ -85,11 +107,9 @@ public abstract class WebhookSubscriptionAppServiceTests<TStartupModule> : AbpAd
         updated.WebhookUri.ShouldBe("https://example.com/hook-v2");
         updated.IsActive.ShouldBeFalse();
         updated.Events.ShouldBe(new[] { "identity.user.deleted" });
-        updated.HasSecret.ShouldBeTrue(); // 原密钥仍在
+        updated.HasSecret.ShouldBeTrue();
 
-        // Delete：级联删除事件子表
         await _subscriptionAppService.DeleteAsync(created.Id);
-        // GetAsync 对已删除订阅抛 EntityNotFoundException（ABP 约定）
         await Should.ThrowAsync<Volo.Abp.Domain.Entities.EntityNotFoundException>(async () =>
             await _subscriptionAppService.GetAsync(created.Id));
         var orphanEvents = await _eventRepository.GetListAsync(e => e.SubscriptionId == created.Id);
@@ -97,9 +117,43 @@ public abstract class WebhookSubscriptionAppServiceTests<TStartupModule> : AbpAd
     }
 
     [Fact]
+    public async Task Rotating_a_secret_keeps_the_description_history_without_exposing_either_secret()
+    {
+        const string original = "original-hook-secret";
+        const string rotated = "rotated-hook-secret";
+        var created = await _subscriptionAppService.CreateAsync(new CreateWebhookSubscriptionInput
+        {
+            WebhookUri = "https://example.com/rotate",
+            Secret = original,
+            Description = "before",
+            Events = ["order.created"]
+        });
+
+        var auditing = GetRequiredService<IAuditingManager>();
+        using var scope = auditing.BeginScope();
+        var updated = await _subscriptionAppService.UpdateAsync(created.Id, new UpdateWebhookSubscriptionInput
+        {
+            WebhookUri = created.WebhookUri,
+            Secret = rotated,
+            Description = "after",
+            Events = created.Events
+        });
+
+        var repository = GetRequiredService<IRepository<WebhookSubscription, Guid>>();
+        (await repository.GetAsync(created.Id)).Secret.ShouldBe(rotated);
+        updated.HasSecret.ShouldBeTrue();
+        var changes = auditing.Current!.Log.EntityChanges.Where(change => change.EntityId == created.Id.ToString())
+            .SelectMany(change => change.PropertyChanges!).ToList();
+        changes.ShouldContain(p => p.PropertyName == nameof(WebhookSubscription.Description));
+        changes.ShouldNotContain(p => p.PropertyName == nameof(WebhookSubscription.Secret));
+        var json = System.Text.Json.JsonSerializer.Serialize(new { updated, changes });
+        json.ShouldNotContain(original);
+        json.ShouldNotContain(rotated);
+    }
+
+    [Fact]
     public async Task Create_Should_Reject_Duplicate_Events()
     {
-        // 应用服务层前置转换为用户可见 400（实体层保留 ArgumentException 编程契约守卫）
         var exception = await Should.ThrowAsync<UserFriendlyException>(() =>
             _subscriptionAppService.CreateAsync(new CreateWebhookSubscriptionInput
             {
@@ -112,14 +166,12 @@ public abstract class WebhookSubscriptionAppServiceTests<TStartupModule> : AbpAd
     }
 
     [Theory]
-    [InlineData("http://169.254.169.254/latest/meta-data/", "169.254.169.254")] // 云元数据端点
-    [InlineData("http://127.0.0.1:9000/hook", "127.0.0.1")]                     // loopback
-    [InlineData("http://10.0.0.5/hook", "10.0.0.5")]                            // RFC1918
-    [InlineData("http://[::1]/hook", "::1")]                                    // IPv6 loopback
+    [InlineData("http://169.254.169.254/latest/meta-data/", "169.254.169.254")]
+    [InlineData("http://127.0.0.1:9000/hook", "127.0.0.1")]
+    [InlineData("http://10.0.0.5/hook", "10.0.0.5")]
+    [InlineData("http://[::1]/hook", "::1")]
     public async Task Create_Should_Reject_Intranet_Targets(string uri, string blockedHost)
     {
-        // SSRF 防线：只校验 scheme 挡不住"订阅指向内网/云元数据，借服务端 POST 探测并回读响应"；
-        // 断言违规主机出现在错误消息里（与本地化语言无关）
         var exception = await Should.ThrowAsync<UserFriendlyException>(() =>
             _subscriptionAppService.CreateAsync(new CreateWebhookSubscriptionInput
             {
@@ -134,7 +186,6 @@ public abstract class WebhookSubscriptionAppServiceTests<TStartupModule> : AbpAd
     [Fact]
     public async Task Create_Should_Reject_Intranet_Domain_Via_Dns()
     {
-        // 域名路径：localhost 解析到 loopback 同样被拒（DNS 解析后校验，防"域名合法但指向内网"）
         await Should.ThrowAsync<UserFriendlyException>(() =>
             _subscriptionAppService.CreateAsync(new CreateWebhookSubscriptionInput
             {
@@ -154,7 +205,6 @@ public abstract class WebhookSubscriptionAppServiceTests<TStartupModule> : AbpAd
             Events = new() { "e1" },
         });
 
-        // 编辑指向内网同样拦截（防"先建合法订阅再改指向"）
         var exception = await Should.ThrowAsync<UserFriendlyException>(() =>
             _subscriptionAppService.UpdateAsync(created.Id, new UpdateWebhookSubscriptionInput
             {
@@ -166,7 +216,6 @@ public abstract class WebhookSubscriptionAppServiceTests<TStartupModule> : AbpAd
 
         exception.Message.ShouldContain("192.168.1.10");
 
-        // 原订阅未被改动
         var unchanged = await _subscriptionAppService.GetAsync(created.Id);
         unchanged.WebhookUri.ShouldBe("https://example.com/hook");
     }

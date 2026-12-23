@@ -18,10 +18,7 @@ public interface IEditionAppService : IApplicationService
 
     Task<EditionDto> UpdateAsync(Guid id, UpdateEditionDto input);
 
-    /// <summary>
-    /// 删除版本。input.MoveTenantsToEditionId 指定时把该版本下的租户迁移过去，
-    /// 否则清空这些租户的版本分配。两种情况都会使受影响租户的版本缓存失效。
-    /// </summary>
+    /// <summary>删除版本并将租户迁至指定版本。未指定替代版本时清空原分配。</summary>
     Task DeleteAsync(Guid id, DeleteEditionInput input);
 
     /// <summary>

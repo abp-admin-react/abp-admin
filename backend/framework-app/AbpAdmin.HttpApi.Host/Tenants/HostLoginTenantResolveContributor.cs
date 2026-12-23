@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
@@ -11,10 +12,6 @@ using Volo.Abp.MultiTenancy;
 
 namespace AbpAdmin.Tenants;
 
-/// <summary>
-/// 授权请求带单一 hostLogin=1、且没有具体租户时，把当前租户定为主机。
-/// 只在 /connect/authorize 上清掉旧租户 Cookie，账户页和换票才继续落在主机。
-/// </summary>
 internal sealed class HostLoginTenantResolveContributor : TenantResolveContributorBase
 {
     private const string AuthorizePath = "/connect/authorize";
@@ -34,7 +31,6 @@ internal sealed class HostLoginTenantResolveContributor : TenantResolveContribut
         context.Handled = true;
         context.TenantIdOrName = null;
 
-        // 只在授权请求上清 Cookie。账户页沿用这次结果，换票才不会回到旧租户。
         var tenantKey = services.GetRequiredService<IOptions<AbpAspNetCoreMultiTenancyOptions>>().Value.TenantKey;
         if (httpContext.Request.Path.Equals(AuthorizePath, StringComparison.OrdinalIgnoreCase)
             && httpContext.Request.Cookies.ContainsKey(tenantKey))
@@ -49,8 +45,7 @@ internal sealed class HostLoginTenantResolveContributor : TenantResolveContribut
     {
         if (request.Path.Equals(AuthorizePath, StringComparison.OrdinalIgnoreCase))
         {
-            // 空白 __tenant 不当成租户，否则 hostLogin=1 会退回旧的租户 Cookie。
-            return !HasConcreteTenant(request.Query) && IsSingleHostMarker(request.Query);
+            return IsHostLoginQuery(request.Query["__tenant"], request.Query[HostLoginParameter]);
         }
 
         if (!IsAccountLoginPath(request.Path)
@@ -67,47 +62,21 @@ internal sealed class HostLoginTenantResolveContributor : TenantResolveContribut
             return false;
         }
 
-        // 只看回跳的 authorize 查询。登录页自己的 __tenant 不能否决其中的 hostLogin。
         var parameters = QueryHelpers.ParseQuery(returnUrl[separator..]);
-        return !HasConcreteTenant(parameters) && IsSingleHostMarker(parameters);
+        return IsHostLoginQuery(parameters.GetValueOrDefault("__tenant"), parameters.GetValueOrDefault(HostLoginParameter));
     }
 
-    private static bool HasConcreteTenant(IQueryCollection query)
+    private static bool IsHostLoginQuery(StringValues tenants, StringValues markers)
     {
-        return query.TryGetValue("__tenant", out var values) && HasText(values);
-    }
-
-    private static bool HasConcreteTenant(System.Collections.Generic.Dictionary<string, StringValues> query)
-    {
-        return query.TryGetValue("__tenant", out var values) && HasText(values);
-    }
-
-    private static bool HasText(StringValues values)
-    {
-        for (var i = 0; i < values.Count; i++)
+        foreach (var tenant in tenants)
         {
-            if (!string.IsNullOrWhiteSpace(values[i]))
+            if (!string.IsNullOrWhiteSpace(tenant))
             {
-                return true;
+                return false;
             }
         }
 
-        return false;
-    }
-
-    private static bool IsSingleHostMarker(IQueryCollection query)
-    {
-        return query.TryGetValue(HostLoginParameter, out var values) && IsSingleHostMarker(values);
-    }
-
-    private static bool IsSingleHostMarker(System.Collections.Generic.Dictionary<string, StringValues> query)
-    {
-        return query.TryGetValue(HostLoginParameter, out var values) && IsSingleHostMarker(values);
-    }
-
-    private static bool IsSingleHostMarker(StringValues values)
-    {
-        return values.Count == 1 && string.Equals(values[0]?.Trim(), "1", StringComparison.Ordinal);
+        return markers.Count == 1 && string.Equals(markers[0]?.Trim(), "1", StringComparison.Ordinal);
     }
 
     private static bool IsAccountLoginPath(PathString path)

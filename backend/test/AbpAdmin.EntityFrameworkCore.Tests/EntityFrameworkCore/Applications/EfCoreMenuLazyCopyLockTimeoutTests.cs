@@ -9,11 +9,11 @@ using Volo.Abp.DistributedLocking;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Modularity;
 using Volo.Abp.MultiTenancy;
+using Volo.Abp.Uow;
 using Xunit;
 
 namespace AbpAdmin.EntityFrameworkCore.Applications;
 
-/// <summary>仅让租户菜单复制锁超时；模块初始化等其他锁不属于本测试的故障注入范围。</summary>
 public class TenantCopyTimeoutDistributedLock : IAbpDistributedLock
 {
     public string? LastTimedOutKey { get; private set; }
@@ -38,11 +38,6 @@ public class TenantCopyTimeoutDistributedLock : IAbpDistributedLock
     }
 }
 
-/// <summary>
-/// 把菜单复制锁换成恒超时桩：覆盖 EnsureTenantMenusAsync 的「锁超时裸拷贝」分支。
-/// 默认进程内 LocalAbpDistributedLock 恒可获取，常规菜单测试永远走不到该分支——
-/// 若删掉裸拷贝代码（或锁用法改坏），本模块下的测试会失败而常规测试仍然全绿。
-/// </summary>
 [DependsOn(typeof(AbpAdminEntityFrameworkCoreTestModule))]
 public class MenuLazyCopyLockTimeoutTestModule : AbpModule
 {
@@ -56,12 +51,8 @@ public class MenuLazyCopyLockTimeoutTestModule : AbpModule
 [Collection(AbpAdminTestConsts.CollectionDefinitionName)]
 public class EfCoreMenuLazyCopyLockTimeoutTests : AbpAdminApplicationTestBase<MenuLazyCopyLockTimeoutTestModule>
 {
-    /// <summary>
-    /// 锁超时裸拷贝：拷贝仍须完整完成（「宁可 500 不可脏数据」以拷贝功能本身可用为前提），
-    /// 且重复调用幂等（count > 0 短路，不重复拷贝）。数据来源是 Host 模板，先播种保证非空。
-    /// </summary>
     [Fact]
-    public async Task EnsureTenantMenusAsync_With_Lock_Timeout_Should_Bare_Copy_Idempotently()
+    public async Task EnsureTenantMenusAsync_With_Lock_Timeout_Should_Commit_Independently_And_Idempotently()
     {
         var menuManager = GetRequiredService<MenuManager>();
         var menuRepository = GetRequiredService<IRepository<Menu, Guid>>();
@@ -69,16 +60,21 @@ public class EfCoreMenuLazyCopyLockTimeoutTests : AbpAdminApplicationTestBase<Me
 
         await WithUnitOfWorkAsync(() => menuManager.SeedHostTemplateAsync());
 
-        var tenantId = Guid.NewGuid();
+        var tenant = await GetRequiredService<Volo.Abp.TenantManagement.ITenantManager>().CreateAsync("copy-timeout");
+        await WithUnitOfWorkAsync(() => GetRequiredService<Volo.Abp.TenantManagement.ITenantRepository>().InsertAsync(tenant));
+        var tenantId = tenant.Id;
         using (currentTenant.Change(tenantId))
         {
-            await WithUnitOfWorkAsync(() => menuManager.EnsureTenantMenusAsync(tenantId));
+            using (var caller = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: true))
+            {
+                await menuManager.EnsureTenantMenusAsync(tenantId);
+                await caller.RollbackAsync();
+            }
             var count = await WithUnitOfWorkAsync(() => menuRepository.GetCountAsync());
             count.ShouldBeGreaterThan(0);
             ((TenantCopyTimeoutDistributedLock)GetRequiredService<IAbpDistributedLock>()).LastTimedOutKey
                 .ShouldBe(MenuManager.CopyLockKey(tenantId));
 
-            // 二次调用：计数短路，幂等不重复拷贝
             await WithUnitOfWorkAsync(() => menuManager.EnsureTenantMenusAsync(tenantId));
             (await WithUnitOfWorkAsync(() => menuRepository.GetCountAsync())).ShouldBe(count);
         }

@@ -3,12 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AbpAdmin.EntityFrameworkCore;
-using AbpAdmin.Modules;
 using EasyAbp.Abp.SettingUi;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 using Shouldly;
 using Volo.Abp;
@@ -171,7 +169,6 @@ public class DeploymentModuleTests : AbpAdminTestBase<DeploymentModuleTestModule
     {
         var initial = await Reader.GetAsync();
         using var ambient = GetRequiredService<IUnitOfWorkManager>().Begin(requiresNew: true, isTransactional: false);
-        // Track the old row in the ambient context before a different transaction changes it.
         var old = await GetRequiredService<ISettingRepository>().FindAsync(DeploymentModuleSettings.Enabled("TestOrders"), "G", null!);
         old.Value.ShouldBe("true");
         await Manager.UpdateAsync("TestOrders", false, initial.Version);
@@ -281,7 +278,6 @@ public class DeploymentModuleTestModule : AbpModule
 {
     public override void ConfigureServices(ServiceConfigurationContext context)
     {
-        // Keep real transactions: the general EF test module deliberately disables them.
         context.Services.AddSingleton<IDeploymentModuleDefinitionProvider>(new TestModuleDefinitions());
         Configure<FeatureManagementOptions>(o => { o.SaveStaticFeaturesToDatabase = false; o.IsDynamicFeatureStoreEnabled = false; });
         Configure<PermissionManagementOptions>(o => { o.SaveStaticPermissionsToDatabase = false; o.IsDynamicPermissionStoreEnabled = false; });
