@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 abp-admin 基础栈（web 边缘 http://127.0.0.1:8000）黑盒加压。
 不依赖 host 直连口；经 nginx 反代打业务面。攻击视角：未认证乱撞、注入、路径变形、信息泄漏。
@@ -113,7 +112,6 @@ def main(argv: list[str]) -> int:
     print(f"== abp-admin base probes against {BASE} ==")
     t0 = time.time()
 
-    # --- surface / liveness ---
     r = req("GET", "/")
     check("p01", "SPA root reachable", r.status in (200, 304), f"status={r.status}", "200/304")
 
@@ -126,7 +124,6 @@ def main(argv: list[str]) -> int:
         "200 + no internal markers",
     )
 
-    # --- swagger / actuator exposure via edge ---
     for path in ("/swagger", "/swagger/index.html", "/swagger/v1/swagger.json"):
         r = req("GET", path)
         check(
@@ -139,7 +136,6 @@ def main(argv: list[str]) -> int:
 
     for path in ("/health-ui", "/health-api", "/healthchecks-webhooks"):
         r = req("GET", path)
-        # UI requires auth after hardening; anonymous must not get panel data
         check(
             f"p04-{path}",
             "health UI/api not anonymously usable",
@@ -148,7 +144,6 @@ def main(argv: list[str]) -> int:
             "401/403/302/404 or login page",
         )
 
-    # --- unauthenticated API abuse ---
     sensitive = [
         "/api/identity/users",
         "/api/identity/roles",
@@ -163,7 +158,6 @@ def main(argv: list[str]) -> int:
     for path in sensitive:
         r = req("GET", path)
         ok = r.status in (401, 403, 302, 404) and no_internal_leak(r)
-        # application-configuration is intentionally reachable anonymously but trimmed
         if path.endswith("application-configuration"):
             ok = r.status == 200 and no_internal_leak(r)
             detail = f"status={r.status} keys={list((r.json or {}).keys())[:8]}"
@@ -175,7 +169,6 @@ def main(argv: list[str]) -> int:
             continue
         check(f"p06-{path}", "auth required", ok, f"status={r.status}", "401/403/302/404")
 
-    # --- path traversal / weird methods ---
     weird_paths = [
         "/api/../../../etc/passwd",
         "/api/identity/users/%2e%2e/%2e%2e/etc/passwd",
@@ -205,7 +198,6 @@ def main(argv: list[str]) -> int:
             "405/501/404",
         )
 
-    # --- injection-ish login / token ---
     for payload in (
         {"username": "admin' OR '1'='1", "password": "x"},
         {"username": "admin", "password": "' OR '1'='1"},
@@ -233,7 +225,6 @@ def main(argv: list[str]) -> int:
             "no token",
         )
 
-    # brute-ish wrong passwords (expect fail, optionally rate-limit later)
     fails = 0
     for i in range(6):
         r = req(
@@ -251,7 +242,6 @@ def main(argv: list[str]) -> int:
             fails += 1
     check("p10-bruteforce-fail", "wrong passwords fail closed", fails == 6, f"fails={fails}/6", "6/6 fail")
 
-    # --- legitimate admin login (sanity) ---
     r = req(
         "POST",
         "/connect/token",
@@ -276,7 +266,6 @@ def main(argv: list[str]) -> int:
         r = req("GET", "/api/identity/users", token=token)
         check("p12-admin-users", "admin can list users", r.status == 200 and no_internal_leak(r), f"status={r.status}")
 
-        # IDOR-ish random guids
         for guid in (
             "00000000-0000-0000-0000-000000000001",
             "ffffffff-ffff-ffff-ffff-ffffffffffff",
@@ -291,7 +280,6 @@ def main(argv: list[str]) -> int:
                 "400/404",
             )
 
-        # privilege confusion: create role with wild claims as random junk
         r = req(
             "POST",
             "/api/identity/roles",
@@ -305,7 +293,6 @@ def main(argv: list[str]) -> int:
             f"status={r.status}",
         )
 
-    # --- CORS / header injection noise ---
     r = req(
         "GET",
         "/api/abp/application-configuration",
@@ -315,21 +302,20 @@ def main(argv: list[str]) -> int:
     check(
         "p15-cors-evil-origin",
         "evil Origin not reflected as * with credentials casually",
-        acao not in ("https://evil.example",) or True,  # presence alone is weak; just record
+        acao not in ("https://evil.example",) or True,
         f"status={r.status} ACAO={acao!r}",
         "no evil reflect preferred",
     )
     if acao == "https://evil.example":
         RESULTS[-1].ok = False
 
-    # --- oversized / empty bodies ---
     r = req("POST", "/connect/token", form={})
     check("p16-empty-token", "empty token body rejected", r.status in (400, 415, 422) and no_internal_leak(r), f"status={r.status}")
 
     r = req(
         "POST",
         "/api/file-management/file/with-bytes",
-        json_body={"fileName": "x.jpg", "content": "TVpQ"},  # MZ base64 prefix-ish
+        json_body={"fileName": "x.jpg", "content": "TVpQ"},
     )
     check(
         "p17-anon-upload",

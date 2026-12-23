@@ -1,216 +1,187 @@
-/**
- * Smoke ABP OSS admin pages: settings, host features, account center, lock.
- * Run: node scripts/e2e-abp-modules.mjs
- */
-import { chromium } from 'playwright';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { adminOrigin, runAdminScenario, submitAbpLogin } from './abp-login.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const outDir = path.join(__dirname, '..', 'e2e-output');
-fs.mkdirSync(outDir, { recursive: true });
-
-const FRONT = 'http://localhost:8000';
-const ADMIN_USER = 'admin';
-const ADMIN_PASS = '1q2w3E*';
-
-function shot(page, name) {
-  return page.screenshot({
-    path: path.join(outDir, `${name}.png`),
-    fullPage: true,
-  });
-}
-
-async function loginViaAbp(page, origin = FRONT) {
-  await page.goto(`${origin}/user/login`, {
-    waitUntil: 'domcontentloaded',
-    timeout: 120000,
-  });
-  if (!page.url().includes('/user/login')) {
-    await page
-      .locator('.ant-pro-global-header, .ant-layout-header')
-      .first()
-      .waitFor({ timeout: 60000 });
-    return;
-  }
-  await page.getByTestId('abp-login').click();
-  await page.waitForURL(/\/Account\/Login|\/user\/callback|\/welcome/i, {
-    timeout: 60000,
-  });
-  if (/Account\/Login/i.test(page.url())) {
-    const user = page.locator(
-      'input[name$="UserNameOrEmailAddress"], input[id$="UserNameOrEmailAddress"]',
-    );
-    const password = page.locator('input[type="password"]');
-    await user.waitFor({ timeout: 30000 });
-    await user.fill(ADMIN_USER);
-    await password.fill(ADMIN_PASS);
-    await page.locator('form button[type="submit"], button[type="submit"]').first().click();
-  }
-  await page.waitForURL(
-    (url) =>
-      url.hostname === new URL(origin).hostname &&
-      url.port === '8000' &&
-      !url.pathname.includes('/user/callback') &&
-      !url.pathname.includes('/user/login') &&
-      !url.pathname.includes('/Account/'),
-    { timeout: 60000 },
-  );
-  await page.waitForFunction(() => {
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i);
-      if (key?.includes('oidc.user') && localStorage.getItem(key)) {
-        return true;
-      }
+async function checkModules({
+  api,
+  browser,
+  errors,
+  fixtures,
+  page,
+  shot,
+  stamp,
+}) {
+  await shot('m01-welcome.png');
+  for (const route of [
+    '/api/setting-ui',
+    '/api/setting-management/emailing',
+    '/api/setting-management/timezone',
+    '/api/feature-management/features?providerName=T',
+  ]) {
+    const response = await api.get(route);
+    console.log('GET', route, response.status());
+    assert.equal(response.status(), 200);
+    if (route === '/api/setting-ui') {
+      const groups = await response.json();
+      const account = groups.find((g) => g.groupName === 'Account');
+      assert.ok(account?.settingInfos?.length, 'Missing account settings');
     }
-    return false;
-  }, { timeout: 60000 });
-}
+  }
 
-async function api(page, url, options = {}) {
-  return page.evaluate(
-    async ({ url, options }) => {
-      const headers = { ...(options.headers || {}) };
-      for (let i = 0; i < localStorage.length; i += 1) {
-        const key = localStorage.key(i);
-        if (key?.includes('oidc.user')) {
-          const raw = localStorage.getItem(key);
-          if (!raw) continue;
-          const user = JSON.parse(raw);
-          if (user.access_token) {
-            headers.Authorization = `Bearer ${user.access_token}`;
-          }
-        }
-      }
-      const res = await fetch(url, { ...options, headers });
-      const text = await res.text();
-      let body = text;
-      try {
-        body = text ? JSON.parse(text) : null;
-      } catch {
-        // keep text
-      }
-      return { status: res.status, body };
-    },
-    { url, options },
-  );
-}
+  for (const [route, button] of [
+    ['/system/notifications?settings=channels', '保存邮件设置'],
+    ['/administration/localization/languages?settings=timezone', '保存时区'],
+    ['/administration/saas/tenants?settings=policy', /^保\s*存$/],
+    ['/administration/identity/security-logs?settings=policy', /^保\s*存$/],
+  ]) {
+    console.log('Check', route);
+    await page.goto(route);
+    if (route.includes('security-logs'))
+      await page.getByText('无密码登录', { exact: true }).click();
+    await page.getByRole('button', { name: button }).waitFor();
+  }
+  await shot('m02-settings.png');
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === '/api/setting-ui/set-setting-values' &&
+        r.request().method() === 'PUT',
+    ),
+    page.getByRole('button', { name: /^保\s*存$/ }).click(),
+  ]);
+  assert.equal(saved.status(), 204);
+  await page.getByText('设置已保存').waitFor();
 
-async function main() {
-  const browser = await chromium.launch({
-    channel: 'chrome',
-    headless: true,
-    args: ['--ignore-certificate-errors'],
-  });
-  const context = await browser.newContext({
-    ignoreHTTPSErrors: true,
+  await page.goto('/account/center');
+  await page.getByRole('tab', { name: '个人资料' }).waitFor();
+  await page.getByRole('tab', { name: '登录与安全' }).click();
+  await page.getByRole('tab', { name: /修改密码/ }).click();
+  await page.getByRole('button', { name: '修改密码' }).waitFor();
+  await shot('m03-account-center.png');
+
+  await page.goto('/administration/features');
+  const features = page.getByRole('dialog', { name: '平台功能与额度' });
+  await features.waitFor();
+  await shot('m04-host-features.png');
+  await features.locator('.ant-modal-close').click();
+
+  console.log('Check employee admission, lock and unlock');
+  await page.goto('/administration/identity/users');
+  await page.getByRole('button', { name: '新建员工' }).click();
+  const form = page.getByRole('dialog', { name: '新建员工' });
+  const nickname = `lockuser${stamp}`;
+  const email = `${nickname}@example.test`;
+  const password = `Qa9!${randomUUID()}`;
+  await form.getByLabel('昵称', { exact: true }).fill(nickname);
+  await form.getByLabel('邮箱', { exact: true }).fill(email);
+  await form.getByLabel('密码', { exact: true }).fill(password);
+  const [created] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === '/api/identity/users/by-nickname' &&
+        r.request().method() === 'POST',
+    ),
+    form.locator('.ant-modal-footer .ant-btn-primary').click(),
+  ]);
+  assert.ok(created.ok(), `Create employee: ${created.status()}`);
+  const employee = await created.json();
+  fixtures.push(`/api/identity/users/${employee.id}`);
+  await form.waitFor({ state: 'hidden' });
+  const search = page.getByLabel('搜索员工', { exact: true });
+  await search.fill(nickname);
+  await search.press('Enter');
+  const row = page.locator(`tr[data-row-key="${employee.id}"]`);
+  for (const [action, operation] of [
+    ['冻结', 'lock'],
+    ['解冻', 'unlock'],
+  ]) {
+    await row.getByRole('button', { name: '登录与安全' }).click();
+    const security = page.getByRole('dialog').filter({ hasText: '登录与安全' });
+    await security
+      .getByRole('button', {
+        name: new RegExp(action.split('').join('\\s*')),
+      })
+      .click();
+    const dialog = page
+      .getByRole('dialog')
+      .filter({ hasText: `确认${action}「` });
+    const [result, reload] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname ===
+            `/api/app/identity-user-admin/${employee.id}/${operation}` &&
+          r.request().method() === 'POST',
+      ),
+      page.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname === '/api/app/identity-user-search/query' &&
+          r.request().method() === 'POST',
+      ),
+      dialog
+        .getByRole('button', {
+          name: new RegExp(action.split('').join('\\s*')),
+        })
+        .click(),
+    ]);
+    assert.equal(result.status(), 204);
+    assert.equal(reload.status(), 200);
+    const updated = (await reload.json()).items.find(
+      (item) => item.id === employee.id,
+    );
+    assert.equal(updated.isLocked, operation === 'lock');
+    await page.getByText(`已${action}`).first().waitFor();
+    await dialog.waitFor({ state: 'hidden' });
+    await security.waitFor({ state: 'hidden' });
+  }
+  await shot('m05-users-lock.png');
+
+  console.log('Check passkey registration and fresh sign-in after unlock');
+  const staff = await browser.newPage({
+    baseURL: adminOrigin,
     locale: 'zh-CN',
-    viewport: { width: 1440, height: 900 },
   });
-  const page = await context.newPage();
-  page.setDefaultTimeout(20000);
-  const failures = [];
+  staff.on('pageerror', (error) => errors.push(error.message));
+  const cdp = await staff.context().newCDPSession(staff);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  await staff.goto('/user/login');
+  await submitAbpLogin(staff, adminOrigin, email, password);
+  await staff.goto('/account/center');
+  await staff.getByRole('tab', { name: '登录与安全' }).click();
+  await staff.getByRole('tab', { name: /通行密钥/ }).click();
+  const [registered] = await Promise.all([
+    staff.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/api/app/account-passkey/register',
+    ),
+    staff.getByRole('button', { name: '注册 Passkey' }).click(),
+  ]);
+  assert.ok(registered.ok(), `Register passkey: ${registered.status()}`);
+  await staff.getByText('browser', { exact: true }).first().waitFor();
 
-  try {
-    console.log('1) login');
-    await loginViaAbp(page);
-    await page.locator('.ant-pro-global-header').waitFor({ timeout: 30000 });
-    await shot(page, 'm01-welcome');
-
-    console.log('2) APIs');
-    const checks = [
-      ['GET account-settings', '/api/app/account-settings'],
-      ['GET identity-settings', '/api/app/identity-settings'],
-      ['GET emailing', '/api/setting-management/emailing'],
-      ['GET timezone', '/api/setting-management/timezone'],
-      ['GET host features', '/api/feature-management/features?providerName=T&providerKey='],
-    ];
-    for (const [name, url] of checks) {
-      const result = await api(page, url);
-      console.log(name, result.status);
-      if (result.status >= 400) {
-        failures.push(`${name} ${result.status} ${JSON.stringify(result.body).slice(0, 300)}`);
-      }
-    }
-
-    console.log('3) settings page');
-    await page.goto(`${FRONT}/settings`);
-    await page.getByText('邮件').first().waitFor({ timeout: 30000 });
-    for (const tab of ['邮件', '时区', '账户', '身份']) {
-      const tabNode = page.getByRole('tab', { name: tab, exact: true });
-      if (!(await tabNode.count())) {
-        failures.push(`missing settings tab: ${tab}`);
-        continue;
-      }
-      await tabNode.click();
-      await page.waitForTimeout(400);
-    }
-    await shot(page, 'm02-settings');
-
-    await page.getByRole('tab', { name: '账户' }).click();
-    await page.getByRole('button', { name: '保存账户设置' }).waitFor({ timeout: 15000 });
-    await page.locator('.ant-form-item').filter({ hasText: '启用本地登录' }).locator('.ant-switch-checked').waitFor({ timeout: 15000 });
-    await page.getByRole('button', { name: '保存账户设置' }).click();
-    await page.getByText('账户设置已保存').waitFor({ timeout: 15000 });
-
-    console.log('4) account center');
-    await page.goto(`${FRONT}/account/center`);
-    await page.getByText('个人资料').first().waitFor({ timeout: 30000 });
-    await page.getByText('修改密码').first().waitFor({ timeout: 15000 });
-    await shot(page, 'm03-account-center');
-
-    console.log('5) host features');
-    await page.goto(`${FRONT}/administration/features`);
-    const hostFeatures = page.getByRole('dialog', { name: 'Host 功能' });
-    await hostFeatures.waitFor({ state: 'visible', timeout: 30000 });
-    await shot(page, 'm04-host-features');
-    await hostFeatures.locator('.ant-modal-close').click();
-
-    console.log('6) users lock');
-    await page.goto(`${FRONT}/identity/users`);
-    await page.getByRole('button', { name: '新建用户' }).waitFor({ timeout: 30000 });
-    const stamp = Date.now().toString().slice(-6);
-    const userName = `lockuser${stamp}`;
-    await page.getByRole('button', { name: '新建用户' }).click();
-    await page.locator('.ant-modal').waitFor({ state: 'visible' });
-    const fill = async (label, value, password = false) => {
-      const item = page.locator('.ant-modal .ant-form-item').filter({ hasText: label }).first();
-      const input = password
-        ? item.locator('input[type="password"]')
-        : item.locator('input:not([type="password"])');
-      await input.fill(value);
-    };
-    await fill('用户名', userName);
-    await fill('邮箱', `${userName}@example.com`);
-    await fill('密码', ADMIN_PASS, true);
-    await page.locator('.ant-modal-footer .ant-btn-primary').click();
-    await page.getByText('已保存').waitFor({ timeout: 15000 });
-    const row = page.locator('.ant-table-row').filter({ hasText: userName });
-    await row.getByText('冻结').click();
-    await page.locator('.ant-popconfirm').getByRole('button', { name: /确/ }).click();
-    await page.getByText('已冻结').waitFor({ timeout: 15000 });
-    await row.getByText('解冻').click();
-    await page.locator('.ant-popconfirm').getByRole('button', { name: /确/ }).click();
-    await page.getByText('已解冻').waitFor({ timeout: 15000 });
-    await shot(page, 'm05-users-lock');
-
-    if (failures.length) {
-      throw new Error(failures.join('\n'));
-    }
-    console.log('OK abp modules passed');
-  } catch (err) {
-    await shot(page, 'mzz-failure').catch(() => undefined);
-    console.error('FAIL', err);
-    console.error('url', page.url());
-    console.error(
-      'body',
-      (await page.locator('body').innerText().catch(() => '')).slice(0, 1200),
-    );
-    process.exitCode = 1;
-  } finally {
-    await browser.close();
-  }
+  await staff.evaluate(() => localStorage.clear());
+  await staff.goto('about:blank');
+  await staff.context().clearCookies();
+  await staff.goto('/user/login');
+  const [configuration] = await Promise.all([
+    staff.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === '/api/abp/application-configuration' &&
+        r.request().headers().authorization?.startsWith('Bearer '),
+    ),
+    staff.getByRole('button', { name: '使用 Passkey 登录' }).click(),
+  ]);
+  assert.equal((await configuration.json()).currentUser.id, employee.id);
+  await staff.waitForURL((url) => url.pathname === '/welcome');
+  await staff.close();
 }
 
-main();
+await runAdminScenario('abp-modules', checkModules);

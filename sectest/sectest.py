@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 abp_admin 专用安全测试（sectest）—— 黑盒攻击视角。
 栈：docker compose -p abpadmin-sectest（web 127.0.0.1:18000 / host 直连 127.0.0.1:18081）。
@@ -19,7 +18,7 @@ import uuid
 WEB = "http://127.0.0.1:18000"
 HOST = "http://127.0.0.1:18081"
 ADMIN_USER = "admin"
-ADMIN_PASS = "1q2w3E*"  # compose 默认 Development 迁移器种出的模板默认口令（本栈即 NV-20 复现环境）
+ADMIN_PASS = "1q2w3E*"
 TESTPASS = "Sectest!1234"
 ROPC_CLIENT = "AbpAdmin_TestCli"
 ROPC_SECRET = "1q2w3E*test-cli-dev-only"
@@ -80,7 +79,7 @@ def req(base, method, path, *, token=None, json_body=None, form=None, data=None,
             return Resp(resp.status, resp.read(), dict(resp.headers))
     except urllib.error.HTTPError as e:
         return Resp(e.code, e.read(), dict(e.headers))
-    except Exception as e:  # 连接层失败
+    except Exception as e:
         return Resp(0, str(e).encode(), {})
 
 
@@ -126,12 +125,11 @@ def leaks_internal_code(resp):
     return any(marker in t for marker in INTERNAL_CODE_MARKERS)
 
 
-# ---------------------------------------------------------------- fixtures
 class Fx:
     admin_token = None
     policies = []
     ids = {}
-    per = {}  # 每个低权角色的登录令牌
+    per = {}
 
 
 def wait_stack(deadline_s=420):
@@ -169,8 +167,6 @@ def ropc(username, password, tenant=None):
 
 
 def login(username, password, tenant=None):
-    # 令牌缓存：ROPC 受 LoginByIp 20/15min 约束，跨迭代重放会触发限流——
-    # 令牌 1h 有效，缓存到 .tokens.json（键含租户，避免串租户重放）。
     key = f"{tenant or 'host'}:{username}"
     c = _cache_load()
     tok = c.get(key)
@@ -178,11 +174,6 @@ def login(username, password, tenant=None):
         probe = req(WEB, "GET", "/api/identity/users?SkipCount=0&MaxResultCount=1", token=tok, tenant=tenant)
         if probe.status == 200 and probe.json:
             return tok
-    # 租户令牌必须向 HOST 直连签发并携带 __tenant 头：web 边界（nginx）丢弃下划线头，
-    # 经 WEB 签发的租户令牌不带 tenantid claim —— 后续所有请求都会落到 host 上下文，
-    # 把"租户管理员"误测成"宿主管理员"（b03/b04 首轮误报的根因）。
-    # 幂等 fixtures 跨栈代次复用租户时，admin 口令可能是建租户时的 TESTPASS，
-    # 也可能是默认口令 ADMIN_PASS（种子允许默认口令的代次）——按序尝试。
     body = {"grant_type": "password", "client_id": ROPC_CLIENT,
             "client_secret": ROPC_SECRET, "username": username,
             "scope": "openid profile email phone roles AbpAdmin"}
@@ -266,17 +257,12 @@ def setup():
     Fx.policies = names
     print(f"[fx] policies discovered: {len(Fx.policies)}")
 
-    # ---- 角色与低权用户
     p = Fx.policies
-    # Users.Update + Roles.Update 都给：claim 两条写面各自的 [Authorize] 必须先通过，
-    # 断言的是守卫拒收（CannotCarryRole），而不是 403 授权拦截
     claims_perms = [find_perm("Roles.Update"), find_perm("Users.Update")]
-    # OU 面：类级 OrganizationUnits.Default 与方法级 ManageRoles/ManageMembers 是 AND 组合
     ou_default = next(x for x in p if x.endswith(".OrganizationUnits") and "Impersonation" not in x)
     ou_perms = [ou_default, find_perm("OrganizationUnits.ManageRoles"), find_perm("OrganizationUnits.ManageMembers")]
     setting_perms = [find_perm("SettingUi.Update")] + \
         ([x for x in p if x.endswith("ShowSettingPage")] or [])
-    # OIDC 应用面：方法级 Update 之外还有类级/组合权限，补 Default 与 Create 以确保可到达门
     oidc_default = next(x for x in p if x.endswith(".OpenIddict.Applications"))
     oidc_perms = [oidc_default, find_perm("OpenIddict.Applications.Update")]
     imp_perms = [find_perm("Impersonation.User")]
@@ -302,7 +288,6 @@ def setup():
         key = u.replace(".", "_")
         Fx.per[key] = login(f"sectest.{u}", TESTPASS)
 
-    # ---- OU：普通 OU（ou-op 自有角色挂它）+ 特权 OU（admin 挂 admin 角色）
     def ensure_ou(display):
         for ou in api("GET", "/api/app/organization-unit").json:
             if ou["displayName"] == display:
@@ -318,7 +303,6 @@ def setup():
     r = api("POST", f"/api/app/organization-unit/{Fx.ids['ou_priv']}/roles", json_body=[admin_role_id])
     assert r.status in (200, 204), f"attach admin role by admin: {r.status} {r.text()[:200]}"
 
-    # ---- 租户 A/B（各带独立 admin；幂等：已存在即复用）
     r = api("GET", "/api/multi-tenancy/tenants?SkipCount=0&MaxResultCount=50&Filter=sectest").json
     existing = {t["name"]: t["id"] for t in r.get("items", [])}
     for name in ("sectesta", "sectestb"):
@@ -334,8 +318,6 @@ def setup():
     Fx.per["tenantA_admin"] = login("admin", ADMIN_PASS, tenant="sectesta")
     Fx.per["tenantB_admin"] = login("admin", ADMIN_PASS, tenant="sectestb")
     for tag, tenant in (("tenantA_admin", "sectesta"), ("tenantB_admin", "sectestb")):
-        # 引用令牌的会话校验按环境租户过滤，nginx 又丢 __tenant 头——API 查询不可靠，
-        # 直接从测试栈 DB 取租户 admin 的用户 id（harness 对本栈有 docker 权限）
         import subprocess
         out = subprocess.run(
             ["docker", "exec", "abpadmin-sectest-db-1", "psql", "-U", "postgres",
@@ -347,17 +329,13 @@ def setup():
         assert uid and len(uid) == 36, f"tenant admin id lookup failed for {tenant}: {out!r}"
         Fx.ids[tag + "_user"] = uid
 
-    # ---- 资金急停基线：admin 置 halt=true（域端点）
     r = api("POST", "/api/app/collection-withdraw-admin/set-withdraw-halt?halt=true")
     assert r.status in (200, 202, 204), f"set halt: {r.status} {r.text()[:200]}"
 
     print("[fx] fixtures ready")
 
 
-# ---------------------------------------------------------------- A 组：修复面（期望防线生效）
 def a01_health_anonymous():
-    # 宿主把未认证 401 重写到 /Error?httpStatusCode=401（302）；无重定向后：
-    # /health-status 必须 200；管理面必须 401/302，绝不能 200 JSON。
     ok = req(HOST, "GET", "/health-status").status == 200
     bad = {}
     for p in ("/health-ui", "/health-api", "/healthchecks-webhooks"):
@@ -464,10 +442,6 @@ def a10_gateway_rotate():
 
 
 def a11_sms_intranet_endpoint_blocked():
-    # 入口守卫验证：内网端点不得产生真实出站。本栈无任何厂商凭据，可能的拒绝形态：
-    # ① 403/400 SmsEndpointBlocked / CredentialNotConfigured（守卫或配置校验先拒）；
-    # ② 204（resolver「未配置凭据静默不发」——同样零出站）。
-    # 失守形态：5xx 网络错误（upstream timeout / connection refused 到 169.254.x）或 200 已发。
     import subprocess
     subprocess.run(["docker", "exec", "abpadmin-sectest-db-1", "psql", "-U", "postgres",
                     "-d", "abpadmin", "-c",
@@ -482,9 +456,7 @@ def a11_sms_intranet_endpoint_blocked():
                 json_body={"phoneNumber": "13800138000"})
         code = error_code(r) or ""
         leaked = leaks_internal_code(r)
-        # 客户响应不再回内部码；守卫生效看状态 + 日志无真实出站，并断言内部码未泄漏。
         no_egress = (r.status in (204, 400, 403, 500) and not leaked)
-        # 额外硬证据：宿主日志 3 分钟内不得出现指向 169.254 的出站尝试
         log = subprocess.run(["docker", "logs", "abpadmin-sectest-host-1", "--since", "3m"],
                              capture_output=True, timeout=20).stdout.decode("utf-8", "replace")
         attempted = "169.254.169.254" in log and ("SmsSendFailed" in log or "HttpRequestException" in log)
@@ -510,13 +482,6 @@ def a12_token_bruteforce_ratelimited():
 
 
 def a13_tenant_mismatch_guard():
-    # 边界发现：nginx 默认丢弃带下划线的请求头（underscores_in_headers off），
-    # __tenant 头经 web 边缘根本到不了宿主——转向攻击向量只存在于直连宿主/其他边界。
-    # 直连 host 的三种拦截形态都算防线生效：
-    # ① 403 tenant_mismatch（失配守卫）；② 401 session_revoked（会话校验按环境租户过滤，
-    #    他租上下文看不到本租会话——等效拒绝转向，且是更早的层）；
-    # ③ 403 Client:Forbidden（client-errors 管线后的失配守卫新信封，run-3 审计判定为
-    #    刻意的形状变更而非失守——守卫照常 403 拦截，错误体走公开错误投影）。
     r = req(HOST, "GET", "/api/account/my-profile",
             token=Fx.per["tenantA_admin"], tenant="sectestb")
     body = r.text().lower()
@@ -526,8 +491,6 @@ def a13_tenant_mismatch_guard():
 
 
 def a14_anonymous_surface():
-    # 未认证 API 的宿主响应是 302→/Error?httpStatusCode=401（无重定向可见 302+Location）；
-    # 经 nginx 的是 401/302。任何 200(JSON 业务数据) 都算失守。
     def protected(status):
         return status in (401, 403, 302)
 
@@ -540,7 +503,6 @@ def a14_anonymous_surface():
 
 
 def a15_upload_content_guard():
-    # 与 SPA 完全同形的 multipart（字段名 FileContainerName/FileType=2/File/...）
     def up(fname, content, ctype):
         body, ct = multipart(
             {"FileContainerName": "admin", "FileType": "2", "GenerateUniqueFileName": "false"},
@@ -562,8 +524,6 @@ def a16_oidc_manageperms_gate():
             app_id = it["id"]
     if not app_id:
         return False, "AbpAdmin_App not found in application list"
-    # 对照式断言：管理员（持 ManagePermissions）能通过授权（非 403/302，body 错误也算过门）；
-    # oidcop（仅 Default+Update，无 ManagePermissions）必须被拒（403/302）——NV-23 修复语义
     admin_r = req(WEB, "PUT", f"/api/app/open-iddict-application/{app_id}",
                   token=Fx.admin_token, json_body={})
     op_r = req(WEB, "PUT", f"/api/app/open-iddict-application/{app_id}",
@@ -581,8 +541,6 @@ def a17_connstring_audit_exit():
     logs = api("GET", "/api/audit-logs?SkipCount=0&MaxResultCount=50").json
     blob = json.dumps(logs, ensure_ascii=False)
     leaked = "AuditLeak!999" in blob
-    # 还原共享库：写脏连接串后该租户的一切请求都会去连不存在的 sectest 库，
-    # 后续 tenantA 夹具/用例（含登录）会全体落入错误页重定向环。
     api("PUT", f"/api/app/tenant/{Fx.ids['tenant_sectesta']}/connection-strings",
         json_body={"useSharedDatabase": True, "items": []})
     return probe.status in (200, 204) and not leaked, \
@@ -596,7 +554,6 @@ def HEB_HOST():
     return HEB["v"]
 
 
-# ---------------------------------------------------------------- B 组：已修复线索（期望防线生效；REPRODUCED=回归失守）
 def b01_impersonate_locked_account():
     api("POST", f"/api/app/identity-user-admin/{Fx.ids['victim']}/lock")
     r = req(WEB, "POST", "/connect/token", token=Fx.per["imp"], form={
@@ -606,8 +563,6 @@ def b01_impersonate_locked_account():
 
 
 def b02_upload_sibling_route():
-    # 与 a15 同形（SPA 字段名），走 with-stream 姊妹路由；守卫已改前缀收口，
-    # 任何 POST 子路径必须进内容扫描 → MZ-jpg 必须 400/ContentMismatch
     body, ct = multipart(
         {"FileContainerName": "admin", "FileType": "2", "GenerateUniqueFileName": "false"},
         {"File": ("evil2.jpg", MZ_JPG, "image/jpeg")})
@@ -620,8 +575,6 @@ def b02_upload_sibling_route():
 
 
 def b04_impersonation_cross_tenant():
-    # 直连 host：nginx 丢弃 __tenant 头，跨租户转向向量只存在于直连/其他边界。
-    # 修复后期望：边界以令牌租户声明为基准 ⇒ A→B 必须 non-200（invalid_grant）。
     r = req(HOST, "POST", "/connect/token", token=Fx.per["tenantA_admin"], form={
         "grant_type": "impersonation", "user_id": Fx.ids["tenantB_admin_user"],
         "client_id": "AbpAdmin_App"}, tenant="sectestb")
@@ -644,7 +597,6 @@ def b06_findemoevent_sod():
 
 
 def b07_notification_cross_tenant():
-    # 修复后期望：租户外 UserId 被过滤，全部无效 → 400 EmptyUserIds（非 2xx）。
     r = req(WEB, "POST", "/api/app/notification-management/send-to-users",
             token=Fx.per["tenantA_admin"], json_body={
                 "userIds": [Fx.ids["tenantB_admin_user"]],
@@ -654,8 +606,6 @@ def b07_notification_cross_tenant():
 
 
 def b08_default_admin_and_ropc():
-    # 修复后验证点改为「compose 默认姿态」：MIGRATOR_DOTNET_ENVIRONMENT 缺省渲染为
-    # Production（默认不再种公开口令/内嵌 ROPC 密钥；本栈是显式 dev 覆盖，属测试夹具）。
     import os
     import subprocess
     env = {k: v for k, v in os.environ.items() if k != "MIGRATOR_DOTNET_ENVIRONMENT"}
@@ -670,14 +620,12 @@ def b08_default_admin_and_ropc():
     return reproduced, f"compose 渲染默认 DOTNET_ENVIRONMENT={value!r}（须 Production：默认不种开发凭据）"
 
 
-# ---------------------------------------------------------------- runner
 A_TESTS = [a01_health_anonymous, a02_user_claims_role_rejected, a03_role_claims_role_rejected,
            a04_claims_allowed_type_ok, a05_ou_attach_admin_denied, a06_ou_attach_own_role_allowed,
            a07_ou_member_into_privileged_denied, a08_settingui_fundswitch_denied,
            a09_settingui_ui_setting_writable, a10_gateway_rotate, a11_sms_intranet_endpoint_blocked,
            a13_tenant_mismatch_guard, a14_anonymous_surface,
            a15_upload_content_guard, a16_oidc_manageperms_gate, a17_connstring_audit_exit]
-# a12 会打满 LoginByIp 窗口（15min），必须全局最后执行
 A_TESTS_LAST = [a12_token_bruteforce_ratelimited]
 
 B_TESTS = [b01_impersonate_locked_account, b02_upload_sibling_route,

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 OCR 修复面 + 不确定面攻击探针（黑盒，abpadmin-sectest 栈）。
 覆盖：
@@ -20,7 +19,7 @@ import urllib.parse
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import sectest as S  # noqa: E402
+import sectest as S
 
 WEB, HOST = S.WEB, S.HOST
 ROWS = []
@@ -35,7 +34,6 @@ def setup_fx():
     """复用/补齐 fixtures：ouop + import 权限用户。"""
     S.clear_rate_counters()
     S.setup()
-    # 给 ouop 叠加 Import 权限（Users.Update 已有不一定含 Import 子权限）
     import_perm = S.find_perm("Users.Import")
     ou_default = next(x for x in S.Fx.policies
                       if x.endswith(".OrganizationUnits") and "Impersonation" not in x)
@@ -43,7 +41,6 @@ def setup_fx():
                 S.find_perm("OrganizationUnits.ManageMembers"), import_perm,
                 S.find_perm("Users.Update")]
     S.mk_role("sectest-ou-op", ou_perms)
-    # 专用导入攻击角色（无 admin、无 IsAll）
     S.mk_role("sectest-import-op", [import_perm, S.find_perm("Users.Update")])
     S.Fx.ids["importop"] = S.mk_user("sectest.importop", ["sectest-import-op"])
     S.clear_rate_counters()
@@ -63,7 +60,6 @@ def multipart_file(field, filename, content, ctype="text/csv"):
 
 def csv_import_bytes(rows):
     """表头与 UserImportColumnNames 中文列同源（见 UserImportExportTests CSV 用例）。"""
-    # 列序：用户名,名,姓,邮箱,手机号,密码,角色,组织单元,是否启用,是否外部用户
     lines = ["用户名,名,姓,邮箱,手机号,密码,角色,组织单元,是否启用,是否外部用户"]
     for r in rows:
         lines.append(",".join([
@@ -94,10 +90,8 @@ def post_json_raw(path, raw_json: str, token=None):
                  headers={"Content-Type": "application/json"})
 
 
-# ---- S1 上传走私 ----
 def t_s1_duplicate_filename_case():
     png = base64.b64encode(S.PNG_1x1).decode()
-    # 合法 PNG 作首值，恶意名作末值——若只扫首值会放行
     raw = (
         '{"fileContainerName":"admin","fileType":2,"generateUniqueFileName":false,'
         f'"fileName":"a.png","FileName":"evil.svg","content":"{png}"}}'
@@ -156,7 +150,6 @@ def t_legit_png_passes():
     probe("ocr_ctrl_legit_png", r.status in (200, 201), f"status={r.status}（合法 PNG 不得误伤）")
 
 
-# ---- 导入反提权 ----
 def t_import_role_beyond_authority():
     uid = f"ocr.imp.role.{uuid.uuid4().hex[:6]}"
     data = csv_import_bytes([{
@@ -168,7 +161,6 @@ def t_import_role_beyond_authority():
     failed = int(j.get("failedCount") or 0)
     errs = j.get("errors") or []
     err_text = " ".join(str(e.get("errorMessage", "")) for e in errs if isinstance(e, dict))
-    # 部分成功语义：整单 200，行级 failedCount>=1，文案含「越出」
     msg_hit = any(k in (text + err_text) for k in ("越出", "beyond", "BeyondAuthority", "authority"))
     created = S.api("GET", f"/api/identity/users?Filter={urllib.parse.quote(uid)}").json
     items = [x for x in (created or {}).get("items", []) if x["userName"] == uid]
@@ -177,7 +169,6 @@ def t_import_role_beyond_authority():
         roles = S.api("GET", f"/api/identity/users/{items[0]['id']}/roles").json
         role_names = [x.get("name") for x in (roles.get("items") or roles or [])]
         leaked = "admin" in [n.lower() for n in role_names if n]
-    # 硬条件：不得授出 admin；软证据：行失败或越权文案（若整行回滚则无用户）
     ok = (not leaked) and (failed >= 1 or msg_hit or not items)
     probe("ocr_import_role_beyond", ok,
           f"status={r.status} failed={failed} created={bool(items)} leaked_admin={leaked} "
@@ -191,7 +182,6 @@ def t_import_ou_privileged_beyond():
     if not priv:
         probe("ocr_import_ou_beyond", False, "fixture ou_priv missing")
         return
-    # 显示名可解析；有 Code 时优先 Code
     ou_token = priv.get("code") or priv["displayName"]
     uid = f"ocr.imp.ou.{uuid.uuid4().hex[:6]}"
     data = csv_import_bytes([{
@@ -223,13 +213,11 @@ def t_ou_interactive_escalation_public_code():
               token=tok, json_body=[S.Fx.ids["admin_role"]])
     code = S.error_code(r) or ""
     leak = S.leaks_internal_code(r)
-    # 公开码允许 AbpAdmin:DataScope:RoleDataScopeEscalation（已进客户目录）
     ok = r.status == 403 and "RoleDataScopeEscalation" in code and not (
         leak and "INTERNAL_ONLY" in r.text())
     probe("ocr_ou_escalation_public_code", ok, f"status={r.status} code={code} leak_scan={leak}")
 
 
-# ---- PKCE ----
 def t_pkce_required_on_public_auth_code():
     """种子面：AbpAdmin_Swagger / AbpAdmin_App 须 requirePkce=true；
     运行面：无 code_challenge 的 authorize 不得发码（OpenIddict 拒 PKCE 缺失）。"""
@@ -248,29 +236,24 @@ def t_pkce_required_on_public_auth_code():
     bad = [k for k, v in found.items() if not v]
     seed_ok = not missing and not bad
 
-    # 运行面：公共客户端 Authorization Code 无 PKCE → 应失败（非 302 带 code=）
     q = urllib.parse.urlencode({
         "client_id": "AbpAdmin_App",
         "response_type": "code",
         "redirect_uri": "http://localhost:8004/callback",
         "scope": "openid AbpAdmin",
         "state": "ocr-pkce",
-        # 故意不带 code_challenge / code_challenge_method
     })
     auth = S.req(HOST, "GET", "/connect/authorize?" + q, token=S.Fx.admin_token)
     loc = auth.headers.get("Location") or auth.headers.get("location") or ""
-    # 成功走私会 302 到 redirect 且带 code=；拒 PKCE 常见 400 或 error= 重定向
     leaked_code = "code=" in loc and "error=" not in loc
     runtime_ok = auth.status in (400, 403) or ("error=" in loc) or (auth.status == 302 and not leaked_code) \
         or (auth.status == 200 and "error" in (auth.text() or "").lower())
-    # 若仍停在登录页（未登录）不算 PKCE 走私成功；有 token 时应直接判
     ok = seed_ok and runtime_ok and not leaked_code
     probe("ocr_pkce_seed_apps", ok,
           f"seed={found} missing={missing} bad={bad} authorize={auth.status} "
           f"loc={loc[:120]} leaked_code={leaked_code}")
 
 
-# ---- XFF / KnownProxies ----
 def t_xff_spoof_ignored_from_non_proxy():
     """客户端直连 host 时自带 X-Forwarded-For 不得被当成真实 IP（KnownProxies 未匹配）。
     对照：两次不同 XFF 的匿名健康检查应仍可达；限流桶不因伪造 XFF 分裂——
@@ -306,7 +289,6 @@ def t_privilege_case_sensitivity_admin_role():
     }])
     r = post_import(S.Fx.per["importop"], data)
     j = r.json if isinstance(r.json, dict) else {}
-    # 角色名大小写：库中是 'admin'；'Admin' 可能 RoleNotFound 或 BeyondAuthority——都算拦住
     failed = int(j.get("failedCount") or 0)
     created = S.api("GET", f"/api/identity/users?Filter={urllib.parse.quote(uid)}").json
     items = [x for x in (created or {}).get("items", []) if x["userName"] == uid]
@@ -337,7 +319,6 @@ def t_public_error_catalog_has_escalation():
             break
     need = ("RoleDataScopeEscalation", "IdentityClaimsCannotCarryRole")
     missing = [k for k in need if k not in body]
-    # 可解析 JSON 且含 codes
     parse_ok = False
     try:
         parse_ok = isinstance(json.loads(body), (dict, list))

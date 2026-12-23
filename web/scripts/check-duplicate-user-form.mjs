@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-/** Exercise repeated submissions in the same dialog, including recovery after both fields failed. */
 export async function checkDuplicateUserForm(
   page,
   token,
@@ -11,7 +10,7 @@ export async function checkDuplicateUserForm(
 ) {
   const users = '/api/identity/users';
   const endpoint = `${users}/by-nickname`;
-  const form = page.getByRole('dialog', { name: '新建用户', exact: true });
+  const form = page.getByRole('dialog', { name: '新建员工', exact: true });
   const labels = { nickname: '昵称', email: '邮箱' };
   const nickname = seed.extraProperties.Nickname;
   const prefix = seed.email.split('@')[0];
@@ -34,7 +33,6 @@ export async function checkDuplicateUserForm(
       form.locator('.ant-modal-footer .ant-btn-primary').click(),
     ]);
     const body = await response.json();
-    // Track any successful write before asserting, so unexpected successes also get cleaned up.
     if (response.ok() && body.id) fixtures.push(`${users}/${body.id}`);
     return { response, body };
   }
@@ -50,7 +48,7 @@ export async function checkDuplicateUserForm(
     return rows.items.map((row) => row.id).sort();
   }
 
-  await page.getByRole('button', { name: '新建用户' }).click();
+  await page.getByRole('button', { name: '新建员工' }).click();
   await form.getByLabel('密码', { exact: true }).fill(password);
   for (const [name, email, expected] of [
     [freshEmail, freshEmail, ['nickname']],

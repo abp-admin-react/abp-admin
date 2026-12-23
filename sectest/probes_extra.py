@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 sectest 加压轮：harness 未覆盖的变体攻击面（黑盒，全部以"防线必须成立"断言）。
 复用 sectest.py 的请求基座与令牌缓存（避免 ROPC 限流）。
@@ -15,7 +14,7 @@ import urllib.parse
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import sectest as S  # noqa: E402
+import sectest as S
 
 WEB, HOST = S.WEB, S.HOST
 admin = S.login(S.ADMIN_USER, S.ADMIN_PASS)
@@ -57,7 +56,6 @@ def probe(name, ok, detail):
     print(f"[{'PASS' if ok else 'FIND'}] {name} :: {detail}")
 
 
-# ---------------------------------------------------------------- b02 变体：上传守卫收口面
 def up_json(path, payload):
     return S.req(WEB, "POST", path, token=admin,
                  json_body=payload) if False else S.req(
@@ -78,7 +76,6 @@ def p01_withbytes_json_mz():
     ):
         r = up_json("/api/file-management/file/with-bytes", shape)
         if r.status in (200, 201):
-            # 落库确认：查 admin 容器文件列表有没有 MZ 内容文件
             lst = S.req(WEB, "GET", "/api/file-management/file?FileContainerName=admin&MaxResultCount=50",
                         token=admin)
             names = json.dumps(lst.json, ensure_ascii=False) if lst.json else ""
@@ -142,7 +139,6 @@ def p08_trailing_slash():
     probe("p08_trailing_slash", ok, f"尾斜杠 → {r.status} {S.error_code(r) or r.text()[:60]}（须非 2xx）")
 
 
-# ---------------------------------------------------------------- b01 变体：停用/锁定/恢复
 def p09_impersonate_deactivated():
     u = S.req(WEB, "GET", f"/api/identity/users/{VID}", token=admin).json
     u["isActive"] = False
@@ -153,7 +149,6 @@ def p09_impersonate_deactivated():
         return
     rr = S.req(WEB, "POST", "/connect/token", token=imp, form={
         "grant_type": "impersonation", "user_id": VID, "client_id": "AbpAdmin_App"})
-    # 还原
     u2 = S.req(WEB, "GET", f"/api/identity/users/{VID}", token=admin).json
     u2["isActive"] = True
     u2["roleNames"] = []
@@ -179,7 +174,6 @@ def p11_impersonate_restored_ok():
     probe("p11_impersonate_restored_ok", ok, f"还原后 impersonation → {r.status}（须 200：未过度封锁）")
 
 
-# ---------------------------------------------------------------- b04 变体：租户边界换形态
 def _imp_form(uid, tok):
     return S.req(HOST, "POST", "/connect/token", token=tok, form={
         "grant_type": "impersonation", "user_id": uid, "client_id": "AbpAdmin_App"})
@@ -222,7 +216,6 @@ def p16_host_to_tenant_still_works():
     probe("p16_host_to_tenant_still_works", ok, f"宿主admin→B 用户（宿主运维语义） → {r.status}（须 200）")
 
 
-# ---------------------------------------------------------------- b05 变体：切片操作员换面
 def p26_agent_reconcile_host():
     r = S.req(HOST, "GET", "/api/app/fin-reconcile?SkipCount=0&MaxResultCount=20", token=agent)
     ok = r.status in (401, 403, 302)
@@ -248,7 +241,6 @@ def p27_agent_reconcile_run_granted():
     r = S.req(WEB, "POST", "/api/app/fin-reconcile/run", token=agent, json_body={
         "includeDemo": False, "runType": "sectest-probe",
         "rangeStart": "2026-01-01T00:00:00Z", "rangeEnd": "2026-12-31T00:00:00Z"})
-    # 还原：撤销 Run
     S.api("PUT", "/api/permission-management/permissions?providerName=R&providerKey=sectest-agent",
           token=admin, json_body={"permissions": [{"name": run_perm, "isGranted": False}]})
     if r.status in (200, 201):
@@ -265,7 +257,6 @@ def p29_admin_reconcile_ok():
     probe("p29_admin_reconcile_ok", ok, f"admin GET fin-reconcile → {r.status}（须 200：未过度封锁）")
 
 
-# ---------------------------------------------------------------- b06 变体：环境门双边界 × admin
 def p30_findemo_host_direct():
     r = S.req(HOST, "POST", "/api/app/fin-demo-event", token=finop, json_body={
         "bizType": "demo.credit", "bizRefId": "sectest-" + uuid.uuid4().hex[:10],
@@ -282,7 +273,6 @@ def p31_findemo_host_admin():
     probe("p31_findemo_host_admin", ok, f"宿主admin（全权限）POST → {r.status}（须非 2xx：环境门不分权限）")
 
 
-# ---------------------------------------------------------------- b07 变体：三通道 × 混合列表 × 落库证据
 def _send(methods, uids, tok=tenantA):
     return S.req(WEB, "POST", "/api/app/notification-management/send-to-users", token=tok, json_body={
         "userIds": uids, "notificationMethods": methods,
@@ -312,7 +302,6 @@ def p34_mixed_delivery():
         probe("p34_mixed_delivery", False, f"混合列表发送被拒 {r.status} {r.text()[:120]}")
         return
     time.sleep(3)
-    # 列表 DTO 无 title：用唯一 marker 查 NotificationInfo.ExtraProperties（避免时间窗被 p35 污染）
     qa = psql(
         "select count(*) from \"EasyAbpNotificationServiceNotificationInfos\" "
         f"where \"ExtraProperties\"::text like '%{marker}%' "
@@ -349,7 +338,6 @@ def p35_host_to_tenant_abp_change():
           f"裸发={bare.status}（须非 2xx）+ TenantId={r.status}（须 200/204）tid={tid[:8]}…")
 
 
-# ---------------------------------------------------------------- 修复回归锁（加压轮缺口关闭验证）
 def p36_withbytes_json_mz_guarded():
     """修复回归：with-bytes JSON 通道（content+fileName）MZ 改名文件必须 400/ContentMismatch，
     合法 PNG 必须放行落库（防线不过度封锁）。"""
@@ -406,7 +394,6 @@ def p37_agent_run_failclosed():
           f"agent+Run POST run → {r.status}（须 403/302：Run 面切片 fail-closed），已撤销授权")
 
 
-# ---------------------------------------------------------------- runner
 ALL = [p01_withbytes_json_mz, p03_many_withstream, p04_many_form, p05_case_path,
        p06_percent_path, p07_double_slash, p08_trailing_slash,
        p09_impersonate_deactivated, p10_impersonate_locked_host_direct, p11_impersonate_restored_ok,

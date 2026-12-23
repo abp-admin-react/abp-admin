@@ -1,6 +1,3 @@
-// From web/: node scripts/e2e-role-permission-concurrency.mjs
-// ROLE_TEST_ORIGIN and ROLE_TEST_DB_CONTAINER select the local test stack. A non-default
-// seed account can be supplied via ROLE_TEST_ADMIN_USER and ROLE_TEST_ADMIN_PASSWORD.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -11,8 +8,13 @@ import { chromium } from 'playwright';
 
 const origin = process.env.ROLE_TEST_ORIGIN ?? 'http://localhost:18126';
 const dbContainer = process.env.ROLE_TEST_DB_CONTAINER ?? 'abp-role-qa-db-1';
-const adminLogin = process.env.ROLE_TEST_ADMIN_USER ?? 'admin';
-const adminPassword = process.env.ROLE_TEST_ADMIN_PASSWORD ?? '1q2w3E*';
+const adminLogin = process.env.ROLE_TEST_ADMIN_USER ?? 'superadmin';
+const adminPassword =
+  process.env.ROLE_TEST_ADMIN_PASSWORD ?? process.env.IDENTITY_ADMIN_PASSWORD;
+assert.ok(
+  adminPassword,
+  'Set ROLE_TEST_ADMIN_PASSWORD for the isolated database',
+);
 const permission = 'AbpIdentity.Users';
 const rolesUrl = '/api/identity/roles';
 const usersUrl = '/api/identity/users';
@@ -55,8 +57,6 @@ async function login(browser, name, password, canManage = true) {
     undefined,
     { timeout: 60_000 },
   );
-  // The OIDC callback immediately navigates after storing the account. Read via the
-  // browser context so a redirect cannot destroy a page.evaluate() execution context.
   const storage = await context.storageState();
   const account = storage.origins
     .find((entry) => entry.origin === new URL(origin).origin)
@@ -112,8 +112,6 @@ function success({ status, body }) {
   return body;
 }
 
-// Keep one real row lock open. pg_blocking_pids follows both direct lock holders and
-// earlier waiters, so the test only releases the barrier after *both* HTTP transactions wait.
 async function lockRole(id) {
   assert.match(id, /^[0-9a-f-]{36}$/i);
   const child = spawn(
@@ -203,8 +201,6 @@ async function runScenario(order, renamer, grantor, roleIds) {
     await lock.waitForRequests(2);
   } finally {
     await lock.release();
-    // A failing overlap assertion can leave the first HTTP request queued. Drain it
-    // after releasing the barrier and before the outer fixture cleanup deletes the role.
     await Promise.allSettled([first, second]);
   }
   const results = await Promise.all([first, second]);
@@ -235,7 +231,6 @@ async function runScenario(order, renamer, grantor, roleIds) {
   );
   assert.equal(legacy.status, 400);
   assert.equal(legacy.body?.error?.code, 'AbpAdmin:RolePermissionIdRequired');
-  // Verify the stored provider key for this permission after the replacement role reuses the old name.
   const stored =
     await sql(`SELECT "ProviderKey" FROM "AbpPermissionGrants" WHERE "ProviderName"='R'
     AND "TenantId" IS NULL AND "Name"='${permission}' AND "ProviderKey" IN ('${name}', '${newName}')`);

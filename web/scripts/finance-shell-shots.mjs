@@ -83,7 +83,6 @@ async function main() {
       body: JSON.stringify({ resources: {} }),
     });
   });
-  // swallow other /api that might 404 during shell shot
   await page.route('**/api/**', async (route) => {
     const url = route.request().url();
     if (
@@ -101,9 +100,6 @@ async function main() {
 
   await page.addInitScript(
     ({ user }) => {
-      // 键名必须与 src 的 STORAGE_KEYS / oidc userStore 前缀严格一致（abpadmin: 前缀，OCR 修复：
-      // 此前写裸键 finance.shellAccess 等，应用一律读不到，脚本只截到登录页）。
-      // 真源见 web/src/abp/storageKeys.ts 与 web/src/abp/oidc.ts——改键名时两处同步。
       localStorage.setItem('abpadmin:finance.shellAccess', '1');
       localStorage.setItem('abpadmin:finance.useMock', '1');
       const origin = window.location.origin;
@@ -120,7 +116,6 @@ async function main() {
     try {
       await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 });
       await page.waitForTimeout(1500);
-      // If still on login, record
       const title = await page.title();
       const bodyText = await page
         .locator('body')
