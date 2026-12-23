@@ -18,7 +18,7 @@
 | `HostServiceGraphValidationTests` / `HostInitializationLogTests`（HttpApi.Host.Tests） | 容器建图阶段零拨号、初始化日志清单 | 测试环境/慢网下建图卡死或误报 |
 | `RedisStartupPostureTests` | 首用 fail-fast、失败冷却、`AbortOnConnectFail` 强制、关停闩锁、姿态告警纯判定（含缺省=启用口径）、非法 `Redis:IsEnabled` 启动即败、生产模板三件套（backplane/Redis/Quartz） | 多实例静默退化（进程内锁/令牌互验失败/重复触发） |
 | `DataProtectionServiceRegistrationTests` | 密钥环 Redis 仓储、键名格式（env + 部署判别键）、`SetApplicationName`、证书加密出口 | 跨环境/跨部署令牌互验漏洞；密钥静默退回明文 |
-| `DistributedCacheKeyShapeTests` | ABP 10.6.1 键规范化输出（`c:{Name},k:{Prefix}{key}`、租户 `t:{id},` 包裹） | 监控守卫/扫描锚定静默失配（漏键或越界） |
+| `DistributedCacheKeyShapeTests` | ABP 11.0.1 键规范化输出（`c:{Name},k:{Prefix}{key}`、租户 `t:{id},` 包裹） | 监控守卫/扫描锚定静默失配（漏键或越界） |
 | `MonitoringAppServiceTests` / `CacheMonitorScanPaginationTests` | 缓存键空间硬边界（c:/t: + 隔离前缀）、SCAN 分页协议（溢出缓冲/合成游标/熔断/后置过滤）、删除守卫 | 共享 Redis 上误删/误读其它应用数据；翻页丢键 |
 | `TenantRegionStoreTests`（Domain.Tests） | 租户地域归属：ExtraProperties 持久化往返、未标注回落 DefaultRegion | 方案二按租户分区搬迁时丢失归属标记（租户落错机房） |
 | `ModuleBoundaryContractTests`（Ordering.Tests） | 收款契约工程传递闭包无 EasyAbp/Nethereum/收款实现/EF 工程；订单工程直接引用只含契约+框架；两个模块 DbContext 的 `ConnectionStringName` 都是 `Default`（Default 才有共享事务，否则扣款+标支付静默分家） | 模块边界被悄悄击穿；共享事务静默消失 |
@@ -41,19 +41,19 @@
 - **姿态自检**：backplane 开而 Redis 显式关、或非 Development 仍用出厂模板连接串，启动
   日志会告警（纯判定函数由 `RedisStartupPostureTests` 表驱动钉住）。
 
-## 3. ABP 旁路清单（升级 ABP 时唯一需要重验的事实）
+## 3. ABP 升级时需要重验的定制点
 
-这些是框架绕开 ABP 官方 API 的地方，各自钉住或注明了依据的版本；ABP 大版本升级时
+[ABP 11 升级记录](abp-11-upgrade.md)说明认证、权限、依赖和数据库变化。下表列出基座依赖的框架实现细节，升级时
 逐条重验，测试先红的就是真变了。
 
 | 旁路 | 依据版本 | 机器钉住 |
 |---|---|---|
-| 键规范化形状（KeyPrefix 在 k: 段内、不在键首） | ABP 10.6.1 反编译 | `DistributedCacheKeyShapeTests` |
+| 键规范化形状（KeyPrefix 在 k: 段内、不在键首） | ABP 10.6.1 反编译，11.0.1 实测通过 | `DistributedCacheKeyShapeTests` |
 | `IServer.Info` 在部分实例被客户端 admin gate 拒 → raw `ExecuteAsync("INFO")` | 2026-09-29 实测 | 监控页 E2E + `ApplyInfoText` 白名单测试 |
 | `IBatch` 只有同步 `Execute()`、无异步版 | SE.Redis 2.7.33/2.9.x 反编译 | 无（注释记录；批处理在 `HydrateKeysAsync`，单测缝短路） |
-| 微软 `AddStackExchangeRedisCache` 的多路复用器不进 DI → 宿主自建四条连接各有归属（缓存/锁+DP/backplane/监控） | rel-10.6 源码核实 | `HostServiceGraphValidationTests` 按名钉住 |
+| 微软 `AddStackExchangeRedisCache` 的多路复用器不进 DI → 宿主自建四条连接各有归属（缓存/锁+DP+准入通知/backplane/监控） | rel-10.6 源码核实，11.0.1 服务图实测通过 | `HostServiceGraphValidationTests` 按名钉住 |
 | 前端代理生成器不可信（可空性丢失，abp#22798/#25176）→ 手写 `src/abp` 镜像 + 快照 | umi/ABP 官方代理均如此 | `FrontendContractSnapshotTests` |
-| Schema 迁移走 EF Core 迁移：改实体 → `dotnet ef migrations add` → 提交迁移文件；启动时 `MigrateAsync` 应用（`Database:AutoMigrateOnStartup: true`，与 README 同口径） | 本仓库约定（框架 / Biz.Template / Webhooks / Collection / Ordering 五套独立迁移历史） | CI 五条 `has-pending-model-changes` + 测试 Testcontainers PG 空库自举 |
+| Schema 迁移走 EF Core 迁移：改实体 → `dotnet ef migrations add` → 提交迁移文件；启动时 `MigrateAsync` 应用（`Database:AutoMigrateOnStartup: true`，与 README 同口径） | 本仓库约定（框架 / Biz.Template / Webhooks / Collection / Ordering / Ledger / TokenGateway 七套独立迁移历史） | CI 七条 `has-pending-model-changes` + 测试 Testcontainers PG 空库自举 |
 
 ## 4. 本宿主的多实例姿态（出厂与生产模板）
 
@@ -69,40 +69,36 @@
 
 ## 5. 已知取舍登记（有意为之，勿当缺陷修）
 
-- **身份管理使用 ABP 功能权限作为授权主线**：只保留用户、角色与部门三个业务概念。
+- **后台使用 ABP 管理员工、角色与部门**。员工的后台准入单独登记，分配角色或加入部门都不会开通准入。
   角色统一授予功能权限，用户维护账号并分配直接角色，部门维护归属与成员；
   部门统一角色是可选的批量授予。岗位模块及其菜单、权限、接口已移除，
   `20261110115501_RemovePosts` 迁移清理两张岗位表及精确匹配的旧菜单、权限记录。
   本次仅生成并在隔离库验证；后续升级仍按宿主的迁移开关执行，回滚只能恢复表结构。
   部门挂角色与 ABP 保持一致：只有 admin 可授予任意角色，
   其他操作者只能授予自己持有的角色；业务数据范围不再作为角色授予的豁免条件。
-  管理表单通过 `POST /api/identity/users/by-nickname` 提交昵称、邮箱和密码。昵称可重名，限 1–64 个字符，禁止使用邮箱地址。账号持有独立的用户 ID 和由服务端生成的登录名，用户可在所属组织用邮箱登录。历史账号仍可使用原登录名。公开注册页使用相同的昵称规则。
+  管理表单通过 `POST /api/identity/users/by-nickname` 提交昵称、邮箱和密码。昵称可重名，限 1–64 个字符，禁止使用邮箱地址。普通员工持有独立的用户 ID 和由服务端生成的登录名。开通准入后可在所属组织用邮箱登录，普通历史员工仍可使用原登录名。后台关闭公开注册。
   邮箱按 ABP 规范化值在单一租户内唯一，宿主独立计算。停用账号保留占用，软删除释放邮箱。不同租户可以用同一邮箱建立身份、密码和权限独立的账号。升级若发现同一范围存在多个未删除账号占用同一邮箱，迁移会终止并给出按账号 ID 核查冲突的查询。
   升级将未软删账号的有效历史昵称迁移到独立列。回滚将该列中的昵称写回扩展属性，供旧版读取。
   管理表单的昵称或邮箱校验失败返回 HTTP 400 和 `Client:ValidationFailed`，`validationErrors[].members` 标记 `nickname`、`email`。两项有误时分别返回。已有调用方可继续通过 `POST /api/identity/users` 按登录名创建账号，登录名冲突使用 `userName` 字段。
   兼容接口如果新设邮箱格式的登录名，该地址须与本账号邮箱一致，以免占用别人的邮箱登录入口。已有的邮箱形式登录名可继续用于登录；修改昵称不会更换登录名。
-  角色功能权限弹窗按当前租户的菜单层级和顺序展示。`menuTree.permissionNames`（各节点字段）列出该页面实际展示的权限名，共用权限的页面共享一份授权草稿。`permissionUsages` 只说明本次 ABP 已返回的权限；角色、用户、客户端仍按各自的 provider 授权。
-  模块实现 `IRolePermissionUsageContributor`。权限所属模块在 `GetUsages` 提供一份本地化说明、无可见页面时的业务分组、是否需单项选择及页面路径；其他模块在 `GetPageBindings` 追加自己的页面。归属按实际路由匹配，菜单改名或移动保留原操作，改指其他页面时按新路由解析。常规 ABP 子权限可复用页面模板的入口权限，第三方无声明的剩余权限沿用 ABP 分组。
-  `individualOnly` 同时排除批量授予和撤销，单项操作仍受 ABP 可编辑性检查。隐藏菜单的现有权限仍可按业务分组核查；定义已停用或已卸载时，历史授权按模块退役流程处理。
-  角色功能权限通过 `/api/identity/roles/{id}/permissions` 读写。GET 查询参数和 PUT 请求体均携带打开编辑器时的 `expectedRoleName`，PUT 的 `permissions` 只含实际增撤。
-  服务端在当前租户按角色 ID 锁定记录，核对名称后在同一事务内处理授权。若改名先提交，旧草稿收到 409，客户端应重新选择角色；若授权先提交，授权随原角色迁移到新名称。
-  改名事务提交后还会清理旧角色名的权限缓存，以覆盖并发鉴权在提交前读到旧值并回填缓存的情况。
-  同租户存在历史重名时返回 409（`AbpAdmin:RolePermissionNameAmbiguous`）。旧通用接口的角色（`R`）按名写入返回 400（`AbpAdmin:RolePermissionIdRequired`），调用方须迁到上述 ID 端点。用户（`U`）和客户端（`C`）继续走 ABP 各自的 provider。
-  本机隔离栈可从 `web` 目录运行 `node scripts/e2e-role-permission-concurrency.mjs`，用两个管理员的真实 HTTP 请求验证两种提交顺序、旧名复用和数据库最终授权。
-  菜单只按启用/隐藏、结构与绑定的功能权限计算。角色菜单勾选的管理 API 和存储已移除。
-  `MenuVisibilityCalculatorTests` 与 `MenuAppServiceTests` 钉住“有功能权限即可见、
-  无功能权限不能靠旧菜单勾选获得可见性”。
+  账号、内置管理员和前台会员的边界见[账号、角色与菜单授权](role-menu-authorization.md)。平台内置账号的登录名为 `superadmin`，租户内置账号仍使用 `admin`。系统为各端的静态 `admin` 角色补齐本端常规权限，禁止设为注册默认。业务审批的单独授权要求仍生效。
+  会员由独立的 `AbpAdmin.Member.Host` 管理，使用本租户自己的会员 ID、凭据和会话。会员注册不创建 ABP 员工账号。仅当本人确认关联后，员工登记才存储会员 ID。关联不用于身份切换、密码同步或授权。
+  角色授权按当前租户的菜单组织。`visibility` 描述导航条件，`permissionNames` 列出页面操作，`primaryPermissionNames` 指出此处可编辑的操作。共用项只有一个编辑位置，`individualOnly` 排除批量勾选和撤销。移除按钮和重置菜单保留 ABP 授权。
+  角色按 ID 通过 `/api/identity/roles/{id}/permissions` 读写，GET 和 PUT 均传 `expectedRoleName`。新客户端 PUT 同时提交增撤差量、`expectedPermissions` 原值和 `expectedIsDefault`。服务端锁定本端角色，遇改名、默认状态或目标项并发变化返回 409。旧客户端缺少逐项原值校验。
+  历史重名返回 409，按名称写角色返回 400。个人显式差量使用 `PUT /api/identity/users/{id}/direct-permissions`，只改用户来源。原有用户和客户端通用接口保留兼容。
+  员工保存时核对原部门集合和并发标记。员工调岗或角色授权使用过期版本时，未指定公开码的 `AbpDbConcurrencyException` 统一返回 409 和 `Client:Conflict`，保留输入供核对，禁止自动覆盖新版本。
+  提交后刷新授权缓存并通知受影响的会话回读配置。本地验证用 `web/scripts/e2e-phase2.mjs` 和 `web/scripts/e2e-role-permission-concurrency.mjs`。
 - **重复管理入口已收敛**：角色与用户弹窗管理 ABP 权限授予，权限定义由模块维护。
   升级保留存量业务权限和授权记录。全局功能在功能管理页配置，默认语言在语言管理页设置，
   测试邮件从「平台管理 → 基础设置 → 系统设置」发送。「系统运维 → 登录与接入 → 登录会话」用于查看与撤销登录会话。
   `20261111022011_RemoveUnusedAdminFeatures` 升级时删除旧菜单授权、框架演示数据表，
   并按精确路径和名称清理退役菜单及权限。执行前应按宿主升级流程备份。
   仅依赖旧角色勾选的菜单会隐藏。需要重新展示时，在菜单管理中绑定功能权限并取消隐藏。
-- **通用数据范围为业务扩展能力**：不作为新建角色的必配项，配置入口位于
-  `/biz-template/data-scope` 业务示例。只影响实现 `IHasDataScope` 的实体，
-  不会自动约束所有业务列表；已有范围配置与过滤行为保留。首次读取无配置返回
-  已登记的 `Client:NotFound`（404），表单要求主动选择，不默认授予全部数据。
-  业务模板保留一份可运行示例，框架筛选器由隔离测试覆盖。
+- **角色数据范围** 从角色的“更多”进入。`purpose` 缺省为业务（0），员工（1）单独保存。旧业务接口与示例仍只读写业务范围。首次读取缺配置返回 `Client:NotFound`，前端要求明确选择后才保存。
+  业务实体按 `IHasDataScope` 和创建人过滤。员工按身份 ID 和部门成员关系过滤。两种用途分别合并、校验授予上限、更新配置摘要。对登录和授权所依赖的 `IdentityUser` 禁止设置全局员工过滤器。
+  `AccessChanged` 触发本人授权复核。部门成员或层级变动还会触发同租户的 `EmployeeDirectoryChanged`，仅提示正在使用目录的页面重查。两类通知都在事务提交后发送，不传输员工资料。
+  员工目录先限制名单，再处理搜索、计数和分页。按具体权限合并具备同一授权的角色范围。面向员工的字段和操作取该行结果，个人额外授权只贡献本人。员工名单不变时，明文、安全、编辑或导出范围变化也要刷新授权摘要。业务记录仍按业务权限展示。资金账户超出可见员工范围时保留余额和账户 ID，姓名、邮箱均不可显示或检索。可见员工的邮箱也要满足明文范围。详见[员工名单与字段可见性](role-menu-authorization.md#员工名单与字段可见性)。
+  员工导出先限定可导出行，再按各行字段授权生成文件。异步文件只列出当前组织内本人的历史记录，下载前按文件所含员工与实际披露字段重新授权。授权信息不完整时拒绝下载。
 - **404 全局静默（仅管理端 axios）**：`requestErrorConfig` 对 404 不弹全局错误（业务语义：不存在/未配置）。
   页面层读端点存在该语义时**必须**用 `isNotFound` 分流（对照实现：`dataScope.ts`）；
   开发期有 console 痕迹。改全局策略前先盘全仓 404 语义调用点。

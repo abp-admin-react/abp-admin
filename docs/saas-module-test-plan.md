@@ -27,7 +27,7 @@ SAAS 模块 = 三条路由页面 + 六组后端能力。本模块**未使用**�
 | 服务 | 端点 | 权限 |
 |---|---|---|
 | EditionAppService | GET/POST `/api/app/edition`，PUT/DELETE `/api/app/edition/{id}`，GET `/{id}/tenant-count`，GET `/lookup`，POST `/set-tenant-edition` | `AbpAdmin.Editions(.Create/.Update/.Delete)`，Host-only |
-| TenantAppService（替换 OSS） | `/api/multi-tenancy/tenants` CRUD，POST `/api/app/tenant/{id}/apply-package`，GET/PUT `/{id}/connection-strings`，GET `/available-databases`，POST `/{id}/check-connection-string` | `AbpTenantManagement.Tenants.*` + `.ManageConnectionStrings` |
+| TenantAppService（替换 OSS） | `/api/multi-tenancy/tenants` CRUD，POST `/api/app/tenant/{id}/package-preview`、`/{id}/apply-package`（需提交预览返回的 `previewStamp`，宿主租户更新与套餐查看双重授权，冲突后须重新预览），GET/PUT `/{id}/connection-strings`，GET `/available-databases`，POST `/{id}/check-connection-string` | `AbpTenantManagement.Tenants.*` + `.ManageConnectionStrings` |
 | TenantPackageAppService | GET/POST `/api/app/tenant-package`，GET/PUT/DELETE `/{id}`，GET/PUT `/{id}/menu-selection` | `AbpAdmin.TenantPackages(.Create/.Update/.Delete)`，Host-only |
 | Feature 管理 | GET/PUT/DELETE `/api/feature-management/features?providerName=T|E&providerKey=` | `Tenants.ManageFeatures` / `Editions.ManageFeatures`（provider 策略映射） |
 
@@ -35,7 +35,7 @@ SAAS 模块 = 三条路由页面 + 六组后端能力。本模块**未使用**�
 
 1. **连接串永不回明文**：任何 GET 返回 `********` 掩码；提交掩码/空 = 保持原值；值中含掩码字面量 → 业务异常；明文不进审计日志。
 2. **版本删除迁移**：`moveTenantsToEditionId == 本版本 id` → 拒绝；目标不存在 → 404；null → 清空租户版本分配；迁移后租户配置缓存必须失效。
-3. **套餐**：名称唯一（64 字符上限）；空套餐不可应用（`TenantPackageMenusEmpty`）；非法菜单 ID 拒绝（错误带计数）；应用套餐 = 破坏性重置租户菜单与角色授权；null 包 = 重置全量菜单。
+3. **套餐**要求名称唯一，最多 64 字符。空套餐不可应用（`TenantPackageMenusEmpty`），非法菜单 ID 返回错误计数。应用套餐覆盖租户菜单，显式提交 null 恢复全量菜单，两者都保留授权。
 4. **版本到期**：`EditionEndDateUtc` 过期后生效版本为空但**保留关联**（续期可恢复）；允许最长 1 小时缓存滞后（设计如此）。
 5. **租户激活**：Passive / 限时到期租户在 OpenIddict 登录时拒绝（已知名遗留缺口：不带 `__tenant` 的 `/connect/token` 不校验）。
 6. **Host-only 双重防线**：权限定义 `MultiTenancySides.Host` + 运行时 `EnsureHostSide()`，租户上下文调用一律拒绝。
@@ -43,25 +43,34 @@ SAAS 模块 = 三条路由页面 + 六组后端能力。本模块**未使用**�
 
 ---
 
+### 1.4 套餐重置接口升级与验收
+
+已接入旧单次重置接口的客户端需同步升级。普通创建和编辑不能再通过 `extraProperties` 写入版本、到期日、套餐 ID。新租户开通仍在一次提交中选择版本与套餐。已有租户的覆盖操作按以下顺序验收。
+
+1. 以拥有租户编辑和套餐查看权限的平台账号，向 `/api/app/tenant/{id}/package-preview` 发送 POST。选择套餐提交 `{"packageId":"<已存在的套餐 GUID>"}`，恢复全量提交 `{"packageId":null}`。缺少字段、空对象均应返回 400。
+2. 向用户展示新增和移除的页面。确认后向 `/api/app/tenant/{id}/apply-package` 发送 POST，提交相同的 `packageId` 和刚返回的 `previewStamp`。缺少任一字段时返回 400。旧客户端不能自行构造预览值或默认回退到全量。
+3. 成功返回 204，菜单和来源同时更新。预览后若有其他人续期或修改菜单，提交时返回 409。重放已成功的预览同样返回 409。若来源失效、套餐为空或菜单缺失，必须中止。请求失败不得自动重放，重新预览并再次确认后才能提交。遇到超时先回查实际结果。
+4. 在隔离库执行 `web/scripts/e2e-workspace.mjs` 覆盖预览、并发续期、冲突恢复和旧请求重放。在持有人工样本的环境加 `--read-only`。
+
 ## 2. 环境与前置准备
 
 ### 2.1 被测环境（二选一，推荐 B）
 
-- **A. 本地开发栈**：后端 `https://localhost:44300`（HttpApi.Host），前端 `pnpm start`（Umi 8000 等端口，代理已配）。默认账号 `admin / 1q2w3E*`。
+- **A. 本地开发栈**：后端 `https://localhost:44300`（HttpApi.Host），前端 `pnpm start`（Umi 8000 等端口，代理已配）。平台登录名为 `superadmin`，使用测试环境配置的密码。
 - **B. sectest 隔离栈**（推荐，可随意砸数据）：`WEB_BIND=127.0.0.1 WEB_HOST_PORT=18000 docker compose -p abpadmin-sectest -f docker-compose.yml -f sectest/docker-compose.sectest.yml up -d --build`；web 边缘 `http://127.0.0.1:18000`，host 直连 `http://127.0.0.1:18081`。清理：`down -v`。
 
 ### 2.2 测试账号矩阵（登录一次缓存令牌，避免触发 LoginByIp 限流 20 次/15 分钟）
 
 | 账号 | 权限 | 用途 |
 |---|---|---|
-| `admin` | 全部 | 正常路径基线、数据准备 |
+| `superadmin` | 宿主内置 `admin` 角色 | 正常路径基线、数据准备 |
 | `sec-edition-ro` | 仅 `AbpAdmin.Editions` | 只读越权测试 |
 | `sec-edition-cu` | `AbpAdmin.Editions` + Create + Update（无 Delete） | 缺权限越权 |
 | `sec-pkg-mgr` | `AbpAdmin.TenantPackages` 全套（无 Editions） | 模块间水平越权 |
 | `sec-none` | 无任何 SAAS 权限 | 全拒基线 |
 | `t-admin` | 某租户的管理员用户 | 租户侧用户打 Host API（EnsureHostSide / 权限 Host 限定） |
 
-准备方式：以 admin 登录 → 身份管理 → 角色/用户，创建上述用户并授予对应权限。
+以 `superadmin` 登录「员工与权限」，分别创建并开通上述测试员工，按矩阵授予权限。租户内置管理员仍使用 `admin` 登录所属租户。
 账号准备属于一次性行为，全部在测试第 0 阶段完成，令牌用独立浏览器上下文保存。
 
 ### 2.3 基础测试数据
@@ -88,7 +97,9 @@ SAAS 模块 = 三条路由页面 + 六组后端能力。本模块**未使用**�
 | A-ED-06 | 删除版本-清空 | 不选目标 → 确认 | 受影响租户版本列变空 |
 | A-ED-07 | 无租户版本删除 | 删除空版本 | 提示"该版本下没有租户"，删除成功 |
 | A-TN-01 | 新建租户 | 名称+管理员邮箱+密码，不选套餐 | 创建成功；列表出现；`TenantCreatedEto` 种子数据生效（可用该管理员登录租户门户验证） |
-| A-TN-02 | 新建租户-带套餐 | 选套餐创建 | 创建成功；apply-package 调用；租户菜单 = 套餐集合（模拟登录核对菜单树） |
+| A-TN-02 | 新建租户并选套餐 | 选套餐创建 | 仅提交一次 `POST /api/app/tenant/with-options`，列表显示套餐，登录后按套餐和授权核对实际菜单 |
+| A-TN-02a | 仅选功能版本或两项都选 | 选已有版本，按需选套餐 | 列表显示所选配置，未选套餐使用全量菜单，原有版本和套餐管理仍可独立使用 |
+| A-TN-02b | 并发变更后重试 | 选完套餐后，另一操作者清空其菜单，再提交 | 不留下租户、管理员或菜单，原表单保留输入，套餐字段提示改选。改选有效套餐后同名创建成功 |
 | A-TN-03 | 编辑租户 | 改名/激活状态 | PUT 200，列表同步 |
 | A-TN-04 | 版本分配 | TenantEditionForm 选版本 | `set-tenant-edition` 200；列表"版本"列更新 |
 | A-TN-05 | 清除版本分配 | 下拉 allowClear 置空 | 版本列清空 |
@@ -181,8 +192,8 @@ SAAS 模块 = 三条路由页面 + 六组后端能力。本模块**未使用**�
 | E-ED-04 | 到期版本自然失效 | 设 `EditionEndDateUtc` 为过去（DB 直改） | 租户运行时无版本（feature 回退默认），关联仍在（续期恢复）；最多 1h 缓存滞后为**已知设计** |
 | E-TP-01 | 空套餐应用 | 应用"空套餐" | 拒绝，`TenantPackageMenusEmpty` 文案 |
 | E-TP-02 | 非法菜单 ID | API 直调 PUT menu-selection 塞随机 GUID | 拒绝，错误 data 带非法 ID 计数 |
-| E-TP-03 | 套餐应用=破坏性重置 | 应用前租户手工勾了额外菜单 → 应用套餐 | 警示文案明确；应用后菜单与角色授权被重置为套餐集合 |
-| E-TP-04 | 置空套餐=全量重置 | ApplyPackageModal 不选套餐 | 警示文案；应用后全量菜单 |
+| E-TP-03 | 按套餐重置菜单 | 记录角色和个人授权，手工修改菜单后应用套餐 | 重置前提示覆盖范围，菜单按套餐重建，角色和个人授权不变 |
+| E-TP-04 | 恢复全量菜单 | 先不选套餐尝试提交，再明确选择「取消套餐并重置为全量菜单」 | 空选择不能提交，明确选择后才提交 null，恢复全量菜单并保留授权 |
 | E-TN-01 | 删除租户清理 | 删除用过的租户后重建同名租户 | 无 unique 索引冲突（菜单/授权硬删生效），重建成功 |
 | E-CS-01 | 掩码含值拒绝 | 提交值中含 `********` 字面量 | 业务异常，不落库 |
 | E-CS-02 | 未知数据库名 | PUT connection-strings 塞未登记名称 | `InvalidTenantConnectionStringName` |
@@ -219,17 +230,17 @@ SAAS 模块 = 三条路由页面 + 六组后端能力。本模块**未使用**�
 
 ### 4.2 执行阶段顺序（降低数据污染与限流影响）
 
-1. **P0 准备**：拉起环境 → admin 登录 → 建账号矩阵与基础数据 → 各角色 isolatedContext 登录并缓存令牌（注意 LoginByIp 20 次/15min 限流；上下文复用令牌，勿反复登出登录）。
+1. **P0 准备**：拉起环境 → `superadmin` 登录 → 建账号矩阵与基础数据 → 各角色 isolatedContext 登录并缓存令牌（注意 LoginByIp 20 次/15min 限流；上下文复用令牌，勿反复登出登录）。
 2. **P1 功能正确性**（A 组）：只产生干净数据，逐条留截图。租户登录类用例（A-AC-02/03）放在本阶段。
 3. **P2 滥用**（B 组）：在 P1 数据基础上做边界与重名；脏数据随建随删。
 4. **P3 状态机**（E 组）：跨模块联动，产生大改动，放在功能之后。
-5. **P4 安全**（C 组）：产生垃圾 payload 数据与日志噪音，最后跑；结束后用 admin 清理注入型数据。
+5. **P4 安全**（C 组）：产生垃圾 payload 数据与日志噪音，最后跑；结束后用 `superadmin` 清理注入型数据。
 6. **P5 权限矩阵**（D 组）：切上下文验证 GUI 门控（无数据写入），穿插在 P4 后。
 7. **P6 UI 细节**（F 组）：收尾核对。
 
 ### 4.3 数据清理
 
-- 每个 payload 实体（XSS 版本名等）用完即删（admin 上下文 DELETE）。
+- 每个 payload 实体（XSS 版本名等）用完即删（`superadmin` 上下文 DELETE）。
 - sectest 栈可用 `down -v` 一键重置；本地栈结束前删除 `t-func`、`t-pkg`、payload 版本/套餐。
 
 ---

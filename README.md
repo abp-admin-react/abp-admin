@@ -1,6 +1,6 @@
 # abp-admin
 
-基于 [ABP Framework](https://abp.io)(vNext 10.7.1 / .NET 10)+ Ant Design Pro v6(React 19 · Umi Max)的中后台管理**模板主仓库**。
+基于 [ABP Framework 11.0.1](https://github.com/abpframework/abp/releases/tag/11.0.1)、.NET 11 和 Ant Design Pro v6（React 19 · Umi Max）的中后台管理**模板主仓库**。
 
 本仓库维护管理端框架，以及随框架发布的收款、账本、订单、代币网关和 Webhooks 平台模块。派生项目在自己的仓库中开发专属业务模块，通过上游合并接收框架修复与升级。
 
@@ -15,11 +15,11 @@
 
 | 端 | 技术 |
 | --- | --- |
-| 后端 | .NET 10 · ABP Framework 10.7.1 · EF Core(PostgreSQL 单提供程序)· Redis · Quartz · SignalR |
+| 后端 | .NET 11 · ABP Framework 11.0.1 · EF Core 11（PostgreSQL 单提供程序）· Redis · Quartz · SignalR |
 | 前端 | React 19 · antd 6 · Ant Design Pro v6 · Umi Max 4 · pnpm 10 · Vitest · Biome |
 | 认证 | OpenIddict(OIDC,前后端分离,SPA 独立部署) |
 
-本地开发默认使用后端 `https://localhost:44395`、前端 `http://localhost:8000` 和 PostgreSQL。只在本机访问的 Docker 体验栈初始管理员为 `admin`，默认口令为 `1q2w3E*`。
+本地开发默认使用后端 `https://localhost:44300`、前端 `http://localhost:8000` 和 PostgreSQL。只在本机访问的 Docker 体验栈初始平台超级管理员为 `superadmin`，默认口令为 `1q2w3E*`。
 
 ## 内置能力
 
@@ -32,7 +32,7 @@
 
 ## 仓库结构
 
-打开 [后端解决方案](backend/AbpAdmin.slnx) 可查看完整项目清单。API、OIDC 和 SignalR 由 [HttpApi.Host](backend/framework-app/AbpAdmin.HttpApi.Host) 承载，数据库迁移及种子由 [DbMigrator](backend/framework-app/AbpAdmin.DbMigrator) 执行。浏览器访问独立的 [Web 管理端](web)。
+打开 [后端解决方案](backend/AbpAdmin.slnx) 可查看完整项目清单。API、OIDC 和 SignalR 由 [HttpApi.Host](backend/framework-app/AbpAdmin.HttpApi.Host) 承载，数据库迁移及种子由 [DbMigrator](backend/framework-app/AbpAdmin.DbMigrator) 执行。员工使用 [Web 管理端](web)。H5 与 Web 会员使用独立的 [Member.Host](backend/framework-app/AbpAdmin.Member.Host)，按需部署，详见[身份隔离与上线清单](docs/role-menu-authorization.md)。
 
 | 要做的事 | 从哪里开始 |
 | --- | --- |
@@ -48,17 +48,21 @@
 
 ## 快速开始
 
-环境要求:[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet)、[Node.js 22+](https://nodejs.org/)、[pnpm 10](https://pnpm.io/zh/installation)(`corepack enable`);可选 [ABP CLI](https://abp.io/docs/latest/cli)(`abp install-libs` 安装 LeptonX 等客户端静态库)。首次跑 HTTPS 后端建议先 `dotnet dev-certs https --trust`。
+环境需要 [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0)、[Node.js 22+](https://nodejs.org/) 和 [pnpm 10](https://pnpm.io/zh/installation)。首次运行 HTTPS 后端前可执行 `dotnet dev-certs https --trust`。本机还原 Razor 资源使用 Yarn Classic 1.22.22 和下方指定版本的 ABP CLI，Docker 镜像已包含这一步。
+
+已有部署升级前请先读 [ABP 11 升级与回退](docs/abp-11-upgrade.md)。重点核对证书与密钥、租户回调地址和文件表索引的维护窗口。
 
 直接运行后端前，创建本地 PostgreSQL 数据库，将宿主 `Configuration/Database.json.example` 复制为同目录的 `Database.json` 并填写连接串。也可设置环境变量 `ConnectionStrings__Default`。
 
 ```bash
 # 1) 从仓库根目录启动后端（新库初始化模式见下文）
+dotnet tool restore
+dotnet tool exec Volo.Abp.Studio.Cli@4.0.0 --configfile backend/NuGet.Config install-libs -wd backend/framework-app/AbpAdmin.HttpApi.Host
 dotnet build backend/AbpAdmin.slnx
 cd backend/framework-app/AbpAdmin.DbMigrator
 dotnet run
 cd ../AbpAdmin.HttpApi.Host
-dotnet run                                              # https://localhost:44395/swagger
+dotnet run                                              # https://localhost:44300/swagger
 
 # 2) 另开终端，从仓库根目录启动前端
 cd web
@@ -88,25 +92,44 @@ docker compose logs -f migrator host    # 迁移种子与后端日志
 docker compose down                # 停栈(数据卷保留); -v 连数据一起删
 ```
 
-本机体验栈初始化完成后，直接用 `admin` / `1q2w3E*` 登录。
+本机体验栈初始化完成后，直接用 `superadmin` / `1q2w3E*` 登录平台。租户管理员在自己的租户仍使用 `admin`。员工准入、会员站点及存量升级见[账号与权限实施计划](docs/role-menu-authorization.md)。
 
-- 使用新数据卷时，迁移器会写入身份演示数据：部门树（演示集团）、角色（部门经理、普通员工、财务角色）和用户（`zhang.cto`、`li.dev`、`wang.fm`、`zhao.mkt`、`fin-viewer`，口令与 admin 相同）。财务账簿和业务模板示例仍默认关闭。想预填业务模板示例项目，可在首次启动前将 `BIZ_TEMPLATE_SEED_SAMPLE_DATA` 设为 `true`。
-- 端口和口令通过仓库根目录的 `.env` 设置。修改端口时同步更新 `WEB_HOST_PORT` 和 `WEB_PUBLIC_URL`，后者也用于 OIDC 回调。同端口的 `localhost` 与 `127.0.0.1` 会在登录前统一到配置的访问地址。修改 `OPENIDDICT_CERT_PASSPHRASE` 后须重建 host 镜像。前端默认绑定 `127.0.0.1`。其他变量见 Compose 文件头注释。
+- 新库默认不创建演示租户、部门、财务角色或演示账号。宿主和各租户独立维护自己的管理员。分配岗位权限前请看[账号、角色与菜单授权](docs/role-menu-authorization.md)。
+- 仅在隔离的本机演示库设置 `SEED_IDENTITY_DEMO=true` 可创建演示集团、财务角色、演示用户和 `demo` 租户。演示账号使用公开口令，关闭开关不会删除已有数据。直接运行 .NET 时对应设置为 `App:SeedDemoData`。财务账簿数据与业务模板示例仍默认关闭，后者通过 `BIZ_TEMPLATE_SEED_SAMPLE_DATA` 单独启用。
+- 端口和口令通过仓库根目录的 `.env` 设置。修改端口时同步更新 `WEB_HOST_PORT` 和 `WEB_PUBLIC_URL`，后者也用于 OIDC 回调。同端口的 `localhost` 与 `127.0.0.1` 会在登录前统一到配置的访问地址。前端默认绑定 `127.0.0.1`。其他变量见 Compose 文件头注释。
+- 本机栈用 BuildKit 构建密钥生成自签证书。修改 `OPENIDDICT_CERT_PASSPHRASE` 时同时递增 `OPENIDDICT_CERT_REVISION`（默认 1），然后执行 `docker compose up -d --build host`。密钥内容不参与构建缓存，旧证书无法使用新口令。自签证书随本机镜像分发。升级 SDK 或重建缓存可能生成新的证书，即使口令相同也会使旧会话失效。生产环境请单独挂载证书并逐台验证旧会话。
 - 对外开放时，设置自用的 `IDENTITY_ADMIN_PASSWORD`。已有数据库对外开放前，先在账号设置里更改现有管理员口令。
 - Swagger 不在这套栈的对外路径里(生产姿态默认关闭且反代清单未含 `/swagger/`);确需经前端访问,按 compose 文件头 `App__EnableSwaggerInProduction` 注释同步三处配置。
 - 后端跑 Production 姿态:Redis 缓存/分布式锁/DataProtection 密钥环/SignalR backplane、Quartz 持久化(`qrtz_*` 表由迁移器幂等建表)全部落在这套内联库上。
-- 临时排查内网服务:`docker compose exec db psql -U postgres -d abpadmin`;宿主机 `pnpm start`(dev 模式)仍可直接对接本地后端 `https://localhost:44395`。
+- 临时排查内网服务:`docker compose exec db psql -U postgres -d abpadmin`;宿主机 `pnpm start`(dev 模式)仍可直接对接本地后端 `https://localhost:44300`。
 - 生产部署提示见文末「生产部署」;compose 栈面向本机体验。
 
-#### 体验部门与声明类型
+#### 本机演示员工、会员和租户开通
 
-在本机 `.env` 里将 `SEED_IDENTITY_UI_DEMO` 设为 `true`，为 `IDENTITY_UI_DEMO_PASSWORD`
-填写仅用于演示账号的强口令，再运行 `docker compose up -d --build`。
+仅在隔离的本机数据库中使用。默认关闭，保留 `SEED_IDENTITY_DEMO=false`。在根目录 `.env` 中设置 `SEED_IDENTITY_UI_DEMO=true`，为 `IDENTITY_UI_DEMO_PASSWORD` 和 `MEMBER_UI_DEMO_PASSWORD` 分别设置不同的强口令，每个至少 12 位。管理员用现有 `IDENTITY_ADMIN_PASSWORD`，会员站数据库用独立的 `MEMBER_DB_PASSWORD`，至少 20 位。请勿将这些值提交到仓库。
 
-- 在「身份管理 → 部门」展开「演示·示例公司」。研发部通过统一角色让 `ou-demo-dev` 可以查看部门和成员，运营部的 `ou-demo-ops` 可用于对照。两个账号使用你设置的演示口令登录。
-- 在「身份管理 → 声明类型」查看 `demo.project_code`、`demo.support_region` 和 `demo.badge_label`。在用户页打开 `ou-demo-dev` 的「更多 → 声明（高级）」，可查看示例值。这些值用于演示身份属性，功能权限仍在角色中配置。
+在仓库根目录启动服务。下面的命令使用 PowerShell 和已安装的 Edge，未指定浏览器通道时使用 Chrome。
 
-演示开关默认关闭。关闭开关会停止写入演示数据，已创建的记录可在管理页面清理。
+```powershell
+docker compose --profile members up -d --build
+Set-Location web
+pnpm install --frozen-lockfile
+$env:PLAYWRIGHT_CHANNEL = 'msedge'
+node --env-file=../.env scripts/seed-local-demo.mjs
+```
+
+迁移器只负责示例公司、部门、部门角色、两个对照员工和身份属性。脚本通过真实管理端和会员站补齐业务样本，仅接受回环地址。默认管理端为 `http://localhost:8000`，会员站为 `http://127.0.0.1:8010`。自定义端口时用 `WEB_PUBLIC_URL` 和 `MEMBER_TEST_ORIGIN` 指向同一套环境。
+
+| 演示入口 | 可以验证的行为 |
+| --- | --- |
+| 员工与权限 → 员工账号、部门 | 将员工加入「演示·研发部」时继承 `ou-demo-reader`。用 `ou-demo-dev` 和运营部的 `ou-demo-ops` 对照。调离后只保留其他来源的授权。 |
+| 员工与权限 → 用户身份属性 | 查看 `demo.project_code`、`demo.support_region` 和 `demo.badge_label`。在员工行的「更多 → 身份属性」查看示例值。 |
+| 业务中心 → 会员管理 | 财务小林与会员小林使用同一邮箱 `finance@example.test`，分别用员工和会员口令登录。运营小周 `support@example.test` 只有会员查询角色。普通会员小叶 `customer@example.test` 没有员工账号。 |
+| 租户管理 → 租户 | 新建的 `shop` 关联「示例·标准版」和「示例·团队协作」。在新建租户时可分别选择或留空。版本管功能，套餐管菜单，角色管操作。 |
+
+重复运行会复用已有样本，不重置密码，不替换已有租户的版本或套餐。若同名员工、角色或关联与样本不符，先核实提示再操作。只需在现有演示库补版本与套餐时，给脚本加 `--catalog-only`，不会创建员工、会员或租户。脚本不会写入资金流水或发起交易。关闭开关不会删除已有数据。
+
+在同一目录运行 `node --env-file=../.env scripts/e2e-workspace.mjs --read-only` 可检查导航、双向定位和员工安全记录。去掉 `--read-only` 会在隔离测试库进行员工调岗、套餐失效和租户重试等写入测试。详见[身份和权限验收](docs/role-menu-authorization.md)。
 
 ### 配置单一来源
 

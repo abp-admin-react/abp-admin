@@ -1,8 +1,8 @@
 # 后端 Agent 说明
 
-.NET 10 / ABP vNext 分层模块化单体（Domain / Application / HttpApi.Host…），EF Core + PostgreSQL，
+.NET 11 / ABP 11.0.1 分层模块化单体（Domain / Application / HttpApi.Host…），EF Core + PostgreSQL，
 Quartz 承载后台作业与定时调度。Cursor rules：`../.cursor/rules/framework`。
-全栈契约地图见仓库根 `docs/framework-contracts.md`，前端侧约定见 `web/AGENTS.md`。
+全栈契约地图见仓库根 `docs/framework-contracts.md`，升级与回退见 `docs/abp-11-upgrade.md`，前端侧约定见 `web/AGENTS.md`。
 
 ## 工程分区
 
@@ -27,8 +27,17 @@ Quartz 承载后台作业与定时调度。Cursor rules：`../.cursor/rules/fram
 - 项目内范式：`framework-app/AbpAdmin.Domain/ModuleConfigurators/HttpRemoteConfigurator.cs`——
   声明式接口（`IHttpDeclarative` + `[HttpClientName]`）绑定命名 HttpClient，**注册跟随消费方所在模块**；
   第三方 5xx 非 JSON 体的容错解析参照 `TolerantJsonContentConverter`（fail-closed，不炸穿）。
-- 调试：`HttpRemote:Profiler=true` 时**全部**出站客户端控制台直出完整报文（经
-  `ConfigureHttpClientDefaults` 全局挂载，新消费方零接线）；报文可能含密钥/令牌，仅本地临时开启。
+- 报文调试默认关闭。只有 `Development` 且 `HttpRemote:Profiler=true` 才在启动时通过
+  `ConfigureHttpClientDefaults` 安装 HttpAgent 分析器。修改后重启。报文会进入日志，可能含凭据，
+  仅在隔离环境使用合成数据。不要为命名客户端重复注册分析器。
+
+## 员工可见性
+
+- 沿用 [员工名单与字段可见性](../docs/role-menu-authorization.md#员工名单与字段可见性)。员工读取先查 `AbpIdentity.Users`，再按员工用途的范围限制查询。详情、成员、选人、反查、按 ID 操作和导出沿用同一边界。禁止给 `IdentityUser` 设置全局过滤。
+- 读明文查 `AbpAdmin.Identity.Users.ViewContact`，读安全状态查 `AbpAdmin.Identity.Users.ViewSecurity`。对每项权限仅合并同时授予查询与该权限的角色范围，个人直授至多本人。禁止把账号级布尔授权套用到整个员工名单。修改、导出及关联查询同样逐行检查，批量请求使用集合查询。
+- 响应脱敏沿用 MVC 的 JSON 配置。通过当前宿主的依赖注入取得权限检查器，检查结果只在当前请求内复用。缺少请求上下文时保持脱敏，禁止使用可变静态变量切换权限。
+- 先在数据库中按行限制可搜索、筛选和排序的值，再计数和分页。覆盖邮箱登录名、派生状态和动态搜索。无权状态保留未知语义，写入端保留未授权字段原值。授权摘要要反映单项范围收窄。
+- 排队导出执行时复核授权，下载按文件实际行与明文、安全字段复核。回归覆盖普通查询全员叠加本部门敏感角色、个人直授、部门继承、调岗后仍在名单内、撤权后的旧会话和历史文件。
 
 ## 命令
 

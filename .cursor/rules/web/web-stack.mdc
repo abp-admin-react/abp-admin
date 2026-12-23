@@ -22,3 +22,9 @@ alwaysApply: false
 - 不要单独升级 `@utoo/pack`
 
 栈：React 19、antd 6、Umi Max 4、ProComponents 3。导入用 `@umijs/max`，不要 `from 'umi'`。
+
+## 表格
+
+遵循 web/AGENTS.md 和 docs/admin-web-grid-design.md。服务端分页使用原生 ProTable，列设置用 columnsState，勾选用 rowSelection。短明细、完整树和本地草稿使用 antd Table。按需展开筛选，复用既有服务端查询，避免通用表格封装和重复请求。
+
+普通主列表在 useProQuery 显式启用 remember，按访问记录和业务范围恢复最近成功的查询。普通刷新只放在当前工作标签。局部操作写清对象，同一请求组只在失败时给一个重试入口。
